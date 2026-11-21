@@ -166,6 +166,7 @@ fn settings_change_while_it_runs_and_impossible_ones_are_refused() -> triq::Resu
 fn a_matcher_slower_than_the_cameras_works_on_the_newest_pair_and_counts_what_it_skips() -> triq::Result {
     let (_rt, cameras, listener) = wired::<Slow>("depth-slow", StereoParams::default())?;
     // A pair every 10 ms for half a second, against 40 ms a map.
+    let started = Instant::now();
     let mut maps = Vec::new();
     for number in 1..=50 {
         send(&cameras.left, 32, 24, number)?;
@@ -178,7 +179,10 @@ fn a_matcher_slower_than_the_cameras_works_on_the_newest_pair_and_counts_what_it
     while let Some((depth, _)) = next(&listener, Duration::from_millis(150))? {
         maps.push((depth, 50));
     }
-    assert!((8..=16).contains(&maps.len()), "{} maps in 0.5 s at 40 ms each", maps.len());
+    // No more maps than there was time for, however long a busy machine made the half second.
+    let took = started.elapsed();
+    let most = (took.as_millis() / 40) as usize + 1;
+    assert!((8..=most).contains(&maps.len()), "{} maps in {took:?} at 40 ms each", maps.len());
     // Each map is of a pair newer than the last, and none lags far behind the cameras.
     assert!(maps.windows(2).all(|two| two[1].0.left > two[0].0.left));
     assert!(maps.iter().all(|(depth, sent)| sent - depth.left <= 8), "a map lagged: {maps:?}");
