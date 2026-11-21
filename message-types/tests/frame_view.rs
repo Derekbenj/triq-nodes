@@ -318,3 +318,17 @@ fn a_large_picture_is_scaled_down_by_averaging() {
     // One too thin to hold a whole square keeps a pixel across.
     assert_eq!(scaled(&vec![0u8; 2 * 100 * 4], 2, 100, 10).size, [1, 10]);
 }
+
+#[test]
+fn several_crates_ask_for_the_view_of_a_picture_and_the_window_has_it_once() -> triq::Result {
+    // A depth map is looked at beside the pictures it came from, and a simulator's cameras are
+    // looked at too: each of those crates asks for this view, in whatever order the program
+    // asks them. The first to ask adds it, and the others find it there.
+    let rt = Runtime::new(&format!("fv{}-once", std::process::id()))?;
+    let mut views = triq_views::Views::new(rt, &egui::Context::default());
+    triq_message_types::views(&mut views)?;
+    triq_message_types::views(&mut views)?;
+    let kinds: Vec<String> = views.runtime().inventory().factories.into_iter().map(|factory| factory.kind).collect();
+    assert_eq!(kinds, [FRAME_VIEW]);
+    Ok(())
+}

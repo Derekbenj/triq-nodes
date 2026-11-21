@@ -29,11 +29,12 @@ Every project with a camera wants to see what it sees, whatever the camera
 is, so that one view is here beside its message:
 
 ```rust
-triq_views::run(Runtime::builder("views").pool("views", 2), |views| {
-    views.add(FrameViews::new(views.runtime(), views.window())?);   // offers `frame_view` nodes
-    Ok(())
-})
+triq_views::run(Runtime::builder("views").pool("views", 2), triq_message_types::views)   // offers `frame_view` nodes
 ```
+
+Several crates want this view beside their own, and each asks for it. The
+first to ask adds it, and the others find it there: a program names the
+crates it uses in any order.
 
 The view draws what its camera sent, as large as fits in its pane. Where a
 view is, and what is written above it, is the window's business.

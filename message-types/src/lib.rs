@@ -26,3 +26,15 @@ pub use image::Frame;
 #[cfg(feature = "views")]
 pub use image::{FRAME_VIEW, FrameViewPorts, FrameViews, scaled};
 pub use pose::{Mounts, Pose};
+
+/// Add the view of a camera's picture, `frame_view`, to a window of views,
+/// unless the window has it already. Several crates want it beside their
+/// own views, and each asks: the first adds it, and the others find it there.
+#[cfg(feature = "views")]
+pub fn views(views: &mut triq_views::Views) -> triq::Result {
+    let there = views.runtime().inventory().factories.iter().any(|factory| factory.kind == FRAME_VIEW);
+    if !there {
+        views.add(FrameViews::new(views.runtime(), views.window())?);
+    }
+    Ok(())
+}
