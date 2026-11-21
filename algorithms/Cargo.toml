@@ -13,7 +13,7 @@ triq = { git = "ssh://git@github-derekbenj/Derekbenj/triq.git" }
 # The window of views, and what a kind of view is made with.
 triq-views = { git = "ssh://git@github-derekbenj/Derekbenj/triq.git" }
 # The messages algorithms hear and send, which whoever is at the other end has too.
-triq-message-types = { path = "../triq-message-types" }
+triq-message-types = { git = "ssh://git@github-derekbenj/Derekbenj/triq-message-types.git" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 rayon = "1.12"

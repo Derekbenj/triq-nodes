@@ -4018,6 +4018,7 @@ dependencies = [
 [[package]]
 name = "triq-message-types"
 version = "0.1.0"
+source = "git+ssh://git@github-derekbenj/Derekbenj/triq-message-types.git#c5a019e5175002209b11632556905138fa027204"
 dependencies = [
  "serde",
  "triq",
