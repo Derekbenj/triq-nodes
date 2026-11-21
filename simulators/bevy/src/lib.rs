@@ -33,10 +33,11 @@ use triq_message_types::{Frame, Mounts, Pose, XboxState};
 /// Add this crate's kinds of view to a window of views: `frame_view`, which
 /// draws a camera's pictures, and `pose_view`, which says where a rig is.
 /// A frame view scales pictures down, which is work: a window that has them
-/// gives its runtime a pool for them.
+/// gives its runtime a pool for them. It comes with its message, and is in
+/// the window once, whichever crates ask for it.
 #[cfg(feature = "views")]
 pub fn views(views: &mut triq_views::Views) -> triq::Result {
-    views.add(triq_message_types::FrameViews::new(views.runtime(), views.window())?);
+    triq_message_types::views(views)?;
     views.add(triq_views::Latest::new(views.runtime(), POSE_VIEW, view::pose)?);
     Ok(())
 }
