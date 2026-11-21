@@ -35,6 +35,22 @@ triq_views::run(Runtime::builder("views").pool("views", 2), |views| {
 })
 ```
 
+The view draws what its camera sent, as large as fits in its pane. Where a
+view is, and what is written above it, is the window's business.
+
+A frame is 8 MB at 1920 x 1080, and a window has one thread to draw with. So
+a frame view is a node the runtime runs (`Runtime::register_with`), on the
+thread or pool it is placed on. It takes every frame as it arrives, where it
+lies in shared memory, and scales it down for the size its picture has in the
+window, by the largest whole step that leaves it as sharp there as the frame
+itself would be. The window draws what its views left for it, and tells each
+how large it drew its picture: that is why the program above gives its
+runtime a pool for them.
+
+A view that the window stops drawing, because its pane is closed or behind
+another, still takes every frame, so that none counts as lost. It makes no
+pictures of them, and asks for nothing to be drawn, until it is drawn again.
+
 The view of any other message is with the crate that sends it.
 
 ## Adding a message
