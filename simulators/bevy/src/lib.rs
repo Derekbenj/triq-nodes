@@ -4,42 +4,38 @@
 //!
 //! - [`app`] builds the scene, with `rig` and `camera` nodes offered on the
 //!   program's runtime. It needs the `engine` feature, which is Bevy.
-//! - [`views`] adds the views of what the scene sends to the program's
-//!   window of views: `frame_view` and `pose_view`. It needs the `views` feature.
+//! - [`views`] adds the views of the messages the scene sends to the
+//!   program's window of views: `frame_view` and `pose_view`. It needs the
+//!   `views` feature.
 //!
 //! The two programs that come with the crate do one each.
 //!
 //! This file holds the settings of the nodes and when a camera sends.
-//! `rig.rs` is how a controller moves the rig, `scene.rs` the Bevy program,
-//! and `view.rs` the view that is written here. The messages are in
-//! `triq-message-types`.
+//! `rig.rs` is how a controller moves the rig, and `scene.rs` the Bevy
+//! program. The messages and their views are in `triq-message-types`, where
+//! whoever hears a camera or a rig finds them.
 mod rig;
 #[cfg(feature = "engine")]
 mod scene;
-#[cfg(feature = "views")]
-mod view;
 
 pub use rig::RigState;
 #[cfg(feature = "engine")]
 pub use scene::{CAMERA, RIG, app, overview};
-#[cfg(feature = "views")]
-pub use view::POSE_VIEW;
 
 use serde::{Deserialize, Serialize};
 use std::time::{Duration, Instant};
 use triq::prelude::*;
 use triq_message_types::{Frame, Mounts, Pose, XboxState};
 
-/// Add this crate's kinds of view to a window of views: `frame_view`, which
-/// draws a camera's pictures, and `pose_view`, which says where a rig is.
-/// A frame view scales pictures down, which is work: a window that has them
-/// gives its runtime a pool for them. It comes with its message, and is in
-/// the window once, whichever crates ask for it.
+/// Add the views of what this crate sends to a window of views:
+/// `frame_view`, which draws a camera's pictures, and `pose_view`, which says
+/// where a rig is. A frame view scales pictures down, which is work: a
+/// window that has them gives its runtime a pool for them. Each is in the
+/// window once, whichever crates ask for it.
 #[cfg(feature = "views")]
 pub fn views(views: &mut triq_views::Views) -> triq::Result {
-    triq_message_types::views(views)?;
-    views.add(triq_views::Latest::new(views.runtime(), POSE_VIEW, view::pose)?);
-    Ok(())
+    triq_message_types::frame_view(views)?;
+    triq_message_types::pose_view(views)
 }
 
 #[derive(Ports)]

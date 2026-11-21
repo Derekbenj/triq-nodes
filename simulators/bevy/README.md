@@ -35,13 +35,12 @@ The workbench creates and wires them like any other node.
 
 | File | Lines | What to read it for |
 | --- | ---: | --- |
-| `lib.rs` | 181 | `views`; the settings of a rig and a camera; when a camera sends, as plain functions |
+| `lib.rs` | 177 | `views`; the settings of a rig and a camera; when a camera sends, as plain functions |
 | `rig.rs` | 67 | how a rig moves |
 | `scene.rs` | 450 | `app`: nodes inside an engine's own loop |
-| `view.rs` | 23 | a view of a small message |
 
 The messages (`XboxState`, `Pose`, `Mounts`, `Frame`) are in
-`triq-message-types`, and so is the view of a picture.
+`triq-message-types`, each with its view beside it.
 
 ## Frame rates
 

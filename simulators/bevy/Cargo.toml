@@ -10,7 +10,7 @@ default-run = "triq-simulator-bevy"
 default = ["engine", "views"]
 # The Bevy program itself. Leave it off in a program that only shows what it sends.
 engine = ["dep:bevy"]
-# The views of what the scene sends, and the window that shows them.
+# The views of what the scene sends, which come with those messages, and the window that shows them.
 views = ["dep:triq-views", "triq-message-types/views"]
 
 [dependencies]
@@ -49,5 +49,5 @@ name = "shared"
 required-features = ["engine"]
 
 [[test]]
-name = "view"
+name = "views"
 required-features = ["views"]

@@ -57,7 +57,6 @@ name/
   src/
     lib.rs                            app() and views(): what a program asks the crate for
     ...                               the nodes, a file for each subject
-    view.rs                           its kinds of view
     bin/
       triq-simulator-name.rs          a program that offers the nodes
       triq-simulator-name-views.rs    a window with its views
@@ -66,9 +65,10 @@ name/
 
 - The messages it sends and hears are in `triq-message-types`: a camera here
   sends what a real one sends, and a rig hears what any controller sends. A
-  new message goes there too.
-- The engine is behind a feature, as Bevy is behind `engine`, and the views
-  are behind `views`. A program that only shows pictures builds no engine.
+  new message goes there too, with its view beside it, and `views` here names
+  the views of the messages this crate sends.
+- The engine is behind a feature, as Bevy is behind `engine`, and the window
+  is behind `views`. A program that only shows pictures builds no engine.
 - A module with parts is `subject.rs` beside a folder `subject/`. There is no `mod.rs`.
 - What builds the simulator takes the program's runtime and does not make
   one: the program may offer other crates' nodes on it first.
