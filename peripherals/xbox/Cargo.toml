@@ -10,8 +10,8 @@ default-run = "triq-peripheral-xbox"
 default = ["sdl", "views"]
 # Reading physical controllers. Leave it off in a program that only shows them.
 sdl = ["dep:sdl3"]
-# The view of a controller's state, and the window that shows it.
-views = ["dep:triq-views"]
+# The view of a controller's state, which comes with its message, and the window that shows it.
+views = ["dep:triq-views", "triq-message-types/views"]
 
 [dependencies]
 triq.workspace = true
@@ -37,5 +37,5 @@ name = "triq-peripheral-xbox-views"
 required-features = ["views"]
 
 [[test]]
-name = "view"
+name = "views"
 required-features = ["views"]

@@ -30,7 +30,7 @@ triq_peripheral_xbox::offer(&runtime)?.run()        // keeps the main thread, wh
 
 ```rust
 triq_views::run(Runtime::builder("views"), |views| {
-    triq_peripheral_xbox::views(views)?;            // adds `controller_view`
+    triq_peripheral_xbox::views(views)?;            // adds `controller_view`, the view of what it sends
     // ... the views of other crates ...
     Ok(())
 })
@@ -57,7 +57,6 @@ name/
   src/
     lib.rs                            offer() and views(): what a program asks the crate for
     ...                               the nodes, a file for each subject
-    view.rs                           its kind of view
     bin/
       triq-peripheral-name.rs         a program that offers the nodes
       triq-peripheral-name-views.rs   a window with its view
@@ -65,9 +64,10 @@ name/
 ```
 
 - The messages it sends go in `triq-message-types`, so that whoever hears
-  them needs nothing of this crate.
+  them needs nothing of this crate. The view of a message is kept beside it
+  there, and `views` here names the ones this crate's messages have.
 - What is heavy to build is behind a feature, as SDL is behind `sdl`, and the
-  view is behind `views`. A program that only shows a device then builds no
+  window is behind `views`. A program that only shows a device then builds no
   driver, and one that only reads it builds no window.
 - A module with parts is `subject.rs` beside a folder `subject/`. There is no `mod.rs`.
 - `offer` takes the program's runtime and does not make one: the program may

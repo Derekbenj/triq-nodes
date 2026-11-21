@@ -25,22 +25,10 @@ wires them like any other node.
 
 | File | Lines | What to read it for |
 | --- | ---: | --- |
-| `lib.rs` | 44 | `offer` and `views`: what a program asks this crate for |
+| `lib.rs` | 40 | `offer` and `views`: what a program asks this crate for |
 | `controllers.rs` | 180 | a device as a node, in a program that keeps its own loop |
 | `sdl.rs` | 112 | reading real controllers, and the loop that does |
-| `view.rs` | 68 | a view of a small message, in one call |
 
-The message, `XboxState`, is in `triq-message-types`. Sticks are raw values,
--32768 to 32767, with positive Y pointing down, as SDL gives them.
-
-## The view
-
-A state is small, so the whole view is one call, in `ControllerViews::new`:
-the message it listens to and how the newest one is drawn.
-
-```rust
-Latest::new(runtime, CONTROLLER_VIEW, show)   // fn show(ui: &mut Ui, state: &XboxState)
-```
-
-`triq-views` does the rest. Each view is a node with one input, called
-`input`, which the window runs itself, reading it as it draws.
+The message, `XboxState`, is in `triq-message-types`, and its view is beside
+it there. Sticks are raw values, -32768 to 32767, with positive Y pointing
+down, as SDL gives them.

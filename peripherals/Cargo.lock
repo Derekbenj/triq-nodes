@@ -4114,7 +4114,9 @@ dependencies = [
 name = "triq-message-types"
 version = "0.1.0"
 dependencies = [
+ "serde",
  "triq",
+ "triq-views",
 ]
 
 [[package]]

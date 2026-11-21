@@ -5,24 +5,21 @@
 //! - [`offer`] puts `xbox` nodes on the program's runtime. Each publishes
 //!   what one controller is doing, as `triq_message_types::XboxState`. It
 //!   needs the `sdl` feature, which reads real controllers.
-//! - [`views`] adds `controller_view` to the program's window of views. It
-//!   needs the `views` feature.
+//! - [`views`] adds the view of that message, `controller_view`, to the
+//!   program's window of views. It needs the `views` feature.
 //!
 //! The two programs that come with the crate do one each.
 //!
 //! [`Controllers`] is the nodes, whatever the controllers are read with:
-//! `SdlPads` for real ones, a pretend set in tests.
+//! `SdlPads` for real ones, a pretend set in tests. The message and its view
+//! are in `triq-message-types`, where whoever hears a controller finds them.
 mod controllers;
 #[cfg(feature = "sdl")]
 mod sdl;
-#[cfg(feature = "views")]
-mod view;
 
 pub use controllers::{ControllerParams, ControllerPorts, Controllers, Device, FACTORY, Pads};
 #[cfg(feature = "sdl")]
 pub use sdl::SdlPads;
-#[cfg(feature = "views")]
-pub use view::{CONTROLLER_VIEW, ControllerViews};
 
 /// Offer the game controllers this machine sees as `xbox` nodes of `runtime`.
 ///
@@ -35,10 +32,9 @@ pub fn offer(runtime: &triq::Runtime) -> triq::Result<Controllers<'_, SdlPads>> 
     Controllers::new(runtime, SdlPads::new()?)
 }
 
-/// Add this crate's kind of view to a window of views: `controller_view`,
-/// which draws a controller's sticks, triggers and buttons.
+/// Add the view of what this crate sends to a window of views:
+/// `controller_view`, which draws a controller's sticks, triggers and buttons.
 #[cfg(feature = "views")]
 pub fn views(views: &mut triq_views::Views) -> triq::Result {
-    views.add(ControllerViews::new(views.runtime())?);
-    Ok(())
+    triq_message_types::controller_view(views)
 }
