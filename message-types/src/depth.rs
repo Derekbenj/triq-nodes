@@ -1,5 +1,10 @@
 //! A depth map.
+#[cfg(feature = "views")]
+mod view;
+
 use triq::prelude::{Fields, ZeroCopySend};
+#[cfg(feature = "views")]
+pub use view::{DEPTH_VIEW, DepthViewParams, DepthViewPorts, DepthViews, Spacing, depth_view};
 
 /// What a depth map is, beside its numbers. The numbers are metres along the left camera's
 /// view axis, one per pixel of the left picture, row after row: NaN where the node could not

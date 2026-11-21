@@ -1,58 +1,93 @@
 # triq-message-types
 
 The messages that [triq](https://github.com/Derekbenj/triq) peripherals,
-simulators and algorithms send each other.
+simulators and algorithms send each other, and how each is looked at.
 
 A message is kept here, and not with the crate that sends it, so that the
 crate that hears it needs nothing of the sender's. A depth node takes a
 camera's pictures whether the camera is a simulator's or a real one, and a
 rig is driven by whatever sends a controller's state.
 
-| File | Lines | The messages |
-| --- | ---: | --- |
-| `gamepad.rs` | 72 | `XboxState`: what a game controller is doing, and the names of its buttons |
-| `pose.rs` | 57 | `Pose`, and `Mounts`: where a rig is, and where cameras sit on it |
-| `image.rs` | 20 | `Frame`: what a camera's picture is, beside its pixels |
-| `depth.rs` | 28 | `Depth`: what a depth map is, beside its metres |
-| `image/view.rs` | 220 | the view of a camera's picture, with the `views` feature |
+| File | Lines | The message | Its view, in the folder beside it | Lines |
+| --- | ---: | --- | --- | ---: |
+| `gamepad.rs` | 77 | `XboxState`: what a game controller is doing | `controller_view`: its sticks, triggers and buttons | 76 |
+| `pose.rs` | 62 | `Pose`, and `Mounts`: where a rig is, and where cameras sit on it | `pose_view`: where it is, as three numbers | 54 |
+| `image.rs` | 20 | `Frame`: what a camera's picture is, beside its pixels | `frame_view`: the picture | 228 |
+| `depth.rs` | 33 | `Depth`: what a depth map is, beside its metres | `depth_view`: the map, coloured warm near and cool far | 315 |
 
 ```toml
 # The messages alone: plain data, and nothing but triq is built.
 triq-message-types = { git = "ssh://git@github-derekbenj/Derekbenj/triq-message-types.git" }
-# With the view of a camera's picture. This brings `triq-views`, without a window of its own.
+# With their views. This brings `triq-views`, without a window of its own.
 triq-message-types = { git = "ssh://git@github-derekbenj/Derekbenj/triq-message-types.git", features = ["views"] }
 ```
 
-## The view of a picture
+## Why the views are here
 
-Every project with a camera wants to see what it sees, whatever the camera
-is, so that one view is here beside its message:
+A view is not a message. It is a way to look at one: a node with an input of
+that message, which draws what arrives. All it needs is the message it draws.
+It needs nothing of whoever sends it: the view of a picture knows no camera,
+and the view of a controller's state reads no controller.
+
+So a view is kept where its message is, as `view.rs` in the folder beside the
+message's file, for the reason the message is here and not with its sender:
+
+- Whoever has a message can look at it. A program that hears a camera
+  depends on this crate for `Frame` already, and gets the picture's view
+  without depending on the simulator the camera happens to be in.
+- A new sender of a message that is here has its view the day it is written.
+  A real camera needs no view of its own.
+- No crate of nodes depends on another for a view, so the workspaces of
+  peripherals, simulators and algorithms never need each other.
+
+The drawing is behind the `views` feature. Without it this crate is the
+messages and nothing else, and a program that only computes builds no window code.
+
+## Adding views to a window
+
+Each view has a call that adds it to a window of views, and a crate of nodes
+adds the views of the messages it sends and hears:
 
 ```rust
-triq_views::run(Runtime::builder("views").pool("views", 2), triq_message_types::views)   // offers `frame_view` nodes
+// What a crate that makes depth maps from two cameras' pictures has for `views`:
+pub fn views(views: &mut Views) -> triq::Result {
+    triq_message_types::depth_view(views)?;
+    triq_message_types::frame_view(views)
+}
 ```
 
-Several crates want this view beside their own, and each asks for it. The
-first to ask adds it, and the others find it there: a program names the
-crates it uses in any order.
+A program asks every crate it uses, in any order. Where two of them want the
+same view, the first to ask adds it and the other finds it there.
+`triq_message_types::views` adds all four, for a program that wants to look
+at whatever comes.
 
-The view draws what its camera sent, as large as fits in its pane. Where a
-view is, and what is written above it, is the window's business.
+## Two sorts of view
 
-A frame is 8 MB at 1920 x 1080, and a window has one thread to draw with. So
-a frame view is a node the runtime runs (`Runtime::register_with`), on the
-thread or pool it is placed on. It takes every frame as it arrives, where it
-lies in shared memory, and scales it down for the size its picture has in the
-window, by the largest whole step that leaves it as sharp there as the frame
-itself would be. The window draws what its views left for it, and tells each
-how large it drew its picture: that is why the program above gives its
-runtime a pool for them.
+A small message is drawn by the window itself, each time it draws. The whole
+view is the message it listens to and how the newest one is drawn
+(`gamepad/view.rs`, `pose/view.rs`):
+
+```rust
+Latest::new(runtime, CONTROLLER_VIEW, show)   // fn show(ui: &mut Ui, state: &XboxState)
+```
+
+A picture is 8 MB at 1920 x 1080, and a window has one thread to draw with.
+So the view of a large message is a node the runtime runs
+(`Runtime::register_with`), on the thread or pool it is placed on
+(`image/view.rs`, `depth/view.rs`). It takes every message as it arrives,
+where it lies in shared memory, and makes of it what the window will draw: a
+picture scaled down to the size it has in the window, by the largest whole
+step that leaves it as sharp there as the frame itself would be, or a depth
+map coloured. The window draws what its views left for it, and tells each how
+large it drew its picture. Give the program that has the window a pool for them:
+
+```rust
+triq_views::run(Runtime::builder("views").pool("views", 2), triq_message_types::views)
+```
 
 A view that the window stops drawing, because its pane is closed or behind
-another, still takes every frame, so that none counts as lost. It makes no
+another, still takes every message, so that none counts as lost. It makes no
 pictures of them, and asks for nothing to be drawn, until it is drawn again.
-
-The view of any other message is with the crate that sends it.
 
 ## Adding a message
 
@@ -69,8 +104,11 @@ pub struct Imu {
 }
 ```
 
-Put it in the file of its subject, or in a new file `subject.rs` that
-`lib.rs` names, and add its name to the test in `tests/messages.rs`.
+1. Put it in the file of its subject, or in a new file `subject.rs` that
+   `lib.rs` names, and add its name to the test in `tests/messages.rs`.
+2. Put its view in `subject/view.rs`, with a call that adds it to a window
+   unless the window has it, as the others have. Name that call in `views`
+   in `lib.rs`, and in the tests in `tests/views.rs`.
 
 ```sh
 cargo test --all-features

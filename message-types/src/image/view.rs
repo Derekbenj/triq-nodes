@@ -14,8 +14,8 @@ use super::Frame;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use triq::prelude::*;
-use triq_views::Kind;
 use triq_views::egui::{self, Color32, ColorImage, Image, TextureHandle, TextureOptions, Ui, vec2};
+use triq_views::{Kind, Views};
 
 /// The kind of node this offers.
 pub const FRAME_VIEW: &str = "frame_view";
@@ -217,4 +217,12 @@ pub fn scaled(pixels: &[u8], width: usize, height: usize, rows: usize) -> ColorI
         }
     }
     ColorImage::new([wide, tall], small)
+}
+
+/// Add `frame_view` to a window of views, unless the window has it already.
+pub fn frame_view(views: &mut Views) -> triq::Result {
+    if !crate::has(views, FRAME_VIEW) {
+        views.add(FrameViews::new(views.runtime(), views.window())?);
+    }
+    Ok(())
 }

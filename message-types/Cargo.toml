@@ -6,14 +6,16 @@ version = "0.1.0"
 license = "MIT OR Apache-2.0"
 
 [features]
-# The views of these messages that every project wants, for a window of views (`triq-views`).
-views = ["dep:triq-views"]
+# How each message is looked at: its view, for a window of views (`triq-views`).
+views = ["dep:triq-views", "dep:serde"]
 
 [dependencies]
 # triq is fetched from GitHub, and with it the iceoryx2 fork it pins. Nothing needs patching.
 triq = { git = "ssh://git@github-derekbenj/Derekbenj/triq.git" }
 # Only what a kind of view is made with: the window itself is the business of the program that has one.
 triq-views = { git = "ssh://git@github-derekbenj/Derekbenj/triq.git", default-features = false, optional = true }
+# The settings of a view.
+serde = { version = "1", features = ["derive"], optional = true }
 
 [dev-dependencies]
 serde_json = "1"
@@ -22,5 +24,21 @@ egui = { version = "=0.37.0", features = ["default_fonts"] }
 egui_kittest = { version = "=0.37.0", features = ["wgpu", "snapshot"] }
 
 [[test]]
+name = "controller_view"
+required-features = ["views"]
+
+[[test]]
+name = "depth_view"
+required-features = ["views"]
+
+[[test]]
 name = "frame_view"
+required-features = ["views"]
+
+[[test]]
+name = "pose_view"
+required-features = ["views"]
+
+[[test]]
+name = "views"
 required-features = ["views"]

@@ -1,5 +1,10 @@
 //! What a game controller is doing.
+#[cfg(feature = "views")]
+mod view;
+
 use triq::prelude::*;
+#[cfg(feature = "views")]
+pub use view::{CONTROLLER_VIEW, ControllerViews, controller_view};
 
 /// Bits of [`XboxState::buttons`]. Several may be set at once.
 pub mod buttons {

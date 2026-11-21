@@ -3,7 +3,7 @@
 mod view;
 
 #[cfg(feature = "views")]
-pub use view::{FRAME_VIEW, FrameViewPorts, FrameViews, scaled};
+pub use view::{FRAME_VIEW, FrameViewPorts, FrameViews, frame_view, scaled};
 
 use triq::prelude::*;
 

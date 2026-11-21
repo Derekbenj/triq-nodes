@@ -1,5 +1,10 @@
 //! Where something is, and where cameras sit on a rig.
+#[cfg(feature = "views")]
+mod view;
+
 use triq::prelude::*;
+#[cfg(feature = "views")]
+pub use view::{POSE_VIEW, PoseViews, pose_view};
 
 /// Where something is: a position, and a rotation as an x, y, z, w quaternion.
 #[derive(Debug, Clone, Copy, PartialEq, ZeroCopySend, Fields)]
