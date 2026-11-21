@@ -125,3 +125,16 @@ fn a_depth_map_and_a_camera_picture_are_each_drawn_in_a_view_wired_to_them() -> 
     assert!(until(&mut harness, |harness| shows(harness, "Views appear here")));
     Ok(())
 }
+
+#[test]
+fn a_window_that_has_the_view_of_a_picture_already_takes_this_crates_views_as_well() -> triq::Result {
+    // A program asks every crate it uses for its views, and another crate asked for the view of
+    // a picture first, as a simulator with cameras does. It is in the window once.
+    let rt = Runtime::new(&format!("both{}", std::process::id()))?;
+    let mut window = Views::new(rt, &egui::Context::default());
+    triq_message_types::views(&mut window)?;
+    views(&mut window)?;
+    let offered: Vec<String> = window.runtime().inventory().factories.into_iter().map(|factory| factory.kind).collect();
+    assert_eq!(offered, [DEPTH_VIEW, FRAME_VIEW]);
+    Ok(())
+}

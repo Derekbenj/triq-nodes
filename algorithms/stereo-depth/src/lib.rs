@@ -49,12 +49,12 @@ pub fn offer(runtime: &triq::Runtime) -> triq::Result {
 /// Add this crate's kinds of view to a window of views: `depth_view`, which
 /// draws a depth map, and `frame_view`, for the two pictures it came from.
 /// Both colour or scale large messages, which is work: a window that has
-/// them gives its runtime a pool for them.
+/// them gives its runtime a pool for them. The view of a picture comes with
+/// its message, and is in the window once, whichever crates ask for it.
 #[cfg(feature = "views")]
 pub fn views(views: &mut triq_views::Views) -> triq::Result {
     views.add(DepthViews::new(views.runtime(), views.window())?);
-    views.add(triq_message_types::FrameViews::new(views.runtime(), views.window())?);
-    Ok(())
+    triq_message_types::views(views)
 }
 
 /// A matcher's disparities are in sixteenths of a pixel.
