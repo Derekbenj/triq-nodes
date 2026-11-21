@@ -137,22 +137,21 @@ cargo test -p triq-algorithm-stereo-depth
 | `scenes.rs` | whole scenes scored against the truth |
 | `node.rs` | the node in a runtime, with a matcher that is told its answers |
 | `offer.rs` | the node as the crate offers it, on a runtime that offers other kinds too, fed rendered pictures |
-| `view.rs`, `views.rs` | the depth view, and both kinds of view as the crate adds them, drawn without a window |
+| `views.rs` | both kinds of view as the crate adds them to a window, each drawing what it is wired to |
 
 ## Where the code is
 
 | File | Lines | What it holds |
 | --- | ---: | --- |
-| `lib.rs` | 148 | `offer` and `views`; `MatchParams`, `StereoParams` |
+| `lib.rs` | 145 | `offer` and `views`; `MatchParams`, `StereoParams` |
 | `node.rs` | 195 | the node, written over a `Matcher` |
 | `pairing.rs` | 88 | which left picture goes with which right one |
 | `matcher.rs`, `matcher/{census,cost,sgm,select}.rs` | 400 | the CPU matcher and its four stages |
 | `post.rs` | 132 | median, open flat regions, small islands |
 | `geometry.rs`, `grey.rs` | 56 | disparity and metres; a picture as grey |
 | `synthetic.rs`, `metrics.rs` | 373 | the spoofed rig, a ray tracer of the simulator's world, and how an answer is scored |
-| `view.rs` | 307 | `DepthViews`, a kind of view |
 
-The messages (`Frame`, `Depth`) are in `triq-message-types`, and so is the view of a picture.
+The messages (`Frame`, `Depth`) are in `triq-message-types`, each with its view beside it.
 
 ## Settings
 

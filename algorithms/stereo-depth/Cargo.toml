@@ -8,7 +8,7 @@ default-run = "triq-algorithm-stereo-depth"
 
 [features]
 default = ["views"]
-# The view of a depth map, and the window that shows it beside the cameras' pictures.
+# The views of a depth map and of the cameras' pictures, which come with those messages, and the window that shows them.
 views = ["dep:triq-views", "triq-message-types/views"]
 
 [dependencies]
@@ -31,10 +31,6 @@ name = "triq-algorithm-stereo-depth"
 # The window of its views: `cargo run -p triq-algorithm-stereo-depth --bin triq-algorithm-stereo-depth-views`.
 [[bin]]
 name = "triq-algorithm-stereo-depth-views"
-required-features = ["views"]
-
-[[test]]
-name = "view"
 required-features = ["views"]
 
 [[test]]

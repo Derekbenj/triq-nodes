@@ -1,5 +1,5 @@
-//! The crate's views, drawn without a window. Two kinds are offered: the view of a depth map,
-//! which is written here, and the view of a camera's picture, which comes with its message. Each is created and wired from outside, as the
+//! What this crate adds to a window of views, drawn without a window: the views of the messages it
+//! sends and hears, which are a depth map and a camera's picture. Each is kept with its message. Each is created and wired from outside, as the
 //! workbench does it, and draws what it receives in a pane of its own.
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
@@ -7,8 +7,8 @@ use serde_json::json;
 use std::time::{Duration, Instant};
 use triq::prelude::*;
 use triq::{NodeInfo, Remote};
-use triq_algorithm_stereo_depth::{DEPTH_VIEW, DepthViewParams, views};
-use triq_message_types::{Depth, FRAME_VIEW, Frame};
+use triq_algorithm_stereo_depth::views;
+use triq_message_types::{CONTROLLER_VIEW, DEPTH_VIEW, Depth, DepthViewParams, FRAME_VIEW, Frame, POSE_VIEW};
 use triq_views::Views;
 use triq_views::egui::{self, accesskit::Role};
 
@@ -128,13 +128,13 @@ fn a_depth_map_and_a_camera_picture_are_each_drawn_in_a_view_wired_to_them() -> 
 
 #[test]
 fn a_window_that_has_the_view_of_a_picture_already_takes_this_crates_views_as_well() -> triq::Result {
-    // A program asks every crate it uses for its views, and another crate asked for the view of
-    // a picture first, as a simulator with cameras does. It is in the window once.
+    // A program asks every crate it uses for its views, and others were asked first: one with
+    // cameras, which has the view of a picture too. Each view is in the window once.
     let rt = Runtime::new(&format!("both{}", std::process::id()))?;
     let mut window = Views::new(rt, &egui::Context::default());
     triq_message_types::views(&mut window)?;
     views(&mut window)?;
     let offered: Vec<String> = window.runtime().inventory().factories.into_iter().map(|factory| factory.kind).collect();
-    assert_eq!(offered, [DEPTH_VIEW, FRAME_VIEW]);
+    assert_eq!(offered, [CONTROLLER_VIEW, DEPTH_VIEW, FRAME_VIEW, POSE_VIEW]);
     Ok(())
 }

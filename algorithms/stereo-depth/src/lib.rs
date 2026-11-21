@@ -5,9 +5,9 @@
 //! - [`offer`] puts `stereo_depth_cpu` nodes on the program's runtime. Each
 //!   takes the pictures of two cameras, `u8[] + Frame`, and sends metres as
 //!   `f32[] + Depth`.
-//! - [`views`] adds the views of that to the program's window of views:
-//!   `depth_view`, and `frame_view` for the pictures a depth map came from.
-//!   It needs the `views` feature.
+//! - [`views`] adds the views of those messages to the program's window of
+//!   views: `depth_view`, and `frame_view` for the pictures a depth map came
+//!   from. It needs the `views` feature.
 //!
 //! The two programs that come with the crate do one each.
 //!
@@ -16,7 +16,8 @@
 //! pixel in the right picture (`matcher.rs` and its folder), cleans up what
 //! came of it (`post.rs`), and sends metres (`geometry.rs`). `synthetic.rs`
 //! is a spoofed stereo rig to test all of it against, and `metrics.rs` how
-//! good an answer is. The messages are in `triq-message-types`.
+//! good an answer is. The messages and their views are in
+//! `triq-message-types`, where whoever hears a depth map finds them.
 mod geometry;
 pub mod grey;
 pub mod matcher;
@@ -25,14 +26,10 @@ mod node;
 pub mod pairing;
 pub mod post;
 pub mod synthetic;
-#[cfg(feature = "views")]
-mod view;
 
 pub use geometry::{depth_m, disparity_px, focal_px, metres, nearest_m};
 pub use matcher::{CpuMatcher, CpuStereo};
 pub use node::{Matched, Matcher, Stage, Stereo, StereoPorts};
-#[cfg(feature = "views")]
-pub use view::{DEPTH_VIEW, DepthViewParams, DepthViewPorts, DepthViews, Spacing};
 
 use serde::{Deserialize, Serialize};
 
@@ -46,15 +43,15 @@ pub fn offer(runtime: &triq::Runtime) -> triq::Result {
     runtime.register::<CpuStereo>(KIND)
 }
 
-/// Add this crate's kinds of view to a window of views: `depth_view`, which
-/// draws a depth map, and `frame_view`, for the two pictures it came from.
-/// Both colour or scale large messages, which is work: a window that has
-/// them gives its runtime a pool for them. The view of a picture comes with
-/// its message, and is in the window once, whichever crates ask for it.
+/// Add the views of what this crate sends and hears to a window of views:
+/// `depth_view`, which draws a depth map, and `frame_view`, for the two
+/// pictures it came from. Both colour or scale large messages, which is
+/// work: a window that has them gives its runtime a pool for them. Each is
+/// in the window once, whichever crates ask for it.
 #[cfg(feature = "views")]
 pub fn views(views: &mut triq_views::Views) -> triq::Result {
-    views.add(DepthViews::new(views.runtime(), views.window())?);
-    triq_message_types::views(views)
+    triq_message_types::depth_view(views)?;
+    triq_message_types::frame_view(views)
 }
 
 /// A matcher's disparities are in sixteenths of a pixel.

@@ -56,7 +56,6 @@ name/
     lib.rs                            offer() and views(): what a program asks the crate for
     node.rs                           the node: what it hears, what it sends
     ...                               the work, a file for each subject
-    view.rs                           its kind of view
     bin/
       triq-algorithm-name.rs          a program that offers the nodes
       triq-algorithm-name-views.rs    a window with its views
@@ -66,11 +65,12 @@ name/
 - The messages it hears and sends are in `triq-message-types`, so that it
   needs nothing of whatever is at the other end: a depth node takes a
   camera's pictures whether the camera is a simulator's or a real one. A new
-  message goes there too.
+  message goes there too, with its view beside it, and `views` here names the
+  views of the messages this crate sends and hears.
 - The work is plain functions over plain data, apart from the node, so that
   each can be tested and timed on its own.
-- The views are behind the `views` feature. A program that only computes
-  builds no window.
+- The window is behind the `views` feature. A program that only computes
+  builds none.
 - A module with parts is `subject.rs` beside a folder `subject/`. There is no `mod.rs`.
 - `offer` takes the program's runtime and does not make one: the program may
   offer other crates' nodes on it too.
