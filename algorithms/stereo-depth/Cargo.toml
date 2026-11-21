@@ -1,0 +1,42 @@
+[package]
+name = "triq-algorithm-stereo-depth"
+description = "Depth from two cameras side by side: census and semi-global matching on the CPU, as a triq node"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+default-run = "triq-algorithm-stereo-depth"
+
+[features]
+default = ["views"]
+# The view of a depth map, and the window that shows it beside the cameras' pictures.
+views = ["dep:triq-views", "triq-message-types/views"]
+
+[dependencies]
+triq.workspace = true
+triq-message-types.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# Every stage of the matching, and the clean-ups after it, on all cores.
+rayon.workspace = true
+triq-views = { workspace = true, optional = true }
+
+[dev-dependencies]
+egui.workspace = true
+egui_kittest.workspace = true
+
+# The nodes: `cargo run -p triq-algorithm-stereo-depth`.
+[[bin]]
+name = "triq-algorithm-stereo-depth"
+
+# The window of its views: `cargo run -p triq-algorithm-stereo-depth --bin triq-algorithm-stereo-depth-views`.
+[[bin]]
+name = "triq-algorithm-stereo-depth-views"
+required-features = ["views"]
+
+[[test]]
+name = "view"
+required-features = ["views"]
+
+[[test]]
+name = "views"
+required-features = ["views"]

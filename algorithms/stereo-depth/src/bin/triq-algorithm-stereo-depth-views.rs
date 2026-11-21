@@ -1,0 +1,10 @@
+//! `triq-algorithm-stereo-depth-views [runtime name]`: a window that offers `depth_view` and
+//! `frame_view` nodes, so a depth map can be seen beside the two pictures it came from. The
+//! workbench creates and wires them like any other node.
+use triq::Runtime;
+
+fn main() -> triq_views::eframe::Result {
+    let name = std::env::args().nth(1).unwrap_or_else(|| "depth-views".into());
+    // Both kinds of view colour or scale large messages, which is work: they get two threads to share.
+    triq_views::run(Runtime::builder(&name).pool("views", 2), triq_algorithm_stereo_depth::views)
+}
