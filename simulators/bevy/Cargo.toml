@@ -19,7 +19,7 @@ triq-message-types.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 bevy = { version = "=0.20.1", optional = true, features = ["free_camera"] }
-triq-views = { workspace = true, optional = true }
+triq-views = { workspace = true, optional = true, features = ["window"] }
 
 [dev-dependencies]
 egui.workspace = true

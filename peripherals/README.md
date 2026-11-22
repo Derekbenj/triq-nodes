@@ -1,4 +1,4 @@
-# triq-peripherals
+# Peripherals
 
 Devices as [triq](https://github.com/Derekbenj/triq) nodes: one crate for
 each kind of device. So far there is one.
@@ -13,7 +13,7 @@ that offers its nodes, and one that is a window with its view.
 ```sh
 cargo run --release -p triq-peripheral-xbox                                      # the nodes
 cargo run --release -p triq-peripheral-xbox --bin triq-peripheral-xbox-views     # the window of its view
-cargo test
+cargo test -p triq-peripheral-xbox
 ```
 
 ## In a program of your own
@@ -38,9 +38,9 @@ triq_views::run(Runtime::builder("views"), |views| {
 
 ```toml
 # Everything: the nodes, the view, and the two programs.
-triq-peripheral-xbox = { git = "ssh://git@github-derekbenj/Derekbenj/triq-peripherals.git" }
+triq-peripheral-xbox = { git = "ssh://git@github-derekbenj/Derekbenj/triq-nodes.git" }
 # The view alone, for a window of views. No SDL is built.
-triq-peripheral-xbox = { git = "ssh://git@github-derekbenj/Derekbenj/triq-peripherals.git", default-features = false, features = ["views"] }
+triq-peripheral-xbox = { git = "ssh://git@github-derekbenj/Derekbenj/triq-nodes.git", default-features = false, features = ["views"] }
 ```
 
 A window keeps the main thread of its program, and so does SDL. A program
@@ -48,7 +48,8 @@ that reads controllers and a program that shows views are therefore two.
 
 ## Adding a peripheral
 
-A peripheral is a folder here and a line in `members` of `Cargo.toml`. It
+A peripheral is a folder here and a line in `members` of the
+`Cargo.toml` at the top of triq-nodes. It
 has the shape that `xbox/` has:
 
 ```

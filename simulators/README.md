@@ -1,4 +1,4 @@
-# triq-simulators
+# Simulators
 
 Simulated worlds whose parts are [triq](https://github.com/Derekbenj/triq)
 nodes: one crate for each engine. So far there is one.
@@ -13,7 +13,7 @@ that offers its nodes, and one that is a window with its views.
 ```sh
 cargo run --release -p triq-simulator-bevy -- --fps 120                          # the nodes
 cargo run --release -p triq-simulator-bevy --bin triq-simulator-bevy-views       # the window of its views
-cargo test
+cargo test -p triq-simulator-bevy
 ```
 
 ## In a program of your own
@@ -38,9 +38,9 @@ triq_views::run(Runtime::builder("views").pool("views", 2), |views| {
 
 ```toml
 # Everything: the nodes, the views, and the two programs.
-triq-simulator-bevy = { git = "ssh://git@github-derekbenj/Derekbenj/triq-simulators.git" }
+triq-simulator-bevy = { git = "ssh://git@github-derekbenj/Derekbenj/triq-nodes.git" }
 # The views alone, for a window of views. No Bevy is built.
-triq-simulator-bevy = { git = "ssh://git@github-derekbenj/Derekbenj/triq-simulators.git", default-features = false, features = ["views"] }
+triq-simulator-bevy = { git = "ssh://git@github-derekbenj/Derekbenj/triq-nodes.git", default-features = false, features = ["views"] }
 ```
 
 A window keeps the main thread of its program, and an engine has a window of
@@ -48,7 +48,8 @@ its own. A simulator and a window of views are therefore two programs.
 
 ## Adding a simulator
 
-A simulator is a folder here and a line in `members` of `Cargo.toml`: another
+A simulator is a folder here and a line in `members` of the
+`Cargo.toml` at the top of triq-nodes: another
 engine, or a renderer written with wgpu. It has the shape that `bevy/` has:
 
 ```

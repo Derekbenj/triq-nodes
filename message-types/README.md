@@ -17,9 +17,9 @@ rig is driven by whatever sends a controller's state.
 
 ```toml
 # The messages alone: plain data, and nothing but triq is built.
-triq-message-types = { git = "ssh://git@github-derekbenj/Derekbenj/triq-message-types.git" }
+triq-message-types = { git = "ssh://git@github-derekbenj/Derekbenj/triq-nodes.git" }
 # With their views. This brings `triq-views`, without a window of its own.
-triq-message-types = { git = "ssh://git@github-derekbenj/Derekbenj/triq-message-types.git", features = ["views"] }
+triq-message-types = { git = "ssh://git@github-derekbenj/Derekbenj/triq-nodes.git", features = ["views"] }
 ```
 
 ## Why the views are here
@@ -111,5 +111,5 @@ pub struct Imu {
    in `lib.rs`, and in the tests in `tests/views.rs`.
 
 ```sh
-cargo test --all-features
+cargo test -p triq-message-types --all-features
 ```

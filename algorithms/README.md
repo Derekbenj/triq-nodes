@@ -1,4 +1,4 @@
-# triq-algorithms
+# Algorithms
 
 Algorithms as [triq](https://github.com/Derekbenj/triq) nodes: one crate for
 each. So far there is one.
@@ -13,7 +13,7 @@ that offers its nodes, and one that is a window with its views.
 ```sh
 cargo run --release -p triq-algorithm-stereo-depth                                             # the nodes
 cargo run --release -p triq-algorithm-stereo-depth --bin triq-algorithm-stereo-depth-views     # the window of its views
-cargo test
+cargo test -p triq-algorithm-stereo-depth
 ```
 
 ## In a program of your own
@@ -39,14 +39,15 @@ triq_views::run(Runtime::builder("views").pool("views", 2), |views| {
 
 ```toml
 # Everything: the nodes, the views, and the two programs.
-triq-algorithm-stereo-depth = { git = "ssh://git@github-derekbenj/Derekbenj/triq-algorithms.git" }
+triq-algorithm-stereo-depth = { git = "ssh://git@github-derekbenj/Derekbenj/triq-nodes.git" }
 # The nodes alone. No window is built.
-triq-algorithm-stereo-depth = { git = "ssh://git@github-derekbenj/Derekbenj/triq-algorithms.git", default-features = false }
+triq-algorithm-stereo-depth = { git = "ssh://git@github-derekbenj/Derekbenj/triq-nodes.git", default-features = false }
 ```
 
 ## Adding an algorithm
 
-An algorithm is a folder here and a line in `members` of `Cargo.toml`. It has
+An algorithm is a folder here and a line in `members` of the
+`Cargo.toml` at the top of triq-nodes. It has
 the shape that `stereo-depth/` has:
 
 ```

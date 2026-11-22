@@ -1,0 +1,28 @@
+[workspace]
+resolver = "3"
+# The messages, and the nodes that send and hear them: a crate for each peripheral, simulator and
+# algorithm. A new one is a folder in its category and a line here.
+members = ["message-types", "peripherals/xbox", "simulators/bevy", "algorithms/stereo-depth"]
+
+[workspace.package]
+edition = "2024"
+version = "0.1.0"
+license = "MIT OR Apache-2.0"
+
+[workspace.dependencies]
+# triq is fetched from GitHub, and with it the iceoryx2 fork it pins. Nothing needs patching.
+triq = { git = "ssh://git@github-derekbenj/Derekbenj/triq.git" }
+# What a kind of view is made with. A crate whose program is a window asks for `window` as well.
+triq-views = { git = "ssh://git@github-derekbenj/Derekbenj/triq.git", default-features = false }
+# The messages, and how each is looked at. Every crate here has them; whoever is at the other end does too.
+triq-message-types = { path = "message-types" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rayon = "1.12"
+# A program with a window brings its own fonts; the tests need some too.
+egui = { version = "=0.37.0", features = ["default_fonts"] }
+egui_kittest = { version = "=0.37.0", features = ["wgpu", "snapshot"] }
+
+# A depth map is millions of numbers. Unoptimised, its tests would take minutes.
+[profile.dev.package.triq-algorithm-stereo-depth]
+opt-level = 2

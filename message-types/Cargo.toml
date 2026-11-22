@@ -1,27 +1,25 @@
 [package]
 name = "triq-message-types"
 description = "The messages that triq peripherals, simulators and algorithms send each other"
-edition = "2024"
-version = "0.1.0"
-license = "MIT OR Apache-2.0"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
 
 [features]
 # How each message is looked at: its view, for a window of views (`triq-views`).
 views = ["dep:triq-views", "dep:serde"]
 
 [dependencies]
-# triq is fetched from GitHub, and with it the iceoryx2 fork it pins. Nothing needs patching.
-triq = { git = "ssh://git@github-derekbenj/Derekbenj/triq.git" }
+triq.workspace = true
 # Only what a kind of view is made with: the window itself is the business of the program that has one.
-triq-views = { git = "ssh://git@github-derekbenj/Derekbenj/triq.git", default-features = false, optional = true }
+triq-views = { workspace = true, optional = true }
 # The settings of a view.
-serde = { version = "1", features = ["derive"], optional = true }
+serde = { workspace = true, optional = true }
 
 [dev-dependencies]
-serde_json = "1"
-# A program with a window brings its own fonts; the tests need some too.
-egui = { version = "=0.37.0", features = ["default_fonts"] }
-egui_kittest = { version = "=0.37.0", features = ["wgpu", "snapshot"] }
+serde_json.workspace = true
+egui.workspace = true
+egui_kittest.workspace = true
 
 [[test]]
 name = "controller_view"
