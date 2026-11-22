@@ -1,0 +1,53 @@
+[package]
+name = "triq-simulator-bevy"
+description = "A Bevy scene whose rig and cameras are triq nodes"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+default-run = "triq-simulator-bevy"
+
+[features]
+default = ["engine", "views"]
+# The Bevy program itself. Leave it off in a program that only shows what it sends.
+engine = ["dep:bevy"]
+# The views of what the scene sends, which come with those messages, and the window that shows them.
+views = ["dep:triq-views", "triq-message-types/views"]
+
+[dependencies]
+triq.workspace = true
+triq-message-types.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+bevy = { version = "=0.20.1", optional = true, features = ["free_camera"] }
+triq-views = { workspace = true, optional = true }
+
+[dev-dependencies]
+egui.workspace = true
+egui_kittest.workspace = true
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+# The nodes: `cargo run -p triq-simulator-bevy`.
+[[bin]]
+name = "triq-simulator-bevy"
+required-features = ["engine"]
+
+# The window of its views: `cargo run -p triq-simulator-bevy --bin triq-simulator-bevy-views`.
+[[bin]]
+name = "triq-simulator-bevy-views"
+required-features = ["views"]
+
+[[test]]
+name = "pipeline"
+required-features = ["engine"]
+
+[[test]]
+name = "overview"
+required-features = ["engine"]
+
+[[test]]
+name = "shared"
+required-features = ["engine"]
+
+[[test]]
+name = "views"
+required-features = ["views"]
