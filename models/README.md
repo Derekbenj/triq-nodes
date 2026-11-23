@@ -22,6 +22,10 @@ without a time, so whatever uses both calls the wire's `wire::Motion`.
 | `src/multirotor.rs` | a body with rotors: its settings, its state, and `step()` |
 | `src/multirotor/rotor.rs` | one rotor: its lag, its thrust and its reaction torque |
 | `src/multirotor/allocation.rs` | a wrench shared out among the rotors, keeping attitude control when it cannot all be had |
+| `src/earth.rs` | the earth a vehicle moves over: gravity, the WGS84 ellipsoid, a `Place` on it |
+| `src/earth/origin.rs` | `Origin`: where a world's origin is on the earth, and the flat map between the world's places and the earth's |
+| `src/earth/atmosphere.rs` | the standard air: its pressure, density, temperature and pressure slope at an altitude, and the altitude at a pressure |
+| `src/earth/magnetic.rs`, `wmm2025.rs` | the earth's magnetic field at a place and a date, from the World Magnetic Model 2025 |
 | `tests/` | a file for each, `blueprint.rs` for `lib.rs` |
 
 ## A model
@@ -247,3 +251,25 @@ sensors and the fixed wing: none touches this crate's four models.
 
 Left out of flightstack's models as its own machinery: tilted rotors, rotor faults and their
 performance factors, the ground contact of `step_with_ground`, and its error type.
+
+**The earth** (`src/earth*`).
+
+- **Places.** flightstack turns latitude and longitude into metres on a sphere of radius
+  6 378 137 m (`contracts/src/geography.rs:44`), and ROScopter on one of 6 378 145 m
+  (`estimator_ros.hpp:29`). The earth is an ellipsoid: at 40° that sphere makes a degree of
+  latitude 0.26% too long and one of longitude 0.14% too short, which is metres in a kilometre.
+  Here a metre north or east is an angle by the WGS84 ellipsoid's meridian and prime-vertical
+  radii at the origin, raised by its altitude. The map is flat: `Origin`'s doc gives how far it
+  strays from the ellipsoid (7.7 cm at 1 km and 7.7 m at 10 km at the default origin, growing
+  with latitude).
+- **Air.** The International Standard Atmosphere's troposphere, with the standard's own
+  constants. ROSflight's barometer (`standalone_sensors.cpp:305`) uses rounded ones, about 6 Pa
+  off at 1 387 m. flightstack's (`apps/src/sensors.rs:247`) is a straight line from sea-level
+  pressure at the world's origin, which ignores the origin's altitude. An estimator that takes
+  the air's density as 1.225 kg/m³ is 13% out at the default origin's altitude: the density and
+  the slope of pressure with height are here for it to use.
+- **Magnetic field.** WMM2025, ported from flightstack's `estimation/src/geomagnetic.rs` and
+  written with the Schmidt functions straight from their recurrence. It agrees with NOAA's
+  hundred published test values to 0.001 nT, and its table with NOAA's file number for number.
+- **Gravity.** `GRAVITY`, 9.81 m/s², is what every world here falls with. The standard air is
+  defined with 9.806 65, and keeps it: its published pressures only come out with that value.
