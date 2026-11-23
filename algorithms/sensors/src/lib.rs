@@ -4,8 +4,10 @@
 //! truth, with the errors its settings give it.
 mod barometer;
 mod imu;
+mod magnetometer;
 pub mod noise;
 mod riding;
 
 pub use barometer::{Barometer, BarometerSettings};
 pub use imu::{Imu, ImuSettings};
+pub use magnetometer::{Magnetometer, MagnetometerSettings};
