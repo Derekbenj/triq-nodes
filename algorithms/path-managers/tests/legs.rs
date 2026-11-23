@@ -1,7 +1,7 @@
 //! Every kind of leg, over many pseudo-random ones: it starts and ends where it was told, each
 //! of its rates is the derivative of what it is the rate of, and it keeps its limits.
 use triq_algorithm_path_managers::{
-    Limits, Pose, QuinticLeg, SplineLeg, SplineLimits, TrapezoidalLeg, nearest_heading,
+    Brake, Limits, Pose, QuinticLeg, SplineLeg, SplineLimits, TrapezoidalLeg, nearest_heading,
 };
 use triq_message_types::Trajectory;
 
@@ -46,6 +46,13 @@ impl Random {
             _ => {}
         }
         (start, finish)
+    }
+
+    /// Pointing any way, of any length up to `largest`; one time in five, `largest` itself.
+    fn vector(&mut self, largest: f64) -> [f64; 3] {
+        let way = [self.between(-1.0, 1.0), self.between(-1.0, 1.0), self.between(-1.0, 1.0)];
+        let scale = if self.unit() < 0.2 { largest } else { largest * self.unit() } / length(way);
+        way.map(|value| value * scale)
     }
 
     fn limits(&mut self) -> Limits {
@@ -212,5 +219,190 @@ fn spline_legs_rest_to_rest_are_always_found() {
         rest_to_rest(start, finish, leg.finish(), leg.duration(), sample);
         rates_are_derivatives(leg.duration(), sample, &[], true);
         keeps_limits(leg.duration(), sample, limits, Some(spline));
+    }
+}
+
+/// 3/√2: at full acceleration, a brake's time is this over its acceleration limit for each m/s.
+const K: f64 = 3.0 / std::f64::consts::SQRT_2;
+/// 4 - 2√2: the most a brake's speed passes its limit by, as a share of it.
+const F: f64 = 4.0 - 2.0 * std::f64::consts::SQRT_2;
+/// 3/(2√2) + 3/8: the farthest a brake goes, in its speed limit squared over its acceleration limit.
+const R: f64 = 3.0 / (2.0 * std::f64::consts::SQRT_2) + 3.0 / 8.0;
+
+/// How long a brake takes to bring a value of size `value` changing at `rate` to rest, with
+/// limits on each: the longer of |value|/k, k the most for which the rate's second peak
+/// (3k + m)²/(3(2k + m)) stays within its limit with m = |rate|, and |rate| over its limit of the
+/// limits' own time.
+fn settle(value: f64, rate: f64, value_limit: f64, rate_limit: f64) -> f64 {
+    let most = ((rate_limit - rate) + (rate_limit * rate_limit + rate_limit * rate).sqrt()) / 3.0;
+    (value / most).max(rate / rate_limit * value_limit / rate_limit)
+}
+
+fn add(a: [f64; 3], b: [f64; 3], times: f64) -> [f64; 3] {
+    std::array::from_fn(|axis| a[axis] + times * b[axis])
+}
+
+/// A start within `limits`: one in three moving alone, one turning and speeding up as well, and
+/// one with a jerk and a snap within `spline` too, if there is one.
+fn start_within(random: &mut Random, number: u64, limits: Limits, spline: Option<SplineLimits>) -> Trajectory {
+    let from = random.pose();
+    let mut start = Trajectory { position: from.position, yaw: from.yaw, ..Trajectory::default() };
+    start.velocity = random.vector(limits.max_speed);
+    if number % 3 > 0 {
+        start.acceleration = random.vector(limits.max_acceleration);
+        start.yaw_rate = random.between(-1.0, 1.0) * limits.max_yaw_rate;
+        start.yaw_acceleration = random.between(-1.0, 1.0) * limits.max_yaw_acceleration;
+    }
+    if let (2, Some(spline)) = (number % 3, spline) {
+        start.jerk = random.vector(spline.max_jerk);
+        start.snap = random.vector(spline.max_snap);
+    }
+    start
+}
+
+/// It leaves as `start` was moving, through acceleration and through snap if `snap`, and ends at
+/// rest where it says it does.
+fn brakes_from(start: Trajectory, finish: Pose, duration: f64, sample: impl Fn(f64) -> Trajectory, snap: bool) {
+    let first = sample(0.0);
+    assert_eq!((first.position, first.yaw), (start.position, start.yaw));
+    let close = |actual: f64, expected: f64| (actual - expected).abs() <= 1e-12 * (1.0 + expected.abs());
+    let mut pairs = vec![(first.velocity, start.velocity), (first.acceleration, start.acceleration)];
+    if snap {
+        pairs.extend([(first.jerk, start.jerk), (first.snap, start.snap)]);
+    }
+    for (actual, expected) in pairs {
+        assert!((0..3).all(|axis| close(actual[axis], expected[axis])), "{first:?} left {start:?}");
+    }
+    assert!(close(first.yaw_rate, start.yaw_rate) && close(first.yaw_acceleration, start.yaw_acceleration));
+    let last = sample(duration);
+    assert_eq!(last, Trajectory { position: finish.position, yaw: finish.yaw, ..Trajectory::default() });
+}
+
+/// The largest of each over the brake, and how far it went from where it started: speed,
+/// acceleration, jerk, snap, yaw rate, yaw acceleration, distance, turn.
+fn reached(start: Trajectory, duration: f64, sample: impl Fn(f64) -> Trajectory) -> [f64; 8] {
+    let mut most = [0.0f64; 8];
+    for step in 0..=4000 {
+        let s = sample(duration * f64::from(step) / 4000.0);
+        let away = length(std::array::from_fn(|axis| s.position[axis] - start.position[axis]));
+        let rates = [
+            length(s.velocity),
+            length(s.acceleration),
+            length(s.jerk),
+            length(s.snap),
+            s.yaw_rate.abs(),
+            s.yaw_acceleration.abs(),
+            away,
+            (s.yaw - start.yaw).abs(),
+        ];
+        for (most, rate) in most.iter_mut().zip(rates) {
+            *most = most.max(rate);
+        }
+    }
+    most
+}
+
+fn within(value: f64, bound: f64) -> bool {
+    value <= bound * (1.0 + 1e-9) + 1e-12
+}
+
+#[test]
+fn quintic_brakes_are_found_from_every_start_within_limits_and_keep_what_they_say() {
+    let mut random = Random(7);
+    for number in 0..LEGS {
+        let limits = random.limits();
+        let start = start_within(&mut random, number, limits, None);
+        let brake = Brake::quintic(&start, limits).unwrap();
+        let sample = |time: f64| brake.sample(time).unwrap();
+        let (speed, acceleration) = (length(start.velocity), length(start.acceleration));
+        // Its motion and its turn each settle in their own time, and it lasts the longer.
+        let moving = settle(speed, acceleration, limits.max_speed, limits.max_acceleration);
+        let turning = settle(
+            start.yaw_rate.abs(),
+            start.yaw_acceleration.abs(),
+            limits.max_yaw_rate,
+            limits.max_yaw_acceleration,
+        );
+        assert!((brake.duration() - moving.max(turning)).abs() <= 1e-9 * brake.duration(), "{start:?}");
+        brakes_from(start, brake.finish(), brake.duration(), sample, false);
+        rates_are_derivatives(brake.duration(), sample, &[moving, turning], false);
+        let [fastest, hardest, .., turn_rate, turn_acceleration, away, turned] =
+            reached(start, brake.duration(), sample);
+        // It keeps its acceleration limits. Its speed may pass its limit by F, never if it was
+        // not accelerating; it goes no farther than R v²/a, nor turns more than R ω²/α.
+        assert!(within(hardest, limits.max_acceleration), "{hardest} from {start:?}");
+        assert!(within(turn_acceleration, limits.max_yaw_acceleration), "{turn_acceleration} from {start:?}");
+        assert!(within(fastest, F * limits.max_speed) && within(turn_rate, F * limits.max_yaw_rate), "{start:?}");
+        if acceleration == 0.0 {
+            assert!(within(fastest, speed), "{fastest} from {start:?}");
+        }
+        assert!(within(away, R * limits.max_speed.powi(2) / limits.max_acceleration), "{away} from {start:?}");
+        assert!(within(turned, R * limits.max_yaw_rate.powi(2) / limits.max_yaw_acceleration), "{turned}");
+    }
+}
+
+#[test]
+fn spline_brakes_are_found_from_every_start_within_limits_and_keep_what_they_say() {
+    let mut random = Random(9);
+    for number in 0..LEGS {
+        let limits = random.limits();
+        let spline = SplineLimits { max_jerk: random.spread(0.05, 50.0), max_snap: random.spread(0.05, 500.0) };
+        let start = start_within(&mut random, number, limits, Some(spline));
+        let brake = Brake::spline(&start, limits, spline).unwrap();
+        let sample = |time: f64| brake.sample(time).unwrap();
+        let (vmax, amax, jmax, smax) = (limits.max_speed, limits.max_acceleration, spline.max_jerk, spline.max_snap);
+        // First its jerk, a cubic from its start's jerk and snap to rest, which leaves it
+        // accelerating by T(j/2 + sT/12) more and moving by aT + T²(0.35 j + 0.05 sT) more: the
+        // cubic's first and second integrals. Then its acceleration, as 1 - S₅, whose rates peak at
+        // 15/8 and 10/√3, adding a T/2 to its velocity; then its velocity, as 1 - S₇, whose rates
+        // peak at 35/16, 84/(5√5) and 105/2.
+        let (jerk, snap) = (start.jerk, start.snap);
+        let first = settle(length(jerk), length(snap), jmax, smax);
+        let accelerating = std::array::from_fn(|axis| first * (jerk[axis] / 2.0 + snap[axis] * first / 12.0));
+        let accelerating = add(start.acceleration, accelerating, 1.0);
+        let gained = std::array::from_fn(|axis| first * first * (0.35 * jerk[axis] + 0.05 * snap[axis] * first));
+        let moving = add(add(start.velocity, start.acceleration, first), gained, 1.0);
+        let a = length(accelerating);
+        let second = (15.0 / 8.0 * a / jmax).max((10.0 / 3f64.sqrt() * a / smax).sqrt());
+        let moving = length(add(moving, accelerating, second / 2.0));
+        let third = (35.0 / 16.0 * moving / amax)
+            .max((84.0 / (5.0 * 5f64.sqrt()) * moving / jmax).sqrt())
+            .max((52.5 * moving / smax).cbrt());
+        let turning = settle(
+            start.yaw_rate.abs(),
+            start.yaw_acceleration.abs(),
+            limits.max_yaw_rate,
+            limits.max_yaw_acceleration,
+        );
+        let stopped = first + second + third;
+        assert!((brake.duration() - stopped.max(turning)).abs() <= 1e-9 * brake.duration(), "{start:?}");
+        brakes_from(start, brake.finish(), brake.duration(), sample, true);
+        rates_are_derivatives(brake.duration(), sample, &[first, first + second, stopped, turning], true);
+        // It keeps its snap limit. Its jerk passes its limit by F at most, and only with a snap
+        // to begin with; its acceleration passes by R j²/s at most, and only with a jerk or a snap.
+        // Its speed is at most the start's limit plus what those add, and its distance what that
+        // speed goes over the three steps' longest times.
+        let [fastest, hardest, jerkiest, snappiest, turn_rate, turn_acceleration, away, turned] =
+            reached(start, brake.duration(), sample);
+        let most_acceleration = amax + R * jmax * jmax / smax;
+        let longest = [
+            K * jmax / smax,
+            (15.0 / 8.0 * most_acceleration / jmax).max((10.0 / 3f64.sqrt() * most_acceleration / smax).sqrt()),
+        ];
+        let fastest_allowed = vmax + most_acceleration * (longest[0] + longest[1] / 2.0);
+        let slowing = (35.0 / 16.0 * fastest_allowed / amax)
+            .max((84.0 / (5.0 * 5f64.sqrt()) * fastest_allowed / jmax).sqrt())
+            .max((52.5 * fastest_allowed / smax).cbrt());
+        assert!(within(snappiest, smax), "{snappiest} from {start:?}");
+        assert!(within(jerkiest, if snap == [0.0; 3] { jmax } else { F * jmax }), "{jerkiest} from {start:?}");
+        let unwinding = jerk != [0.0; 3] || snap != [0.0; 3];
+        assert!(within(hardest, if unwinding { most_acceleration } else { amax }), "{hardest} from {start:?}");
+        assert!(within(fastest, fastest_allowed), "{fastest} from {start:?}");
+        if start.acceleration == [0.0; 3] && !unwinding {
+            assert!(within(fastest, length(start.velocity)), "{fastest} from {start:?}");
+        }
+        assert!(within(away, fastest_allowed * (longest[0] + longest[1] + slowing / 2.0)), "{away} from {start:?}");
+        assert!(within(turn_acceleration, limits.max_yaw_acceleration) && within(turn_rate, F * limits.max_yaw_rate));
+        assert!(within(turned, R * limits.max_yaw_rate.powi(2) / limits.max_yaw_acceleration), "{turned}");
     }
 }

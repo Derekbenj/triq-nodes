@@ -1,8 +1,9 @@
 //! Which kind of leg a mission flies, as a setting, and one type that is any kind of leg.
 use serde_json::json;
 use triq_algorithm_path_managers::{
-    Error, Leg, Limits, Pose, Profile, QuinticLeg, SplineLeg, SplineLimits, TrapezoidalLeg,
+    Brake, Error, Leg, Limits, Pose, Profile, QuinticLeg, SplineLeg, SplineLimits, TrapezoidalLeg,
 };
+use triq_message_types::Trajectory;
 
 fn here() -> Pose {
     Pose { position: [1.0, 2.0, -3.0], yaw: 0.3 }
@@ -66,6 +67,7 @@ fn a_leg_lasts_is_sampled_and_ends_as_the_leg_it_is() {
             Leg::Quintic(inner) => (inner.duration(), inner.sample(0.37 * inner.duration())),
             Leg::Trapezoidal(inner) => (inner.duration(), inner.sample(0.37 * inner.duration())),
             Leg::Spline(inner) => (inner.duration(), inner.sample(0.37 * inner.duration())),
+            Leg::Brake(inner) => (inner.duration(), inner.sample(0.37 * inner.duration())),
         };
         assert_eq!(leg.duration(), duration);
         assert_eq!(leg.sample(0.37 * duration), inner);
@@ -84,4 +86,41 @@ fn what_a_leg_cannot_be_made_of_is_refused_as_its_kind_refuses_it() {
     assert_eq!(Leg::new(bad, here(), there(), limits()).unwrap_err(), Error::NotPositive);
     let lost = Pose { yaw: f64::NAN, ..there() };
     assert_eq!(Leg::new(Profile::Trapezoidal, here(), lost, limits()).unwrap_err(), Error::NotFinite);
+}
+
+fn moving() -> Trajectory {
+    Trajectory {
+        position: here().position,
+        velocity: [1.0, 0.5, 0.0],
+        acceleration: [0.2, 0.0, 0.1],
+        jerk: [1.0, 0.0, -2.0],
+        snap: [0.0, 5.0, 0.0],
+        yaw: here().yaw,
+        yaw_rate: 0.2,
+        yaw_acceleration: -0.1,
+        ..Trajectory::default()
+    }
+}
+
+#[test]
+fn a_moving_start_brakes_as_its_profile_brakes() {
+    // A quintic or trapezoidal profile matches it through acceleration, a spline through snap.
+    let quintic = Leg::Brake(Brake::quintic(&moving(), limits()).unwrap());
+    assert_eq!(Leg::brake(Profile::Quintic, &moving(), limits()).unwrap(), quintic);
+    assert_eq!(Leg::brake(Profile::Trapezoidal, &moving(), limits()).unwrap(), quintic);
+    let spline = SplineLimits::default();
+    let brake = Leg::Brake(Brake::spline(&moving(), limits(), spline).unwrap());
+    assert_eq!(Leg::brake(Profile::Spline(spline), &moving(), limits()).unwrap(), brake);
+    let last = brake.sample(brake.duration()).unwrap();
+    assert_eq!(brake.finish(), Pose { position: last.position, yaw: last.yaw });
+}
+
+#[test]
+fn the_next_leg_from_where_a_brake_stops_goes_on_without_a_jump() {
+    // Both are at rest where they meet, through snap for the spline.
+    for profile in [Profile::Quintic, Profile::Spline(SplineLimits::default())] {
+        let brake = Leg::brake(profile, &moving(), limits()).unwrap();
+        let next = Leg::new(profile, brake.finish(), there(), limits()).unwrap();
+        assert_eq!(brake.sample(brake.duration()).unwrap(), next.sample(0.0).unwrap());
+    }
 }
