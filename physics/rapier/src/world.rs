@@ -8,7 +8,7 @@ use rapier3d_f64::math::Pose;
 use rapier3d_f64::parry::query::intersection_test;
 use rapier3d_f64::prelude::{
     CoefficientCombineRule, ColliderBuilder, ColliderHandle, LockedAxes, MassProperties, PhysicsWorld,
-    RigidBodyBuilder, RigidBodyHandle, SharedShape, SpringCoefficients,
+    RigidBodyBuilder, RigidBodyHandle, RigidBodyType, SharedShape, SpringCoefficients,
 };
 use std::collections::BTreeMap;
 use triq_models::{Actuation, Blueprint, Freedom, Motion, Shape, Wrench};
@@ -49,8 +49,8 @@ struct Body {
     rapier: RigidBodyHandle,
     collider: ColliderHandle,
     freedom: Freedom,
-    /// The width of the ball about its centre that holds it.
-    width: f64,
+    /// How large it is: see [`size`].
+    size: f64,
     paused: bool,
     /// Its velocity and its turning, along and about the world's axes, when the last step ended
     /// or it was last put somewhere: what the next step's change is from.
@@ -72,6 +72,11 @@ impl World {
         let stiff = SpringCoefficients::new(1e6, 1.0);
         rapier.integration_parameters.contact_softness = stiff;
         rapier.integration_parameters.static_contact_softness = stiff;
+        // rapier makes one pass over the contacts in each of its substeps. Then a box resting on
+        // another box feels several m/s² from one g; with four, as little as one on the ground.
+        rapier.integration_parameters.num_internal_pgs_iterations = 4;
+        // rapier would hold every body to 400 m/s without saying so, and what it feels with it.
+        rapier.integration_parameters.normalized_max_linear_velocity = f64::MAX;
         // The ground's friction is 1, and frictions multiply: against the ground, a body has its own.
         let ground = ColliderBuilder::new(SharedShape::halfspace(DVec3::NEG_Z))
             .friction(1.0)
@@ -99,14 +104,14 @@ impl World {
     /// near it as it may be (see [`World::place`]). A start that is not a number is the default
     /// one, at the origin.
     pub fn add(&mut self, blueprint: &Blueprint, start: Start) -> Handle {
-        let (rapier, collider) = self.insert(blueprint, Pose::IDENTITY, DVec3::ZERO, DVec3::ZERO, true);
+        let (rapier, collider) = self.insert(blueprint);
         let handle = Handle(self.next);
         self.next += 1;
         let body = Body {
             rapier,
             collider,
             freedom: blueprint.freedom,
-            width: size(&blueprint.shape),
+            size: size(&blueprint.shape),
             paused: false,
             velocity: DVec3::ZERO,
             turning: DVec3::ZERO,
@@ -124,25 +129,17 @@ impl World {
     /// It starts as near `start` as it may. A body held to the ground starts on it, and one that
     /// collides with it does not start in it: asked to, it starts resting on it. One whose
     /// velocity is imposed goes through the ground, and starts wherever it is asked. Then, if it
-    /// would start inside another body, it moves east by its own width, as many times as it
+    /// would start inside another body, it moves east by its own size, as many times as it
     /// takes to touch none. A start that is not a number is not taken: the body stays as it is.
     pub fn place(&mut self, body: Handle, start: Start) {
         let Some(kept) = self.bodies.get(&body).filter(|_| start.is_finite()) else { return };
-        let mut pose = Pose::from_parts(start.position, DQuat::from_rotation_z(start.yaw));
-        let shape = self.rapier.colliders[kept.collider].shape();
-        if kept.freedom != Freedom::Imposed {
-            // Its centre rests as high above the ground as its lowest point is below its centre.
-            let resting = -shape.compute_aabb(&Pose::from_rotation(pose.rotation)).maxs.z;
-            if kept.freedom == Freedom::Planar || pose.translation.z > resting {
-                pose.translation.z = resting;
-            }
-        }
-        // Each move is its width east, and only so many bodies are in the way, so it comes to a
-        // place that touches none, unless a move stops moving it: so far east that its width is
-        // lost to rounding, or a width of nothing, which no checked blueprint has. Then it stays.
-        let width = kept.width;
+        let mut pose = self.seated(kept, Pose::from_parts(start.position, DQuat::from_rotation_z(start.yaw)));
+        // Each move is its size east, and only so many bodies are in the way, so it comes to a
+        // place that touches none, unless a move stops moving it: so far east that its size is
+        // lost to rounding, or a size of nothing, which no checked blueprint has. Then it stays.
+        let size = kept.size;
         while self.inside_another(body, &pose) {
-            let east = pose.translation.y + width;
+            let east = pose.translation.y + size;
             if east <= pose.translation.y {
                 break;
             }
@@ -159,15 +156,25 @@ impl World {
         (kept.specific_force, kept.angular_acceleration) = (DVec3::ZERO, DVec3::ZERO);
     }
 
-    /// Make a body anew from `blueprint`, where it is and moving as it is.
+    /// Make a body anew from `blueprint`, where it is and moving as it is. It is seated as a new
+    /// start is: a body held to the ground is put on it, and one that would now be in it is lifted
+    /// out to rest on it. rapier's own body is changed rather than made again, so that what its
+    /// contacts have worked out is kept: made again, a box resting on the ground made heavier
+    /// felt 0.3 m/s² from one g for a step.
     pub fn remake(&mut self, body: Handle, blueprint: &Blueprint) {
-        let Some(kept) = self.bodies.get(&body) else { return };
-        let Some(old) = self.rapier.remove_body(kept.rapier) else { return };
-        let enabled = !kept.paused;
-        let (rapier, collider) = self.insert(blueprint, *old.position(), old.linvel(), old.angvel(), enabled);
         let Some(kept) = self.bodies.get_mut(&body) else { return };
-        (kept.rapier, kept.collider) = (rapier, collider);
-        (kept.freedom, kept.width) = (blueprint.freedom, size(&blueprint.shape));
+        (kept.freedom, kept.size) = (blueprint.freedom, size(&blueprint.shape));
+        let rigid = &mut self.rapier.bodies[kept.rapier];
+        rigid.set_body_type(body_type(blueprint.freedom), true);
+        rigid.set_locked_axes(locks(blueprint.freedom), true);
+        rigid.set_additional_mass_properties(mass(blueprint), true);
+        rigid.set_gravity_scale(gravity_scale(blueprint), true);
+        let collider = &mut self.rapier.colliders[kept.collider];
+        collider.set_shape(shape(&blueprint.shape));
+        collider.set_friction(blueprint.friction);
+        let Some(kept) = self.bodies.get(&body) else { return };
+        let pose = self.seated(kept, *self.rapier.bodies[kept.rapier].position());
+        self.rapier.bodies[kept.rapier].set_position(pose, true);
     }
 
     /// Hold a body where it is, or let it go on. Held, it keeps its place and its velocity,
@@ -270,7 +277,7 @@ impl World {
 
     /// How large a body is: see [`size`].
     pub fn size(&self, body: Handle) -> Option<f64> {
-        self.bodies.get(&body).map(|kept| kept.width)
+        self.bodies.get(&body).map(|kept| kept.size)
     }
 
     /// Whether `body`, put at `pose`, would be inside another body.
@@ -284,46 +291,75 @@ impl World {
         })
     }
 
-    /// Put a body made from `blueprint` into rapier, with its collider.
-    fn insert(
-        &mut self,
-        blueprint: &Blueprint,
-        pose: Pose,
-        velocity: DVec3,
-        turning: DVec3,
-        enabled: bool,
-    ) -> (RigidBodyHandle, ColliderHandle) {
-        let builder = match blueprint.freedom {
-            Freedom::Free => RigidBodyBuilder::dynamic(),
-            Freedom::Planar => RigidBodyBuilder::dynamic().locked_axes(
-                LockedAxes::TRANSLATION_LOCKED_Z | LockedAxes::ROTATION_LOCKED_X | LockedAxes::ROTATION_LOCKED_Y,
-            ),
-            Freedom::Imposed => RigidBodyBuilder::kinematic_velocity_based(),
+    /// `pose`, moved out of the ground for `kept`. A body held to the ground rests on it, and one
+    /// that collides with it is lifted to rest on it if it would be in it. Its centre rests as high
+    /// above the ground as its lowest point, turned as `pose` turns it, is below its centre.
+    fn seated(&self, kept: &Body, mut pose: Pose) -> Pose {
+        let shape = self.rapier.colliders[kept.collider].shape();
+        let resting = -shape.compute_aabb(&Pose::from_rotation(pose.rotation)).maxs.z;
+        let lift = match kept.freedom {
+            Freedom::Planar => true,
+            Freedom::Free => pose.translation.z > resting,
+            Freedom::Imposed => false,
         };
-        // Its mass and inertia are the blueprint's, about its centre: its collider has none.
-        let mass = MassProperties::with_inertia_matrix(DVec3::ZERO, blueprint.mass, blueprint.inertia);
-        let body = builder
-            .pose(pose)
-            .linvel(velocity)
-            .angvel(turning)
-            .additional_mass_properties(mass)
-            .gravity_scale(if blueprint.weightless { 0.0 } else { 1.0 })
+        if lift {
+            pose.translation.z = resting;
+        }
+        pose
+    }
+
+    /// Put a body made from `blueprint` into rapier, at the origin and still, with its collider.
+    fn insert(&mut self, blueprint: &Blueprint) -> (RigidBodyHandle, ColliderHandle) {
+        let body = RigidBodyBuilder::new(body_type(blueprint.freedom))
+            .locked_axes(locks(blueprint.freedom))
+            .additional_mass_properties(mass(blueprint))
+            .gravity_scale(gravity_scale(blueprint))
             .can_sleep(false)
             // rapier would hold a body to a quarter turn a step, for the sake of collisions
             // between fast bodies: 314 rad/s at 400 Hz. A body here turns as it is pushed to.
-            .allow_fast_rotation(true)
-            .enabled(enabled);
+            .allow_fast_rotation(true);
         let rapier = self.rapier.insert_body(body);
-        let shape = match blueprint.shape {
-            Shape::Ball { radius } => SharedShape::ball(radius),
-            Shape::Box { half } => SharedShape::cuboid(half.x, half.y, half.z),
-            Shape::Capsule { half_length, radius } => SharedShape::capsule_x(half_length, radius),
-        };
-        let collider = ColliderBuilder::new(shape)
+        let collider = ColliderBuilder::new(shape(&blueprint.shape))
             .density(0.0)
             .friction(blueprint.friction)
             .friction_combine_rule(CoefficientCombineRule::Multiply);
         (rapier, self.rapier.insert_collider(collider, Some(rapier)))
+    }
+}
+
+/// How rapier moves a body that may move as `freedom` says.
+fn body_type(freedom: Freedom) -> RigidBodyType {
+    match freedom {
+        Freedom::Free | Freedom::Planar => RigidBodyType::Dynamic,
+        Freedom::Imposed => RigidBodyType::KinematicVelocityBased,
+    }
+}
+
+/// What rapier holds still for a body that may move as `freedom` says.
+fn locks(freedom: Freedom) -> LockedAxes {
+    match freedom {
+        Freedom::Planar => {
+            LockedAxes::TRANSLATION_LOCKED_Z | LockedAxes::ROTATION_LOCKED_X | LockedAxes::ROTATION_LOCKED_Y
+        }
+        Freedom::Free | Freedom::Imposed => LockedAxes::empty(),
+    }
+}
+
+/// A body's mass and inertia, the blueprint's, about its centre: its collider has none.
+fn mass(blueprint: &Blueprint) -> MassProperties {
+    MassProperties::with_inertia_matrix(DVec3::ZERO, blueprint.mass, blueprint.inertia)
+}
+
+fn gravity_scale(blueprint: &Blueprint) -> f64 {
+    if blueprint.weightless { 0.0 } else { 1.0 }
+}
+
+/// What a body of `shape` collides as.
+fn shape(shape: &Shape) -> SharedShape {
+    match *shape {
+        Shape::Ball { radius } => SharedShape::ball(radius),
+        Shape::Box { half } => SharedShape::cuboid(half.x, half.y, half.z),
+        Shape::Capsule { half_length, radius } => SharedShape::capsule_x(half_length, radius),
     }
 }
 
