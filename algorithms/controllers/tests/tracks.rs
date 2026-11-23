@@ -19,7 +19,7 @@
 //! With the thrust, or the torque about any one axis, the wrong way round, every flight here
 //! fails (checked by turning each round in `Vehicle::step`).
 use glam::{DMat3, DQuat, DVec3};
-use std::f64::consts::{FRAC_PI_2, PI, TAU};
+use std::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2, PI, TAU};
 use triq_algorithm_controllers::{
     Cascade, CascadeSettings, FlatnessFollower, FlatnessSettings, Follower, FollowerSettings, QuaternionController,
     QuaternionSettings, attitude_reference,
@@ -309,7 +309,7 @@ fn each_track_follows_a_figure_of_eight_with_a_turning_heading() {
 }
 
 #[test]
-fn on_the_same_smooth_trajectory_the_quaternion_track_follows_more_closely() {
+fn in_still_air_on_the_same_smooth_trajectory_the_quaternion_track_follows_more_closely() {
     // The figure of eight above, in no air, so that what is left is what the tracks differ in.
     // The cascade is told roll and pitch and nothing of how they change: its attitude loop, 5 N m
     // per rad on 0.08 kg m² damped by 0.8, has ω_n = 7.9 rad/s and ζ = 0.63, and lags what it is
@@ -320,7 +320,8 @@ fn on_the_same_smooth_trajectory_the_quaternion_track_follows_more_closely() {
     //
     // Flown here: the cascade track is up to 0.18 m off, and the quaternion track 0.0004 m. In the
     // reference vehicle's air the drag swamps both, and the cascade's lag, of the other sign,
-    // makes up a little of it: 0.41 m and 0.50 m.
+    // makes up a little of it: 0.41 m and 0.50 m. On a faster path in air the quaternion track
+    // can be the further off (see the README): its tilt limit is a cone, and binds first.
     let path = eight(2.0, 0.5, 0.3);
     let worst = |mut track: Box<dyn Track>| {
         let mut vehicle = Vehicle::on(&path(0.0), in_no_air());
@@ -398,6 +399,116 @@ fn each_track_turns_a_half_turn_in_place_without_climbing() {
             assert!(moment.heading_off().abs() < 0.01, "{name} at {} s: {} rad", moment.time, moment.heading_off());
         }
     }
+}
+
+/// Hold 20 m up for a second, then dive at 7 m/s² for 0.6 s and brake at 3 m/s² to a stop,
+/// 4.2 m lower.
+fn dive(t: f64) -> Trajectory {
+    let (down, rate, acceleration) = if t < 1.0 {
+        (-20.0, 0.0, 0.0)
+    } else if t < 1.6 {
+        let s = t - 1.0;
+        (-20.0 + 3.5 * s * s, 7.0 * s, 7.0)
+    } else if t < 3.0 {
+        let s = t - 1.6;
+        (-18.74 + 4.2 * s - 1.5 * s * s, 4.2 - 3.0 * s, -3.0)
+    } else {
+        (-15.8, 0.0, 0.0)
+    };
+    Trajectory {
+        position: [0.0, 0.0, down],
+        velocity: [0.0, 0.0, rate],
+        acceleration: [0.0, 0.0, acceleration],
+        ..Trajectory::default()
+    }
+}
+
+#[test]
+fn the_quaternion_track_stays_upright_through_a_dive_it_cannot_keep_up_with() {
+    // 7 m/s² down asks for 3.5 kg times 2.81 m/s², 9.8 N, where the controller sends no less than
+    // 21.1 N: the vehicle sinks at no more than 3.77 m/s² and falls behind, above the trajectory,
+    // and the down loop asks for all it may down. A follower that knows the vehicle's least
+    // thrust refuses the dive; one told it is nothing flies it. Its corrected force would point
+    // down; where the trajectory's own points up it is kept at 0.4 g up, so the body stays level,
+    // with tilt limits or none, and catches up once the trajectory brakes. Without that, with no
+    // limits, it turns over.
+    for max_tilt in [Some(25f64.to_radians()), None] {
+        let follower = FlatnessSettings { min_thrust: 0.0, max_tilt, ..FlatnessSettings::default() };
+        let controller = QuaternionSettings { max_tilt, ..QuaternionSettings::default() };
+        let mut track = Flat(FlatnessFollower::new(follower).unwrap(), QuaternionController::new(controller).unwrap());
+        let mut vehicle = Vehicle::at([0.0, 0.0, -20.0], [0.0; 3], DQuat::IDENTITY, [0.0; 3]);
+        let flight = fly(&mut track, &mut vehicle, &dive, 10.0);
+        let most = farthest(flight.iter().map(Moment::tilt)).to_degrees();
+        assert!(most < 1.0, "with a tilt limit of {max_tilt:?} it tilted {most}°");
+        let far = farthest(flight.iter().map(Moment::off));
+        assert!(far < 1.5, "with a tilt limit of {max_tilt:?} it was {far} m off");
+        for moment in after(&flight, 7.0) {
+            assert!(moment.off() < 0.05, "at {} s: {}", moment.time, moment.body.position);
+        }
+    }
+}
+
+#[test]
+fn each_track_steps_20_metres_diagonally_while_it_turns_a_half_turn() {
+    // 20 m north-east, facing south. Each track's position loops ask for all the tilt their
+    // limits allow, across the heading as much as along it. The quaternion track's limit is a
+    // cone of 25°; the cascade's a box of 25° of roll and 25° of pitch, which diagonally is
+    // atan(√2·tan 25°) = 33.4°. Each overshoots its limit a little as the attitude loop takes it.
+    let there = |_| Trajectory {
+        position: [20.0 * FRAC_1_SQRT_2, 20.0 * FRAC_1_SQRT_2, -10.0],
+        yaw: PI,
+        ..Trajectory::default()
+    };
+    for ((name, mut track), most) in tracks().into_iter().zip([40.0, 30.0]) {
+        let mut vehicle = Vehicle::at([0.0, 0.0, -10.0], [0.0; 3], DQuat::IDENTITY, [0.0; 3]);
+        let flight = fly(track.as_mut(), &mut vehicle, &there, 20.0);
+        let tilted = farthest(flight.iter().map(Moment::tilt)).to_degrees();
+        assert!(tilted < most, "{name} tilted {tilted}°");
+        let height = farthest(flight.iter().map(|moment| (moment.body.position.z + 10.0).abs()));
+        assert!(height < 0.35, "{name} was {height} m off its height");
+        for moment in after(&flight, 12.0) {
+            assert!(
+                moment.off() < 0.05 && moment.heading_off().abs() < 0.01,
+                "{name} at {} s: {:?}",
+                moment.time,
+                moment.body
+            );
+        }
+    }
+}
+
+/// Round a loop of 3 m at 3 rad/s across the heading, in the east-down plane, from its bottom.
+fn roll_loop(t: f64) -> Trajectory {
+    let (r, w) = (3.0, 3.0);
+    let (sin, cos) = (w * t).sin_cos();
+    Trajectory {
+        position: [0.0, r * sin, -20.0 + r * cos],
+        velocity: [0.0, r * w * cos, -r * w * sin],
+        acceleration: [0.0, -r * w * w * sin, -r * w * w * cos],
+        jerk: [0.0, -r * w.powi(3) * cos, r * w.powi(3) * sin],
+        snap: [0.0, r * w.powi(4) * sin, r * w.powi(4) * cos],
+        ..Trajectory::default()
+    }
+}
+
+#[test]
+fn the_quaternion_track_flies_a_loop_with_its_heading_square_to_it() {
+    // A loop of 3 m at 3 rad/s, 9 m/s round, in the plane square to the heading: the thrust turns
+    // all the way round across the heading, never along it, so the flatness frame is never
+    // singular. It needs from 17 m/s² down at the top to 37 m/s² up at the bottom, up to 129 N
+    // of the rotors' 143.6 N, and so a vehicle meant to turn over: no tilt limit, no least
+    // thrust. In still air, fed forward the whole way, it is followed within 0.3 m (0.23 flown).
+    // A loop along the heading cannot be flown: there the thrust passes along it.
+    let follower = FlatnessSettings { min_thrust: 0.0, max_tilt: None, ..FlatnessSettings::default() };
+    let controller =
+        QuaternionSettings { max_tilt: None, min_thrust: 0.0, max_thrust: 143.6, ..QuaternionSettings::default() };
+    let mut track = Flat(FlatnessFollower::new(follower).unwrap(), QuaternionController::new(controller).unwrap());
+    let mut vehicle = Vehicle::on(&roll_loop(0.0), in_no_air());
+    let flight = fly(&mut track, &mut vehicle, &roll_loop, TAU);
+    let far = farthest(flight.iter().map(Moment::off));
+    assert!(far < 0.3, "it was {far} m off");
+    let most = farthest(flight.iter().map(Moment::tilt)).to_degrees();
+    assert!(most > 179.0, "it tilted only {most}°");
 }
 
 /// A whole turn of the nose up and over in `seconds`, smooth to its angular acceleration:

@@ -2,7 +2,7 @@
 //! for, built with no Euler angles, where that cannot be done, and what the follower sends.
 //!
 //! Most tests fly a vehicle whose numbers are easy: 2 kg under 10 m/s² of gravity, so 20 N of
-//! weight.
+//! weight, that has no tilt limit and makes any thrust, and keeps 0.4 g of lift.
 use glam::{DMat3, DQuat, DVec3};
 use serde_json::json;
 use std::f64::consts::{FRAC_PI_2, PI};
@@ -13,7 +13,16 @@ const DT: f64 = 0.01;
 const OFF: PidGains = PidGains { kp: 0.0, ki: 0.0, kd: 0.0, tau: 0.05, min: None, max: None };
 
 fn settings() -> FlatnessSettings {
-    FlatnessSettings { mass: 2.0, gravity: 10.0, position: [OFF; 3], descent_window: 3.0, timeout: 0.5 }
+    FlatnessSettings {
+        mass: 2.0,
+        gravity: 10.0,
+        position: [OFF; 3],
+        descent_window: 3.0,
+        min_lift: 0.4,
+        max_tilt: None,
+        min_thrust: 0.0,
+        timeout: 0.5,
+    }
 }
 
 fn flat(trajectory: &Trajectory) -> AttitudeReference {
@@ -161,6 +170,10 @@ fn in_free_fall_or_with_the_thrust_along_the_heading_there_is_no_attitude() {
     let reference = attitude_reference(&Trajectory { yaw: FRAC_PI_2, ..along }, 2.0, 10.0).unwrap();
     let on_its_side = DQuat::from_rotation_z(FRAC_PI_2) * DQuat::from_rotation_x(FRAC_PI_2);
     assert!(apart(reference.attitude, on_its_side) < 1e-15, "{reference:?}");
+    // Within 10⁻⁶ g of free fall it is refused; at twice that it is not.
+    let nearly = |off: f64| Trajectory { acceleration: [0.0, 0.0, 10.0 - off], ..Trajectory::default() };
+    assert!(attitude_reference(&nearly(0.5e-5), 2.0, 10.0).is_err());
+    assert!(attitude_reference(&nearly(2e-5), 2.0, 10.0).is_ok());
     // And what is not a number is refused.
     for broken in [
         Trajectory { yaw: f64::NAN, ..Trajectory::default() },
@@ -240,14 +253,16 @@ fn a_reset_follower_steps_as_a_new_one_does() {
 }
 
 #[test]
-fn the_defaults_are_the_trajectory_followers_for_the_reference_vehicle() {
+fn the_defaults_are_the_trajectory_followers_and_the_controllers_for_the_reference_vehicle() {
     let defaults = FlatnessSettings::default();
     let follower = triq_algorithm_controllers::FollowerSettings::default();
     assert_eq!(
         (defaults.mass, defaults.gravity, defaults.position),
         (follower.mass, follower.gravity, follower.position)
     );
-    assert_eq!((defaults.descent_window, defaults.timeout), (follower.descent_window, follower.timeout));
+    assert_eq!((defaults.descent_window, defaults.min_lift, defaults.timeout), (follower.descent_window, 0.4, 0.5));
+    let controller = triq_algorithm_controllers::QuaternionSettings::default();
+    assert_eq!((defaults.max_tilt, defaults.min_thrust), (controller.max_tilt, controller.min_thrust));
     assert_eq!(defaults.check(), Ok(()));
 }
 
@@ -264,10 +279,92 @@ fn settings_arrive_as_json_and_are_refused_by_name() {
         (FlatnessSettings { gravity: 0.0, ..fine() }, "gravity"),
         (FlatnessSettings { descent_window: f64::NAN, ..fine() }, "descent_window"),
         (FlatnessSettings { timeout: -0.5, ..fine() }, "timeout"),
+        (FlatnessSettings { min_lift: 0.0, ..fine() }, "min_lift"),
+        (FlatnessSettings { min_lift: 1.5, ..fine() }, "min_lift"),
+        (FlatnessSettings { max_tilt: Some(FRAC_PI_2), ..fine() }, "max_tilt"),
+        (FlatnessSettings { max_tilt: Some(-0.1), ..fine() }, "max_tilt"),
+        (FlatnessSettings { min_thrust: -1.0, ..fine() }, "min_thrust"),
+        (FlatnessSettings { min_thrust: f64::INFINITY, ..fine() }, "min_thrust"),
         (loops, "position[0]"),
     ] {
         let reason = settings.check().expect_err(&format!("{settings:?} should be refused"));
         assert!(reason.contains(name), "{reason}");
         assert_eq!(FlatnessFollower::new(settings).err(), Some(reason));
     }
+}
+
+/// A trajectory that holds still at the origin, facing `yaw`, asked to accelerate `acceleration`.
+fn asking(acceleration: [f64; 3], yaw: f64) -> Trajectory {
+    Trajectory { acceleration, yaw, ..Trajectory::default() }
+}
+
+#[test]
+fn where_the_trajectorys_thrust_points_up_the_correction_keeps_the_least_lift_upward() {
+    // Asked to sink at 7 m/s², while 5 m above where it should be, at 4 m/s² per m of the 3 m the
+    // window allows and no limit: 19 m/s² down in all, which would point the thrust down by 9. The
+    // correction keeps 0.4 g upward, 4 m/s²: level, and 8 N.
+    let gains = FlatnessSettings { position: [OFF, OFF, PidGains { kp: 4.0, ..OFF }], ..settings() };
+    let above = Motion { position: [0.0, 0.0, -5.0], ..Motion::ORIGIN };
+    let command =
+        FlatnessFollower::new(gains.clone()).unwrap().step(&above, &asking([0.0, 0.0, 7.0], 0.5), DT).unwrap();
+    assert!(apart(command.attitude, DQuat::from_rotation_z(0.5)) < 1e-15, "{command:?}");
+    assert!((command.thrust - 8.0).abs() < 1e-12, "{}", command.thrust);
+    // With 3 m/s² north asked too, it leans for 3 against the 4 it keeps upward.
+    let command = FlatnessFollower::new(gains).unwrap().step(&above, &asking([3.0, 0.0, 7.0], 0.0), DT).unwrap();
+    assert!(apart(command.attitude, DQuat::from_rotation_y(-0.75f64.atan())) < 1e-15, "{command:?}");
+    assert!((command.thrust - 10.0).abs() < 1e-12, "{}", command.thrust);
+}
+
+#[test]
+fn a_trajectorys_own_thrust_pointing_down_turns_the_vehicle_over_where_no_tilt_limit_forbids_it() {
+    // 2 g down: the trajectory's own thrust points down, and the correction, none here, is not
+    // held upright: upside down, facing the heading.
+    let flipping = FlatnessFollower::new(settings()).unwrap().step(&Motion::ORIGIN, &asking([0.0, 0.0, 20.0], 0.4), DT);
+    let upside_down = DQuat::from_rotation_z(0.4) * DQuat::from_rotation_x(PI);
+    assert!(apart(flipping.unwrap().attitude, upside_down) < 1e-15);
+    // With a tilt limit, it is refused by name: it needs none.
+    let limited = FlatnessSettings { max_tilt: Some(0.5), ..settings() };
+    let refused = FlatnessFollower::new(limited).unwrap().step(&Motion::ORIGIN, &asking([0.0, 0.0, 20.0], 0.4), DT);
+    assert!(refused.as_ref().is_err_and(|reason| reason.contains("max_tilt")), "{refused:?}");
+}
+
+#[test]
+fn a_correction_past_the_tilt_limit_keeps_its_upward_part_and_its_heading() {
+    // 1 m south and west of where it should be, at 10 m/s² per m: 10 north and 10 east, against
+    // 10 upward, 54.7° from upright. Within 25° it keeps the 10 upward and is shortened across to
+    // 10·tan 25° along the same way. Its attitude is the flatness frame of that force facing
+    // 0.3 rad, built here another way, and its thrust 2 kg times its length.
+    let gains = FlatnessSettings {
+        position: [PidGains { kp: 10.0, ..OFF }, PidGains { kp: 10.0, ..OFF }, OFF],
+        max_tilt: Some(25f64.to_radians()),
+        ..settings()
+    };
+    let away = Motion { position: [-1.0, -1.0, 0.0], ..Motion::ORIGIN };
+    let command = FlatnessFollower::new(gains).unwrap().step(&away, &asking([0.0; 3], 0.3), DT).unwrap();
+    let across = 10.0 * 25f64.to_radians().tan() / 2f64.sqrt();
+    let force = DVec3::new(-across, -across, 10.0);
+    let (down, heading) = (force.normalize(), DVec3::new(0.3f64.cos(), 0.3f64.sin(), 0.0));
+    let front = (heading - heading.dot(down) * down).normalize();
+    let expected = DQuat::from_mat3(&DMat3::from_cols(front, down.cross(front), down));
+    assert!(apart(command.attitude, expected) < 1e-14, "{command:?}");
+    assert!((command.thrust - 2.0 * force.length()).abs() < 1e-12, "{}", command.thrust);
+    // A correction within the limit is not changed: 1 m south at 1 m/s² per m leans 5.7°.
+    let gentle =
+        FlatnessSettings { position: [PidGains { kp: 1.0, ..OFF }, OFF, OFF], max_tilt: Some(0.5), ..settings() };
+    let south = Motion { position: [-1.0, 0.0, 0.0], ..Motion::ORIGIN };
+    let command = FlatnessFollower::new(gentle).unwrap().step(&south, &asking([0.0; 3], 0.0), DT).unwrap();
+    assert!(apart(command.attitude, DQuat::from_rotation_y(-0.1f64.atan())) < 1e-15, "{command:?}");
+}
+
+#[test]
+fn a_trajectory_asking_for_less_thrust_than_the_vehicle_makes_is_refused_by_name() {
+    // The reference vehicle makes no less than 21.13 N. Sinking at 4 m/s² asks for 3.5 kg times
+    // 5.81, 20.3 N; at 3.7 m/s², 21.4 N.
+    let mut follower = FlatnessFollower::new(FlatnessSettings::default()).unwrap();
+    let refused = follower.step(&Motion::ORIGIN, &asking([0.0, 0.0, 4.0], 0.0), DT);
+    assert!(refused.as_ref().is_err_and(|reason| reason.contains("min_thrust")), "{refused:?}");
+    assert!(follower.step(&Motion::ORIGIN, &asking([0.0, 0.0, 3.7], 0.0), DT).is_ok());
+    // A millimetre a second squared from free fall, with jerk, would ask for 500 rad/s.
+    let falling = Trajectory { jerk: [0.5, 0.0, 0.0], ..asking([0.0, 0.0, 9.809], 0.0) };
+    assert!(FlatnessFollower::new(FlatnessSettings::default()).unwrap().step(&Motion::ORIGIN, &falling, DT).is_err());
 }

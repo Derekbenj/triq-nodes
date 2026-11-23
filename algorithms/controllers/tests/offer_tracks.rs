@@ -82,6 +82,13 @@ fn follower_settings() -> Value {
     json!({ "mass": 2.0, "gravity": 10.0, "position": [off(), off(), learning()] })
 }
 
+/// The same, as a flatness follower, of a vehicle that makes as little thrust as it is asked for.
+fn flatness_settings() -> Value {
+    let mut settings = follower_settings();
+    settings["min_thrust"] = json!(0.0);
+    settings
+}
+
 #[derive(Ports)]
 struct Path {
     estimate: Output<Motion>,
@@ -144,7 +151,7 @@ fn the_trajectory_follower_answers_with_dt_from_the_estimates_until_its_trajecto
 
 #[test]
 fn the_flatness_follower_answers_with_dt_from_the_estimates_until_its_trajectory_is_stale() -> triq::Result {
-    let rt = started("flatness", FLATNESS_FOLLOWER, "follower", follower_settings())?;
+    let rt = started("flatness", FLATNESS_FOLLOWER, "follower", flatness_settings())?;
     let path: Path = rt.attach("path")?;
     let listener: Attitudes = rt.attach("listener")?;
     rt.connect("path/estimate", "follower/estimate")?;
@@ -304,13 +311,13 @@ fn a_trajectory_still_fresh_when_the_world_starts_again_is_let_go_of() -> triq::
 fn new_settings_change_the_flatness_followers_timeout() -> triq::Result {
     // A quarter of a second, in place of the default half: four sixteenths are answered, and then
     // nothing until a new trajectory, which starts from nothing.
-    let rt = started("flatness-timeout", FLATNESS_FOLLOWER, "follower", follower_settings())?;
+    let rt = started("flatness-timeout", FLATNESS_FOLLOWER, "follower", flatness_settings())?;
     let path: Path = rt.attach("path")?;
     let listener: Attitudes = rt.attach("listener")?;
     rt.connect("path/estimate", "follower/estimate")?;
     rt.connect("path/trajectory", "follower/trajectory")?;
     rt.connect("follower/attitude", "listener/attitude")?;
-    let mut quarter = follower_settings();
+    let mut quarter = flatness_settings();
     quarter["timeout"] = json!(0.25);
     rt.set_params("follower", quarter)?;
     path.trajectory.send(above())?;
