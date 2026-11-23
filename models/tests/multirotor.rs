@@ -8,7 +8,7 @@ use triq_models::{Actuation, Freedom, Motion, Shape, Wrench, rigid};
 const G: f64 = 9.81;
 const DT: f64 = 0.0025;
 
-fn wrench(actuation: Actuation) -> Wrench {
+fn wrench_of(actuation: Actuation) -> Wrench {
     let Actuation::Wrench(wrench) = actuation else { panic!("a multirotor is pushed: {actuation:?}") };
     wrench
 }
@@ -18,7 +18,7 @@ fn settle(settings: &Settings, state: &mut State, motion: &Motion, command: &Com
     let steps = (seconds / DT).round() as usize;
     let mut made = Wrench::default();
     for _ in 0..steps {
-        made = wrench(multirotor::step(settings, state, motion, command, DT));
+        made = wrench_of(multirotor::step(settings, state, motion, command, DT));
     }
     made
 }
@@ -34,7 +34,7 @@ fn fly(
 ) -> Motion {
     let blueprint = multirotor::blueprint(settings).unwrap();
     (0..steps).fold(start, |motion, _| {
-        let pushed = wrench(multirotor::step(settings, state, &motion, command, DT));
+        let pushed = wrench_of(multirotor::step(settings, state, &motion, command, DT));
         rigid::step(blueprint.mass, blueprint.inertia, &motion, &pushed, gravity, DT)
     })
 }
@@ -142,11 +142,32 @@ fn impossible_settings_are_refused_with_a_reason() {
         (Settings { area: -0.04, ..fine.clone() }, "area"),
         (Settings { induced_drag: -0.05, ..fine.clone() }, "induced_drag"),
         (Settings { size: [0.74, 0.74, 0.0], ..fine.clone() }, "height"),
+        (
+            Settings { rotors: vec![Rotor { position: [f64::NAN, 0.0, 0.0], ..fine.rotors[0] }; 4], ..fine.clone() },
+            "position",
+        ),
+        (
+            Settings {
+                rotors: vec![Rotor { position: [0.2, f64::INFINITY, 0.0], ..fine.rotors[0] }; 4],
+                ..fine.clone()
+            },
+            "position",
+        ),
     ];
     for (settings, field) in bad {
         let reason = multirotor::blueprint(&settings).expect_err(field);
         assert!(reason.contains(field), "{field}: {reason}");
+        // A state is made for settings a body can have, and no others.
+        assert_eq!(State::new(&settings).map(|_| ()), Err(reason));
     }
+}
+
+#[test]
+fn a_state_starts_with_every_one_of_its_rotors_stopped() {
+    assert_eq!(State::new(&Settings::default()).unwrap().speeds, [0.0; 4]);
+    // Two rotors at each place of the quad, one above the other.
+    let doubled = Settings { rotors: Settings::default().rotors.repeat(2), ..Settings::default() };
+    assert_eq!(State::new(&doubled).unwrap().speeds, [0.0; 8]);
 }
 
 #[test]
@@ -165,7 +186,7 @@ fn settings_arrive_as_json_and_what_is_left_out_keeps_its_default() {
 fn equal_throttles_make_no_torque_and_a_throttle_of_one_half_a_quarter_of_the_most_thrust() {
     // Thrust goes with speed squared, and speed with throttle: half the throttle is a quarter.
     let settings = Settings::default();
-    let mut state = State::default();
+    let mut state = State::new(&settings).unwrap();
     let made = settle(&settings, &mut state, &Motion::default(), &throttles(&[0.5; 4]), 1.0);
     assert!(made.torque.length() < 1e-12, "{}", made.torque);
     assert!((made.force - DVec3::new(0.0, 0.0, -most(&settings))).length() < 1e-9, "{}", made.force);
@@ -177,7 +198,7 @@ fn raising_the_front_right_rotor_rolls_it_left_pitches_it_up_and_turns_it_right(
     // counter-clockwise seen from above. At throttle 0.6 against the others' 0.5 it makes
     // 0.36 − 0.25 = 0.11 of the most thrust more than they do, and 0.11 k_Q ω_max² more torque.
     let settings = Settings::default();
-    let mut state = State::default();
+    let mut state = State::new(&settings).unwrap();
     let made = settle(&settings, &mut state, &Motion::default(), &throttles(&[0.6, 0.5, 0.5, 0.5]), 1.0);
     let (a, more) = (0.25 * FRAC_1_SQRT_2, 0.11 * most(&settings));
     let turning = 0.11 * settings.torque_constant * settings.top_speed.powi(2);
@@ -188,7 +209,7 @@ fn raising_the_front_right_rotor_rolls_it_left_pitches_it_up_and_turns_it_right(
 #[test]
 fn asked_for_its_weight_upward_it_settles_on_exactly_that_and_no_torque() {
     let settings = Settings::default();
-    let mut state = State::default();
+    let mut state = State::new(&settings).unwrap();
     let hover = asking(DVec3::new(0.0, 0.0, -weight(&settings)), DVec3::ZERO);
     let made = settle(&settings, &mut state, &Motion::default(), &hover, 1.0);
     assert!((made.force.z / -weight(&settings) - 1.0).abs() < 1e-12, "{}", made.force);
@@ -199,7 +220,7 @@ fn asked_for_its_weight_upward_it_settles_on_exactly_that_and_no_torque() {
 fn from_stopped_its_rotors_reach_all_but_one_over_e_of_their_speed_in_one_time_constant() {
     // So the thrust is (1 − 1/e)² of what it was asked.
     let settings = Settings::default();
-    let mut state = State::default();
+    let mut state = State::new(&settings).unwrap();
     let hover = asking(DVec3::new(0.0, 0.0, -weight(&settings)), DVec3::ZERO);
     let made = settle(&settings, &mut state, &Motion::default(), &hover, settings.time_constant);
     let expected = weight(&settings) * (1.0 - (-1.0_f64).exp()).powi(2);
@@ -209,7 +230,7 @@ fn from_stopped_its_rotors_reach_all_but_one_over_e_of_their_speed_in_one_time_c
 #[test]
 fn hearing_nothing_its_rotors_spin_down() {
     let settings = Settings::default();
-    let mut state = State::default();
+    let mut state = State::new(&settings).unwrap();
     let hover = asking(DVec3::new(0.0, 0.0, -weight(&settings)), DVec3::ZERO);
     settle(&settings, &mut state, &Motion::default(), &hover, 1.0);
     // After one time constant they are at 1/e of their speed, and the thrust at 1/e².
@@ -223,7 +244,7 @@ fn hearing_nothing_its_rotors_spin_down() {
 fn a_roll_torque_spins_the_free_body_up_at_torque_over_inertia() {
     // About its front only, with nothing gyroscopic: after t it rolls at τ t / I_xx = 0.5 · 0.5 / 0.08.
     let settings = Settings::default();
-    let mut state = State::default();
+    let mut state = State::new(&settings).unwrap();
     let rolling = asking(DVec3::new(0.0, 0.0, -weight(&settings)), DVec3::new(0.5, 0.0, 0.0));
     settle(&settings, &mut state, &Motion::default(), &rolling, 1.0);
     let end = fly(&settings, &mut state, Motion::default(), &rolling, DVec3::new(0.0, 0.0, G), 200);
@@ -235,8 +256,14 @@ fn with_its_rotors_stopped_it_falls_to_the_speed_where_drag_carries_its_weight()
     // ½ ρ C_d A v² = m g: v = √(2 m g / (ρ C_d A)) = √(2 · 3.5 · 9.81 / (1.225 · 2.05 · 0.04)) ≈ 26.1 m/s.
     let settings = Settings::default();
     let terminal = (2.0 * weight(&settings) / (1.225 * 2.05 * 0.04)).sqrt();
-    let end =
-        fly(&settings, &mut State::default(), Motion::default(), &Command::default(), DVec3::new(0.0, 0.0, G), 24_000);
+    let end = fly(
+        &settings,
+        &mut State::new(&settings).unwrap(),
+        Motion::default(),
+        &Command::default(),
+        DVec3::new(0.0, 0.0, G),
+        24_000,
+    );
     assert!((end.velocity - DVec3::new(0.0, 0.0, terminal)).length() < 1e-6, "{} against {terminal}", end.velocity);
 }
 
@@ -249,16 +276,16 @@ fn moving_through_the_air_the_body_is_held_back_and_the_rotors_too_across_their_
     let hover = asking(DVec3::new(0.0, 0.0, -weight(&settings)), DVec3::ZERO);
     let (body, rotors) = (0.5 * 1.225 * 2.05 * 0.04 * 4.0, weight(&settings) * 0.05 * 2.0);
     let north = Motion { velocity: DVec3::new(2.0, 0.0, 0.0), ..Motion::default() };
-    let made = settle(&settings, &mut State::default(), &north, &hover, 1.0);
+    let made = settle(&settings, &mut State::new(&settings).unwrap(), &north, &hover, 1.0);
     let expected = DVec3::new(-(body + rotors), 0.0, -weight(&settings));
     assert!((made.force - expected).length() < 1e-9, "{} against {expected}", made.force);
     let faced_east = Motion { attitude: DQuat::from_rotation_z(FRAC_PI_2), ..north };
-    let made = settle(&settings, &mut State::default(), &faced_east, &hover, 1.0);
+    let made = settle(&settings, &mut State::new(&settings).unwrap(), &faced_east, &hover, 1.0);
     let expected = DVec3::new(0.0, body + rotors, -weight(&settings));
     assert!((made.force - expected).length() < 1e-9, "{} against {expected}", made.force);
     // Going down at 3 m/s, along the rotors' axis: the body alone is held back, by 0.4520 N.
     let down = Motion { velocity: DVec3::new(0.0, 0.0, 3.0), ..Motion::default() };
-    let made = settle(&settings, &mut State::default(), &down, &hover, 1.0);
+    let made = settle(&settings, &mut State::new(&settings).unwrap(), &down, &hover, 1.0);
     let expected = DVec3::new(0.0, 0.0, -weight(&settings) - 0.5 * 1.225 * 2.05 * 0.04 * 9.0);
     assert!((made.force - expected).length() < 1e-9, "{} against {expected}", made.force);
 }
@@ -270,7 +297,7 @@ fn throttles_and_a_wrench_together_make_the_throttles_thrust_and_the_wrench_on_t
         wrench: Some(Wrench { force: DVec3::new(0.0, 0.0, -5.0), torque: DVec3::new(0.2, -0.1, 0.05) }),
         rotors: Some(&[0.5; 4]),
     };
-    let made = settle(&settings, &mut State::default(), &Motion::default(), &both, 1.0);
+    let made = settle(&settings, &mut State::new(&settings).unwrap(), &Motion::default(), &both, 1.0);
     let expected = Wrench { force: DVec3::new(0.0, 0.0, -most(&settings) - 5.0), torque: DVec3::new(0.2, -0.1, 0.05) };
     assert!(
         (made.force - expected.force).length() < 1e-9 && (made.torque - expected.torque).length() < 1e-9,
@@ -281,7 +308,7 @@ fn throttles_and_a_wrench_together_make_the_throttles_thrust_and_the_wrench_on_t
 #[test]
 fn a_throttle_is_held_from_0_to_1_and_a_rotor_without_one_stops() {
     let settings = Settings::default();
-    let mut state = State::default();
+    let mut state = State::new(&settings).unwrap();
     settle(&settings, &mut state, &Motion::default(), &throttles(&[1.5, -0.5, 1.0]), 1.0);
     let top = settings.top_speed;
     let expected = [top, 0.0, top, 0.0];
@@ -293,31 +320,83 @@ fn a_throttle_is_held_from_0_to_1_and_a_rotor_without_one_stops() {
 }
 
 #[test]
-fn a_state_kept_for_other_rotors_is_fitted_to_these() {
-    let settings = Settings::default();
-    let mut state = State { speeds: vec![100.0; 7] };
-    multirotor::step(&settings, &mut state, &Motion::default(), &Command::default(), DT);
-    assert_eq!(state.speeds.len(), 4);
-}
-
-#[test]
 fn a_step_of_no_time_leaves_every_rotor_as_it_was() {
     let settings = Settings::default();
-    let mut state = State { speeds: vec![300.0, 310.0, 320.0, 330.0] };
+    let mut state = State::new(&settings).unwrap();
+    state.speeds = vec![300.0, 310.0, 320.0, 330.0];
     multirotor::step(&settings, &mut state, &Motion::default(), &throttles(&[1.0; 4]), 0.0);
     assert_eq!(state.speeds, [300.0, 310.0, 320.0, 330.0]);
 }
 
 #[test]
-fn rotors_that_cannot_share_out_a_wrench_still_do_as_their_throttles_say() {
-    // Settings that blueprint refuses: all four rotors on one line, so no roll.
-    let in_a_line = [0.3, 0.1, -0.1, -0.3].iter().zip([-1.0, 1.0, -1.0, 1.0]);
-    let rotors = in_a_line.map(|(&x, spin)| Rotor { position: [x, 0.0, 0.0], spin }).collect();
-    let settings = Settings { rotors, ..Settings::default() };
-    let both = Command {
-        wrench: Some(Wrench { force: DVec3::new(0.0, 0.0, -30.0), torque: DVec3::X }),
-        rotors: Some(&[0.5; 4]),
-    };
-    let made = settle(&settings, &mut State::default(), &Motion::default(), &both, 1.0);
-    assert!((made.force.z + most(&settings)).abs() < 1e-9, "{}", made.force);
+fn moving_across_two_of_its_axes_the_body_is_held_back_along_its_motion() {
+    // Going (2, 2, 0) m/s: the body's drag is ½ ρ C_d A |v| v, 0.050225 · 2√2 · 2 = 0.2841 N on
+    // each axis, and the rotors' m g · 0.05 · 2 = 3.4335 N on each.
+    let settings = Settings::default();
+    let hover = asking(DVec3::new(0.0, 0.0, -weight(&settings)), DVec3::ZERO);
+    let across = Motion { velocity: DVec3::new(2.0, 2.0, 0.0), ..Motion::default() };
+    let made = settle(&settings, &mut State::new(&settings).unwrap(), &across, &hover, 1.0);
+    let held = 0.5 * 1.225 * 2.05 * 0.04 * 8.0_f64.sqrt() * 2.0 + weight(&settings) * 0.05 * 2.0;
+    let expected = DVec3::new(-held, -held, -weight(&settings));
+    assert!((made.force - expected).length() < 1e-9, "{} against {expected}", made.force);
+}
+
+#[test]
+fn the_rotors_drag_comes_with_the_thrust_they_make_not_the_thrust_asked() {
+    // One time constant after starting from stopped, the rotors make (1 − 1/e)² of the weight
+    // asked of them, and are held back going 2 m/s with that times 0.05 · 2.
+    let settings = Settings::default();
+    let hover = asking(DVec3::new(0.0, 0.0, -weight(&settings)), DVec3::ZERO);
+    let north = Motion { velocity: DVec3::new(2.0, 0.0, 0.0), ..Motion::default() };
+    let made = settle(&settings, &mut State::new(&settings).unwrap(), &north, &hover, settings.time_constant);
+    let thrust = weight(&settings) * (1.0 - (-1.0_f64).exp()).powi(2);
+    let expected = DVec3::new(-(0.5 * 1.225 * 2.05 * 0.04 * 4.0 + thrust * 0.05 * 2.0), 0.0, -thrust);
+    assert!((made.force - expected).length() < 1e-9, "{} against {expected}", made.force);
+}
+
+#[test]
+fn a_throttle_that_is_not_a_number_is_0() {
+    let settings = Settings::default();
+    let mut state = State::new(&settings).unwrap();
+    settle(
+        &settings,
+        &mut state,
+        &Motion::default(),
+        &throttles(&[f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 0.5]),
+        1.0,
+    );
+    let expected = [0.0, 0.0, 0.0, 0.5 * settings.top_speed];
+    assert!(
+        state.speeds.iter().zip(expected).all(|(speed, expected)| (speed - expected).abs() < 1e-9),
+        "{:?}",
+        state.speeds
+    );
+}
+
+#[test]
+fn a_wrench_with_a_part_that_is_not_a_number_is_no_wrench_and_the_throttles_still_count() {
+    let settings = Settings::default();
+    let mut state = State::new(&settings).unwrap();
+    let bad = Wrench { force: DVec3::new(0.0, 0.0, f64::NAN), torque: DVec3::new(0.2, 0.0, 0.0) };
+    let made =
+        settle(&settings, &mut state, &Motion::default(), &Command { wrench: Some(bad), rotors: Some(&[0.5; 4]) }, 1.0);
+    assert!((made.force.z + most(&settings)).abs() < 1e-9 && made.torque.length() < 1e-9, "{made:?}");
+}
+
+#[test]
+fn nothing_that_is_not_a_number_reaches_its_rotors_or_the_wrench_it_makes() {
+    let settings = Settings::default();
+    let mut state = State::new(&settings).unwrap();
+    let odd = [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -1e300, 1e300];
+    let moving = Motion { velocity: DVec3::new(3.0, -1.0, 2.0), ..Motion::default() };
+    for (index, value) in odd.iter().cycle().take(200).enumerate() {
+        let mut parts = [0.0, 0.0, -30.0, 0.1, -0.2, 0.05];
+        parts[index % 6] = *value;
+        let wrench = Wrench { force: DVec3::from_slice(&parts[..3]), torque: DVec3::from_slice(&parts[3..]) };
+        let throttles = [*value, 0.5, odd[(index + 1) % odd.len()], 1.0];
+        let command = Command { wrench: Some(wrench), rotors: Some(&throttles) };
+        let made = wrench_of(multirotor::step(&settings, &mut state, &moving, &command, DT));
+        assert!(state.speeds.iter().all(|speed| speed.is_finite()), "{:?}", state.speeds);
+        assert!(made.force.is_finite() && made.torque.is_finite(), "{made:?}");
+    }
 }
