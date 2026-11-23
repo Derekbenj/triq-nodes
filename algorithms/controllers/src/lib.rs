@@ -13,9 +13,11 @@
 mod cascade;
 mod following;
 mod pid;
+mod quaternion;
 
 pub use cascade::{Cascade, CascadeNode, CascadePorts, CascadeSettings};
 pub use pid::{Pid, PidGains};
+pub use quaternion::{QuaternionController, QuaternionSettings};
 
 /// The kind of node a [`Cascade`] is.
 pub const CASCADE: &str = "controller_cascade";

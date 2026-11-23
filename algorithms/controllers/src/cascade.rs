@@ -164,7 +164,7 @@ impl CascadeSettings {
 }
 
 /// `gains`, held within `least..=most`; refused by `name` if its own limits leave nothing of them.
-fn hold(name: &str, gains: PidGains, (least, most): (f64, f64), what: &str) -> Result<PidGains, String> {
+pub(crate) fn hold(name: &str, gains: PidGains, (least, most): (f64, f64), what: &str) -> Result<PidGains, String> {
     let min = gains.min.map_or(least, |min| min.max(least));
     let max = gains.max.map_or(most, |max| max.min(most));
     if min > max {
