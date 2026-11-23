@@ -407,3 +407,42 @@ fn settings_that_make_no_follower_are_refused_by_name() {
         assert_eq!(Follower::new(settings).err(), Some(reason));
     }
 }
+
+#[test]
+fn the_heading_rate_damped_is_the_headings_own_on_a_tilted_body() {
+    // Rolled 0.5 rad and pitched 0.3, facing 1 rad, turning at (0.2, 0.3, 0.4) rad/s about its
+    // front, right and down. Its heading changes at (q sin φ + r cos φ)/cos θ, the Euler map's ψ̇,
+    // not at r. Damping alone, 1 rad/s per rad/s, on a trajectory that holds still: the heading
+    // rate asked is −ψ̇, and the attitude asked is level, so the body yaw rate is that too.
+    let gains = FollowerSettings { yaw: PidGains { kd: 1.0, ..OFF }, ..settings() };
+    let (roll, pitch) = (0.5f64, 0.3f64);
+    let motion = Motion { rates: [0.2, 0.3, 0.4], attitude: attitude(roll, pitch, 1.0).to_array(), ..Motion::ORIGIN };
+    let [.., yaw_rate, _] = step(gains, &motion, &hold([0.0; 3], 1.0));
+    let heading_rate = (0.3 * roll.sin() + 0.4 * roll.cos()) / pitch.cos();
+    assert!((yaw_rate + heading_rate).abs() < 1e-14, "{yaw_rate}, not {}", -heading_rate);
+}
+
+#[test]
+fn while_the_least_lift_holds_the_force_does_not_change_upward() {
+    // Asked to sink faster than the least lift allows, while the trajectory's acceleration grows
+    // every way: the force upward is held at 0.4 g, so of the jerk only the level part changes
+    // it. The yaw rate asked, −θ̇ sin φ with the heading still, is checked against the turn about
+    // its own down of the attitudes asked either side, as above.
+    let trajectory = |t: f64| Trajectory {
+        acceleration: [3.0 + 0.5 * t, 2.0 - 0.3 * t, 9.0 + 0.4 * t],
+        jerk: [0.5, -0.3, 0.4],
+        yaw: 0.2,
+        ..Trajectory::default()
+    };
+    let asked =
+        |t: f64| Follower::new(settings()).unwrap().step(&hovering([0.0; 3], 0.2), &trajectory(t), DT).unwrap().values;
+    let attitude_at = |t: f64| {
+        let [roll, pitch, ..] = asked(t);
+        DMat3::from_quat(attitude(roll, pitch, 0.2))
+    };
+    let (t, h) = (0.5, 1e-5);
+    let turning = attitude_at(t).transpose() * ((attitude_at(t + h) - attitude_at(t - h)) * (0.5 / h));
+    let [roll, _, yaw_rate, thrust] = asked(t);
+    assert!(roll.abs() > 0.1 && (thrust - 8.0).abs() < 1e-12, "roll {roll}, thrust {thrust}");
+    assert!((yaw_rate - turning.x_axis.y).abs() < 1e-8, "{yaw_rate}, not {}", turning.x_axis.y);
+}

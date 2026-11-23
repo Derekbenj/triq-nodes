@@ -274,3 +274,56 @@ fn bad_settings_are_refused_by_name_and_good_ones_take_the_next_estimate() -> tr
     assert_eq!(next(&listener.command)?.values[3], 2.0 * 9.81);
     Ok(())
 }
+
+#[test]
+fn a_trajectory_still_fresh_when_the_world_starts_again_is_let_go_of() -> triq::Result {
+    // Followed from 1 s, and the world starts again at 0 an eighth of a second later: the
+    // trajectory came at a time the new clock has not reached, and is not followed again,
+    // however young it looks on that clock. Only a new one is.
+    let rt = started("follower-again", TRAJECTORY_FOLLOWER, "follower", follower_settings())?;
+    let path: Path = rt.attach("path")?;
+    let listener: Commands = rt.attach("listener")?;
+    rt.connect("path/estimate", "follower/estimate")?;
+    rt.connect("path/trajectory", "follower/trajectory")?;
+    rt.connect("follower/command", "listener/command")?;
+    let again = |n: u32| Motion { time: f64::from(n) / 16.0, ..below(0) };
+    path.trajectory.send(above())?;
+    for motion in [below(0), below(1), below(2), again(0), again(1), again(2)] {
+        path.estimate.send(motion)?;
+    }
+    wait_until_taken(&rt, "follower", 6);
+    path.trajectory.send(above())?;
+    path.estimate.send(again(3))?;
+    let heard: Vec<f64> =
+        (0..3).map(|_| next(&listener.command).map(|command| command.time)).collect::<triq::Result<_>>()?;
+    assert_eq!(heard, [at(1).time, at(2).time, again(3).time]);
+    Ok(())
+}
+
+#[test]
+fn new_settings_change_the_flatness_followers_timeout() -> triq::Result {
+    // A quarter of a second, in place of the default half: four sixteenths are answered, and then
+    // nothing until a new trajectory, which starts from nothing.
+    let rt = started("flatness-timeout", FLATNESS_FOLLOWER, "follower", follower_settings())?;
+    let path: Path = rt.attach("path")?;
+    let listener: Attitudes = rt.attach("listener")?;
+    rt.connect("path/estimate", "follower/estimate")?;
+    rt.connect("path/trajectory", "follower/trajectory")?;
+    rt.connect("follower/attitude", "listener/attitude")?;
+    let mut quarter = follower_settings();
+    quarter["timeout"] = json!(0.25);
+    rt.set_params("follower", quarter)?;
+    path.trajectory.send(above())?;
+    for n in 0..=8 {
+        path.estimate.send(below(n))?;
+    }
+    for n in 1..=4 {
+        assert_eq!(next(&listener.attitude)?.time, at(n).time);
+    }
+    wait_until_taken(&rt, "follower", 9);
+    path.trajectory.send(above())?;
+    path.estimate.send(below(9))?;
+    let command = next(&listener.attitude)?;
+    assert_eq!((command.time, command.thrust), (at(9).time, 20.0));
+    Ok(())
+}
