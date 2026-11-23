@@ -12,13 +12,23 @@ use std::f64::consts::PI;
 /// A world is flat, and the earth is not. Around the origin the two are tied by a flat map: a
 /// metre north is the same angle of latitude everywhere on it, the one it is at the origin, and
 /// a metre east the same angle of longitude. Down is how far below the origin's altitude a place
-/// is. The map is exact at the origin and strays from the earth as the square of the distance
-/// from it, mostly because meridians meet at the poles and the map draws them parallel. At the
-/// default origin, a place the map puts 1 km away is within 8 cm of where the exact ellipsoid
-/// has it, 3 km away within 0.7 m, 10 km away within 7.5 m and 100 km away within 750 m. Within
-/// a few kilometres that is less than a satellite receiver can tell. Nearer the equator it is
-/// less, and at the equator nearly none. The flat world has no curve either: a place at the
-/// origin's altitude 10 km away is 7.8 m below the origin's level, which the map does not show.
+/// is.
+///
+/// The map is exact at the origin and strays from the earth as the square of the distance d from
+/// it. Its parallels are straight and all as long as the origin's, while the earth's curve away
+/// from a straight line east and shrink going north. So a place the map puts d away, at the
+/// origin's altitude, is up to d²·tan φ₀/(√3·R) from where the exact ellipsoid has it, measured
+/// level, with φ₀ the origin's latitude and R the radius across its meridian, about 6 388 km. The
+/// worst is at bearings 54.7° either side of north and of south. At the default origin that is
+/// 7.7 cm at 1 km, 0.69 m at 3 km, 7.7 m at 10 km and 770 m at 100 km. It grows with tan φ₀: at
+/// 60° it is 15.7 m at 10 km and at 80° 51 m, while at the equator there is none of it, only the
+/// next order, 6 mm at 10 km. A place Δh above or below the origin's altitude is besides about
+/// d·Δh/R further out or nearer than the map says: 1.6 m at 10 km and 1 km up.
+///
+/// Within 3.6 km of the default origin, for places near its altitude, the map is under a metre
+/// from the earth, which is less than a satellite fix without corrections is commonly off by.
+/// The flat world has no curve either: a place at the origin's altitude 10 km away is 7.8 m below
+/// the origin's level, which the map does not show.
 ///
 /// A sensor and an estimator that use the same origin agree exactly however far a body goes; what
 /// strays is the flat world from the round earth.
