@@ -1,0 +1,181 @@
+//! The estimator as a node, on a runtime the program made, offered as the crate offers it: an
+//! attached node sends it a still body's readings, and another hears its estimates and status.
+use serde_json::{Value, json};
+use std::time::{Duration, Instant};
+use triq::prelude::*;
+use triq_algorithm_estimators::ROSCOPTER;
+use triq_message_types::{Barometer, EstimatorStatus, Gnss, Imu, Magnetometer, Motion, fixes};
+use triq_models::earth::{self, GRAVITY, Origin, Place};
+
+#[derive(Ports)]
+struct Body {
+    imu: Output<Imu>,
+    gnss: Output<Gnss>,
+    barometer: Output<Barometer>,
+    magnetometer: Output<Magnetometer>,
+}
+
+#[derive(Ports)]
+struct Listener {
+    estimate: Input<Motion>,
+    status: Input<EstimatorStatus>,
+}
+
+/// Readings 1/64 s apart in their own time, from 1 s: sent as fast as they go, so that no wall
+/// clock could give these times. Each time's are sent together, the IMU's last, and however the
+/// node's runs fall among them, no reading it takes is a tenth of a second ahead of the IMU's.
+fn at(n: u32) -> f64 {
+    1.0 + f64::from(n) / 64.0
+}
+
+/// Four pressures to calibrate with, so that it finds itself with the fourth.
+fn settings() -> Value {
+    json!({ "pressure_readings": 4 })
+}
+
+/// What a body at rest at the world's origin, level and facing north, reads at `time`.
+fn read(body: &Body, time: f64) -> triq::Result {
+    let origin = Origin::default();
+    let field = earth::magnetic_field(Place::from(origin), 2027.5).map_err(Error::Other)?;
+    let air = earth::air(origin.altitude).map_err(Error::Other)?;
+    body.barometer.send(Barometer { time, pressure: air.pressure, temperature: air.temperature })?;
+    body.gnss.send(Gnss {
+        time,
+        latitude: origin.latitude,
+        longitude: origin.longitude,
+        altitude: origin.altitude,
+        velocity: [0.0; 3],
+        fix: fixes::FULL,
+    })?;
+    body.magnetometer.send(Magnetometer { time, field: field.to_array() })?;
+    body.imu.send(Imu { time, acceleration: [0.0, 0.0, -GRAVITY], angular_rate: [0.0; 3] })?;
+    Ok(())
+}
+
+fn started(name: &str, settings: Value) -> triq::Result<(Runtime, Body, Listener)> {
+    let rt = Runtime::builder(&format!("{name}{}", std::process::id())).start()?;
+    triq_algorithm_estimators::offer(&rt)?;
+    rt.spawn_kind(ROSCOPTER, "estimator", Placement::Dedicated, settings)?;
+    let (body, listener) = (rt.attach("body")?, rt.attach("listener")?);
+    for sensor in ["imu", "gnss", "barometer", "magnetometer"] {
+        rt.connect(&format!("body/{sensor}"), &format!("estimator/{sensor}"))?;
+    }
+    rt.connect("estimator/estimate", "listener/estimate")?;
+    rt.connect("estimator/status", "listener/status")?;
+    Ok((rt, body, listener))
+}
+
+/// The next estimate and status heard, within five seconds.
+fn next(listener: &Listener) -> triq::Result<(Motion, EstimatorStatus)> {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let estimate = loop {
+        if let Some(sample) = listener.estimate.recv()? {
+            break *sample;
+        }
+        assert!(Instant::now() < deadline, "no estimate within five seconds");
+        std::thread::sleep(Duration::from_millis(1));
+    };
+    loop {
+        if let Some(sample) = listener.status.recv()? {
+            return Ok((estimate, *sample));
+        }
+        assert!(Instant::now() < deadline, "no status within five seconds");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// Wait until the node has taken `count` IMU readings: whatever it sends for them is sent.
+fn wait_until_taken(rt: &Runtime, count: u64) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let taken: u64 = rt
+            .inventory()
+            .nodes
+            .into_iter()
+            .filter(|node| node.name == "estimator")
+            .flat_map(|node| node.inputs)
+            .filter(|input| input.port.name == "imu")
+            .flat_map(|input| input.sources)
+            .map(|source| source.received)
+            .sum();
+        if taken >= count {
+            return;
+        }
+        assert!(Instant::now() < deadline, "the node took {taken} IMU readings of {count} within five seconds");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+#[test]
+fn it_sends_nothing_until_it_has_found_itself_and_then_an_estimate_and_a_status_for_each_imu_reading() -> triq::Result {
+    let (rt, body, listener) = started("estimator", settings())?;
+    assert!(rt.inventory().factories.iter().any(|factory| factory.kind == ROSCOPTER));
+    for n in 0..3 {
+        read(&body, at(n))?;
+    }
+    wait_until_taken(&rt, 3);
+    assert!(listener.estimate.recv()?.is_none() && listener.status.recv()?.is_none());
+    // With its fourth pressure it has found itself: where the body is, still and level.
+    for n in 3..8 {
+        read(&body, at(n))?;
+    }
+    for n in 3..8 {
+        let (estimate, status) = next(&listener)?;
+        assert_eq!((estimate.time, status.time), (at(n), at(n)));
+        assert!(estimate.position.iter().chain(&estimate.velocity).all(|value| value.abs() < 1e-9), "{estimate:?}");
+        assert!(status.located);
+        let Origin { latitude, longitude, altitude } = Origin::default();
+        assert_eq!(status.origin, [latitude, longitude, altitude]);
+    }
+    Ok(())
+}
+
+#[test]
+fn an_imu_reading_that_is_not_a_number_is_refused_and_reported() -> triq::Result {
+    let (rt, body, listener) = started("estimator-nan", settings())?;
+    for n in 0..4 {
+        read(&body, at(n))?;
+    }
+    assert_eq!(next(&listener)?.0.time, at(3));
+    body.imu.send(Imu { time: f64::NAN, acceleration: [0.0, 0.0, -GRAVITY], angular_rate: [0.0; 3] })?;
+    read(&body, at(4))?;
+    // The reading after it is answered as if it had not come.
+    assert_eq!(next(&listener)?.0.time, at(4));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let node = rt.inventory().nodes.into_iter().find(|node| node.name == "estimator").expect("the node is there");
+        if node.last_error.as_deref().is_some_and(|problem| problem.contains("not a number")) {
+            return Ok(());
+        }
+        assert!(Instant::now() < deadline, "no error about the reading within five seconds: {:?}", node.last_error);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+#[test]
+fn settings_are_refused_when_misspelt_or_wrong_and_new_ones_take_effect() -> triq::Result {
+    let rt = Runtime::builder(&format!("estimator-settings{}", std::process::id())).start()?;
+    triq_algorithm_estimators::offer(&rt)?;
+    assert!(rt.spawn_kind(ROSCOPTER, "misspelt", Placement::Dedicated, json!({ "pressure_reading": 4 })).is_err());
+    assert!(rt.spawn_kind(ROSCOPTER, "wrong", Placement::Dedicated, json!({ "gate": -1.0 })).is_err());
+    drop(rt);
+    let (rt, body, listener) = started("estimator-new", settings())?;
+    for n in 0..4 {
+        read(&body, at(n))?;
+    }
+    assert_eq!(next(&listener)?.0.time, at(3));
+    assert!(rt.set_params("estimator", json!({ "pressure_readings": 0 })).is_err());
+    // A new origin starts it again: four more pressures before it has found itself.
+    let elsewhere =
+        json!({ "pressure_readings": 4, "origin": { "latitude": 40.0, "longitude": -111.0, "altitude": 1387.0 } });
+    rt.set_params("estimator", elsewhere)?;
+    for n in 4..7 {
+        read(&body, at(n))?;
+    }
+    wait_until_taken(&rt, 7);
+    assert!(listener.estimate.recv()?.is_none());
+    read(&body, at(7))?;
+    let (_, status) = next(&listener)?;
+    assert_eq!((status.time, status.origin), (at(7), [40.0, -111.0, 1387.0]));
+    Ok(())
+}
