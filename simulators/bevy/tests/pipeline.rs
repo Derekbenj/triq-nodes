@@ -47,6 +47,19 @@ fn latest_pose(pilot: &Pilot) -> Option<Pose> {
     pilot.pose.latest().expect("pose").map(|pose| *pose)
 }
 
+/// Where in a picture the pixels of one colour are, on average: across from the left and down from the top.
+fn middle_of(pixels: &[u8], width: u32, is: impl Fn(u8, u8, u8) -> bool) -> (f32, f32) {
+    let found: Vec<(f32, f32)> = pixels
+        .chunks(4)
+        .enumerate()
+        .filter(|(_, pixel)| is(pixel[0], pixel[1], pixel[2]))
+        .map(|(index, _)| ((index as u32 % width) as f32, (index as u32 / width) as f32))
+        .collect();
+    assert!(found.len() > 20, "only {} pixels of that colour", found.len());
+    let count = found.len() as f32;
+    (found.iter().map(|at| at.0).sum::<f32>() / count, found.iter().map(|at| at.1).sum::<f32>() / count)
+}
+
 /// The next picture from the camera: what it says about itself, and its pixels.
 fn next_frame(pilot: &Pilot) -> (Frame, Vec<u8>) {
     wait_for("a camera frame", || pilot.image.recv().expect("image").map(|frame| (*frame.header(), frame.to_vec())))
@@ -85,7 +98,8 @@ fn a_controller_drives_the_rig_and_a_camera_on_it_sends_pictures() -> triq::Resu
 
     // With nobody at the controller the rig stays where it starts.
     let start = wait_for("the rig's first pose", || latest_pose(&pilot));
-    assert_eq!(start.translation, [0.0, 1.5, 6.0]);
+    // Six metres south of the middle of the scene, and a metre and a half up: north, east and down.
+    assert_eq!(start.translation, [-6.0, 0.0, -1.5]);
 
     // The camera's pictures arrive with their size beside the pixels. Its very
     // first one is only the background, drawn before the renderer was ready for a new camera.
@@ -94,14 +108,21 @@ fn a_controller_drives_the_rig_and_a_camera_on_it_sends_pictures() -> triq::Resu
     });
     assert_eq!((first.width, first.height), (WIDTH, HEIGHT));
     assert_eq!(before.len(), (WIDTH * HEIGHT * 4) as usize);
+    // The rig starts south of the landmarks, facing north. So the red block, which is west of
+    // the yellow one, is to its left, and the sky is above them both.
+    let red = middle_of(&before, WIDTH, |r, g, b| r > 150 && g < 90 && b < 90);
+    let yellow = middle_of(&before, WIDTH, |r, g, b| r > 150 && g > 110 && b < 70);
+    let sky = middle_of(&before, WIDTH, |r, g, b| (r, g, b) == (before[0], before[1], before[2]));
+    assert!(red.0 + 20.0 < yellow.0, "red at {red:?}, yellow at {yellow:?}");
+    assert!(sky.1 + 20.0 < red.1.min(yellow.1), "sky at {sky:?}");
 
     // Push the left stick forward until the rig is a metre further on.
     let forward = XboxState { connected: true, left_y: i16::MIN, ..Default::default() };
     let moved = wait_for("the rig to move", || {
         pilot.controller.send(forward).expect("send");
-        latest_pose(&pilot).filter(|pose| pose.translation[2] < 5.0)
+        latest_pose(&pilot).filter(|pose| pose.translation[0] > -5.0)
     });
-    assert_eq!((moved.translation[0], moved.translation[1]), (0.0, 1.5), "it moved straight ahead");
+    assert_eq!((moved.translation[1], moved.translation[2]), (0.0, -1.5), "it moved straight ahead, north");
 
     // The controller goes quiet without letting go of the stick. The rig must not run on.
     std::thread::sleep(Duration::from_millis(400));

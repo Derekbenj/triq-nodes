@@ -1,5 +1,6 @@
 //! What the messages can tell about themselves. No runtime involved.
 use std::f32::consts::FRAC_PI_2;
+use triq_message_types::MOUNTS;
 use triq_message_types::{
     Acceleration, AttitudeCommand, Barometer, Body, ControlCommand, Depth, Drive, EstimatorStatus, Frame, Gnss, Imu,
     Magnetometer, Mission, Motion, Mounts, Navigation, Pose, Rotors, Surfaces, Trajectory, Velocity, Waypoint, Wrench,
@@ -34,20 +35,22 @@ fn a_pose_is_moved_along_its_own_axes() {
 }
 
 #[test]
-fn cameras_mount_on_a_row_of_points_that_turns_with_the_rig() {
-    let rig = Pose { translation: [10.0, 2.0, 0.0], rotation: Pose::IDENTITY.rotation };
-    let mounts = Mounts { rig, count: 2, spacing: 0.24 };
-    assert!(close(mounts.point(0).unwrap().translation, [9.88, 2.0, 0.0]));
-    assert!(close(mounts.point(1).unwrap().translation, [10.12, 2.0, 0.0]));
-    assert_eq!(mounts.point(2), None, "there is no third point");
-
-    // Turned a quarter to the left, the row runs along z.
-    let (sin, cos) = (FRAC_PI_2 / 2.0).sin_cos();
-    let turned = Mounts { rig: Pose { rotation: [0.0, sin, 0.0, cos], ..rig }, count: 3, spacing: 1.0 };
-    assert!(close(turned.point(0).unwrap().translation, [10.0, 2.0, 1.0]));
-    assert!(close(turned.point(1).unwrap().translation, [10.0, 2.0, 0.0]));
-    assert!(close(turned.point(2).unwrap().translation, [10.0, 2.0, -1.0]));
-    assert_eq!(turned.point(1).unwrap().rotation, turned.rig.rotation);
+fn a_body_says_how_each_of_its_mounts_moves() {
+    let at = |north: f64| Motion { time: 2.5, position: [north, 0.0, -1.0], ..Motion::ORIGIN };
+    let mounts = Mounts::new(&[at(0.25), at(-0.25)]);
+    assert_eq!(mounts.count, 2);
+    assert_eq!((mounts.get(0), mounts.get(1)), (Some(&at(0.25)), Some(&at(-0.25))));
+    assert_eq!(mounts.get(2), None, "there is no third mount");
+    // A body has room for eight, and says so with a count of eight when given more.
+    let many: Vec<Motion> = (0..12).map(|index| at(f64::from(index))).collect();
+    let full = Mounts::new(&many);
+    assert_eq!((full.count as usize, MOUNTS), (8, 8));
+    assert_eq!((full.get(7), full.get(8)), (Some(&at(7.0)), None));
+    // A count from elsewhere that is too large is not believed past the room there is.
+    assert_eq!(Mounts { count: 99, ..full }.get(8), None);
+    // With no mounts there is none to ask for, and the room is filled with motions at the origin.
+    assert_eq!((Mounts::default().count, Mounts::default().get(0)), (0, None));
+    assert_eq!(Mounts::default().mount, [Motion::ORIGIN; MOUNTS]);
 }
 
 #[test]
