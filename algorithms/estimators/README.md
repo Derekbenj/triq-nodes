@@ -176,7 +176,9 @@ tests/offer.rs           the node over triq
 
 The sources are flightstack's `crates/estimation/src/{model,filter,measurements,fusion,pressure}.rs`
 (below by those names) and ROScopter's `roscopter/src/ekf/{estimator_continuous_discrete,estimator_ekf,estimator_ros}.cpp`
-(below `ecd.cpp`, `ekf.cpp`, `ros.cpp`). Each change has a test that fails without it.
+(below `ecd.cpp`, `ekf.cpp`, `ros.cpp`). Each change has a test that fails without it, but for
+where the step's Jacobian is taken, which changes the covariance by the order of dt and which no
+test here tells apart.
 
 **The motion** (`model.rs:67-83`, `ecd.cpp:225-249`). Derived here: ṗ = R·v; the velocity is along
 axes that turn with the body, so the world sees R·(v̇ + ω × v) = g + R·f, and v̇ = Rᵀg + f + v × ω;
