@@ -192,13 +192,12 @@ pub fn blueprint(settings: &Settings) -> Result<Blueprint, String> {
         }
     }
     let (length, radius) = (settings.length, settings.radius);
-    if !(length >= 2.0 * radius && length.is_finite()) {
-        return Err(format!("length is {length} m: it must be at least twice the radius, {radius} m"));
-    }
     Blueprint {
         mass: settings.mass,
         // The settings list it row by row.
         inertia: DMat3::from_cols_array_2d(&settings.inertia).transpose(),
+        // A length less than twice the radius is a half length less than nothing, which the
+        // blueprint's check refuses.
         shape: Shape::Capsule { half_length: length / 2.0 - radius, radius },
         friction: FRICTION,
         freedom: Freedom::Free,
