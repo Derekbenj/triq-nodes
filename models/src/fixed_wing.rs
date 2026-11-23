@@ -73,8 +73,8 @@ pub struct Settings {
     pub max_rudder: f64,
     /// Seconds: each surface closes on where it is told to be at the difference over this.
     pub servo_time_constant: f64,
-    /// Metres from end to end, and metres thick: it collides as a capsule this size along its
-    /// front.
+    /// Its length from end to end and its radius, in metres: it collides as a capsule along its
+    /// front, of this length and twice this thickness.
     pub length: f64,
     pub radius: f64,
 }
@@ -83,14 +83,6 @@ impl Default for Settings {
     fn default() -> Self {
         // The yaml's Jx, Jy, Jz and Jxz, in the book's terms.
         let (jx, jy, jz, jxz) = (0.24855, 0.3784, 0.618, 0.06);
-        let lateral = |zero, sideslip, roll_rate, yaw_rate, aileron, rudder| Lateral {
-            zero,
-            sideslip,
-            roll_rate,
-            yaw_rate,
-            aileron,
-            rudder,
-        };
         let most = 40f64.to_radians();
         Self {
             mass: 4.5,
@@ -112,9 +104,25 @@ impl Default for Settings {
             // the reference writes into its drag as the Oswald factor.
             drag: Drag { parasitic: 0.043, oswald_efficiency: 0.9, pitch_rate: 0.0, elevator: 0.0135 },
             pitch: Longitudinal { zero: 0.135, alpha: -2.74, pitch_rate: -38.21, elevator: -0.99 },
-            side: lateral(0.0, -0.98, 0.0, 0.0, 0.075, 0.19),
-            roll: lateral(0.0, -0.13, -0.51, 0.25, 0.17, 0.0024),
-            yaw: lateral(0.0, 0.1301, -0.0364, -0.1541, -0.011, -0.069),
+            // The yaml's C_Y_*, C_ell_* and C_n_*: zero is its _O, sideslip its _beta, roll_rate
+            // its _p, yaw_rate its _r, aileron its _delta_a and rudder its _delta_r.
+            side: Lateral { zero: 0.0, sideslip: -0.98, roll_rate: 0.0, yaw_rate: 0.0, aileron: 0.075, rudder: 0.19 },
+            roll: Lateral {
+                zero: 0.0,
+                sideslip: -0.13,
+                roll_rate: -0.51,
+                yaw_rate: 0.25,
+                aileron: 0.17,
+                rudder: 0.0024,
+            },
+            yaw: Lateral {
+                zero: 0.0,
+                sideslip: 0.1301,
+                roll_rate: -0.0364,
+                yaw_rate: -0.1541,
+                aileron: -0.011,
+                rudder: -0.069,
+            },
             propeller_diameter: 0.381,
             thrust_coefficients: [0.06288743, -0.02704452, -0.31320732],
             torque_coefficients: [0.00614891, -0.0106795, -0.011779],
@@ -126,7 +134,8 @@ impl Default for Settings {
             max_elevator: most,
             max_rudder: most,
             servo_time_constant: 0.01,
-            // Chosen here, as the reference has no shape: about its fuselage.
+            // Chosen here, as the reference has no shape: about its fuselage, 1.2 m long and 0.2 m
+            // thick. Its wings are not in it.
             length: 1.2,
             radius: 0.1,
         }
