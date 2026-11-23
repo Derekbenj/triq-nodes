@@ -71,11 +71,12 @@ fn turn(start: Pose, finish: Pose) -> f64 {
     nearest_heading(start.yaw, finish.yaw).unwrap() - start.yaw
 }
 
-/// It starts exactly at `start` and at rest, and ends exactly at `finish`, at rest, its yaw turned
-/// the short way; its yaw never turns back on the way.
+/// It starts exactly at `start`, still, and ends exactly at `finish`, at rest, its yaw turned the
+/// short way; its yaw never turns back on the way. A trapezoid starts at full acceleration.
 fn rest_to_rest(start: Pose, finish: Pose, end: Pose, duration: f64, sample: impl Fn(f64) -> Trajectory) {
     let (first, last) = (sample(0.0), sample(duration));
-    assert_eq!(first, Trajectory { position: start.position, yaw: start.yaw, ..Trajectory::default() });
+    assert_eq!((first.position, first.yaw), (start.position, start.yaw));
+    assert_eq!((first.velocity, first.yaw_rate), ([0.0; 3], 0.0));
     assert_eq!(last, Trajectory { position: finish.position, yaw: end.yaw, ..Trajectory::default() });
     assert_eq!((end.position, end.yaw), (finish.position, nearest_heading(start.yaw, finish.yaw).unwrap()));
     let way = turn(start, finish).signum();

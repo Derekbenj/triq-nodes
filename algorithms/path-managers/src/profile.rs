@@ -1,13 +1,13 @@
 //! Which kind of leg a mission flies, and one type that is any kind of leg.
-use crate::{Error, Pose, QuinticLeg, QuinticTransition, SplineLeg, SplineLimits, TrapezoidalLeg};
+use crate::{Error, Limits, Pose, QuinticLeg, SplineLeg, SplineLimits, TrapezoidalLeg};
 use serde::{Deserialize, Serialize};
 use triq_message_types::Trajectory;
 
 /// Which kind of leg a path manager flies each leg of a mission with: a setting. As JSON it is
-/// `"quintic"`, `"trapezoidal"`, or `{"spline": {...}}` with any of the spline's limits, the
-/// others taking their defaults.
+/// `"quintic"`, `"trapezoidal"`, or `{"spline": {...}}` with either of the spline's limits, the
+/// other taking its default. A name or a field it does not know is an error, not a default.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Profile {
     /// ROScopter's smoothstep: a [`QuinticLeg`].
     #[default]
@@ -33,35 +33,16 @@ impl Profile {
 pub enum Leg {
     Quintic(QuinticLeg),
     Trapezoidal(TrapezoidalLeg),
-    Transition(QuinticTransition),
     Spline(SplineLeg),
 }
 
 impl Leg {
-    /// The leg `profile` flies from `start` to rest at `finish`, going no faster than
-    /// `max_speed` and accelerating no harder than `max_acceleration`.
-    ///
-    /// From a start at rest, a quintic or trapezoidal profile flies its own leg. Neither can
-    /// leave a moving start without a jump, so from one, moving or turning or accelerating
-    /// either, they fly a [`QuinticTransition`]; the start's jerk and snap they do not match.
-    /// A spline profile flies a [`SplineLeg`] from either.
-    pub fn new(
-        profile: Profile,
-        start: Trajectory,
-        finish: Pose,
-        max_speed: f64,
-        max_acceleration: f64,
-    ) -> Result<Self, Error> {
-        let at_rest = start.velocity == [0.0; 3]
-            && start.acceleration == [0.0; 3]
-            && start.yaw_rate == 0.0
-            && start.yaw_acceleration == 0.0;
-        let from = Pose { position: start.position, yaw: start.yaw };
+    /// The leg `profile` flies from rest at `start` to rest at `finish`, within `limits`.
+    pub fn new(profile: Profile, start: Pose, finish: Pose, limits: Limits) -> Result<Self, Error> {
         Ok(match profile {
-            Profile::Spline(limits) => Leg::Spline(SplineLeg::new(start, finish, max_speed, max_acceleration, limits)?),
-            _ if !at_rest => Leg::Transition(QuinticTransition::new(start, finish, max_speed, max_acceleration)?),
-            Profile::Quintic => Leg::Quintic(QuinticLeg::new(from, finish, max_speed, max_acceleration)?),
-            Profile::Trapezoidal => Leg::Trapezoidal(TrapezoidalLeg::new(from, finish, max_speed, max_acceleration)?),
+            Profile::Quintic => Leg::Quintic(QuinticLeg::new(start, finish, limits)?),
+            Profile::Trapezoidal => Leg::Trapezoidal(TrapezoidalLeg::new(start, finish, limits)?),
+            Profile::Spline(spline) => Leg::Spline(SplineLeg::new(start, finish, limits, spline)?),
         })
     }
 
@@ -70,8 +51,16 @@ impl Leg {
         match self {
             Leg::Quintic(leg) => leg.duration(),
             Leg::Trapezoidal(leg) => leg.duration(),
-            Leg::Transition(leg) => leg.duration(),
             Leg::Spline(leg) => leg.duration(),
+        }
+    }
+
+    /// Where it ends, at rest: where the next leg starts from.
+    pub fn finish(&self) -> Pose {
+        match self {
+            Leg::Quintic(leg) => leg.finish(),
+            Leg::Trapezoidal(leg) => leg.finish(),
+            Leg::Spline(leg) => leg.finish(),
         }
     }
 
@@ -80,7 +69,6 @@ impl Leg {
         match self {
             Leg::Quintic(leg) => leg.sample(elapsed),
             Leg::Trapezoidal(leg) => leg.sample(elapsed),
-            Leg::Transition(leg) => leg.sample(elapsed),
             Leg::Spline(leg) => leg.sample(elapsed),
         }
     }
