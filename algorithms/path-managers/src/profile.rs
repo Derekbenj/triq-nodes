@@ -5,9 +5,10 @@ use triq_message_types::Trajectory;
 
 /// Which kind of leg a path manager flies each leg of a mission with: a setting. As JSON it is
 /// `"quintic"`, `"trapezoidal"`, or `{"spline": {...}}` with either of the spline's limits, the
-/// other taking its default. A name or a field it does not know is an error, not a default.
+/// other taking its default. A name it does not know is an error, and so is a field the spline's
+/// limits do not know: they refuse it themselves.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case", deny_unknown_fields)]
+#[serde(rename_all = "snake_case")]
 pub enum Profile {
     /// ROScopter's smoothstep: a [`QuinticLeg`].
     #[default]
