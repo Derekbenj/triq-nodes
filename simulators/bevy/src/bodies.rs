@@ -1,10 +1,13 @@
 //! What the `bodies` node draws: each shape as a few solids, and which of the bodies that
-//! physics worlds have listed are still to be drawn. Plain data; no engine, no transport.
+//! physics worlds have listed are drawn, and where. Plain data; no engine, no transport.
 //!
 //! A body's own axes are front, right and down, from its centre of mass, as everything that
-//! moves here has, and its parts are placed along them. `scene.rs` makes each part an entity of
-//! Bevy's, through `frames.rs` as everything else.
-use std::collections::HashMap;
+//! moves here has, and its parts are placed along them. A body's size is the width of the
+//! smallest ball about its centre that holds all of it. The parts here are those of a body one
+//! metre in size, and a body of another size is drawn as they are, scaled. `scene.rs` makes each
+//! part an entity of Bevy's, through `frames.rs` as everything else.
+use std::collections::hash_map::Entry;
+use std::collections::{HashMap, HashSet};
 use std::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2, FRAC_PI_4};
 use std::time::Duration;
 use triq_message_types::{Body, shapes};
@@ -12,7 +15,8 @@ use triq_message_types::{Body, shapes};
 /// One piece of a body's drawing.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Part {
-    /// What it is: a rotor, a wing, a wheel. The marker that shows which way a body faces is the `front`.
+    /// What it is: a rotor, a wing, a wheel. The marks that show which way a body faces and which
+    /// way is its top are the `front` and the `top`.
     pub name: &'static str,
     pub solid: Solid,
     /// Where its middle is on the body: metres along the body's front, right and down.
@@ -39,27 +43,35 @@ pub enum Solid {
     },
 }
 
-/// Whether `shape` is one of [`shapes`].
-pub fn known(shape: u32) -> bool {
-    matches!(shape, shapes::BALL | shapes::BOX | shapes::UNICYCLE | shapes::MULTIROTOR | shapes::FIXED_WING)
+/// What makes the parts of a shape.
+type Drawing = fn() -> Vec<Part>;
+
+/// Every shape there is, and what a body of it is drawn with. A shape that is not here is drawn
+/// as a box.
+const SHAPES: [(u32, Drawing); 5] = [
+    (shapes::BALL, ball),
+    (shapes::BOX, cube),
+    (shapes::UNICYCLE, unicycle),
+    (shapes::MULTIROTOR, multirotor),
+    (shapes::FIXED_WING, fixed_wing),
+];
+
+/// The shape a body of `shape` is drawn as: its own, or a box when it is not one of [`shapes`].
+pub fn drawn_as(shape: u32) -> u32 {
+    if SHAPES.iter().any(|(known, _)| *known == shape) { shape } else { shapes::BOX }
 }
 
-/// The parts a body of `shape` is drawn with, when its largest measure is `size` metres. Every
-/// part lies within a ball that large around the body's centre. A shape that is not one of
-/// [`shapes`] is drawn as a box.
-pub fn parts(shape: u32, size: f64) -> Vec<Part> {
-    let parts = match shape {
-        shapes::BALL => ball(),
-        shapes::UNICYCLE => unicycle(),
-        shapes::MULTIROTOR => multirotor(),
-        shapes::FIXED_WING => fixed_wing(),
-        _ => cube(),
-    };
-    parts.into_iter().map(|part| part.scaled(size)).collect()
+/// The parts a body of `shape` is drawn with, when it is one metre in size. Every part lies
+/// within the ball a metre wide about its centre, but for the marks that show which way it
+/// faces, which may stand a little out of it so that they are seen.
+pub fn parts(shape: u32) -> Vec<Part> {
+    SHAPES.iter().find(|(known, _)| *known == shape).map_or_else(cube, |(_, parts)| parts())
 }
 
 /// What shows which way a body faces, on every shape that has one.
 const MARKER: [f32; 3] = [0.95, 0.3, 0.1];
+/// What shows which way is the top of a body whose shape does not.
+const TOP: [f32; 3] = [0.95, 0.9, 0.35];
 const LIGHT_GREY: [f32; 3] = [0.85, 0.86, 0.88];
 
 const FRONT: [f64; 3] = [1.0, 0.0, 0.0];
@@ -81,26 +93,15 @@ impl Part {
     fn turned(self, turn: [f64; 4]) -> Self {
         Self { turn, ..self }
     }
-
-    /// The part of a body `size` times as large.
-    fn scaled(self, size: f64) -> Self {
-        let solid = match self.solid {
-            Solid::Block(lengths) => Solid::Block(lengths.map(|length| length * size)),
-            Solid::Cylinder { radius, length } => Solid::Cylinder { radius: radius * size, length: length * size },
-            Solid::Ball { radius } => Solid::Ball { radius: radius * size },
-        };
-        Self { solid, place: self.place.map(|along| along * size), ..self }
-    }
 }
 
-// Each shape below is a body whose largest measure is one metre.
-
-/// Two crossed arms, a rotor at each end lying flat a little above them, a small hull, and a
-/// marker ahead of the hull. The rotors are at 45°, 135°, 225° and 315°, as an X quadrotor's are.
+/// Two crossed arms, a rotor lying flat just above each end, a small hull, and a marker ahead of
+/// the hull. The rotors are at 45°, 135°, 225° and 315°, as an X quadrotor's are, and are small
+/// enough that the arms show between them and the hull, seen from above.
 fn multirotor() -> Vec<Part> {
-    const OUT: f64 = 0.32;
+    const OUT: f64 = 0.37;
     let arm = Solid::Block([2.0 * OUT, 0.05, 0.04]);
-    let rotor = Solid::Cylinder { radius: 0.16, length: 0.015 };
+    let rotor = Solid::Cylinder { radius: 0.12, length: 0.015 };
     let (dark, metal) = ([0.2, 0.21, 0.23], [0.45, 0.5, 0.55]);
     let mut parts = vec![
         part("hull", Solid::Block([0.2, 0.12, 0.07]), [0.0; 3], LIGHT_GREY),
@@ -109,6 +110,7 @@ fn multirotor() -> Vec<Part> {
         part("front", Solid::Ball { radius: 0.04 }, [0.13, 0.0, 0.0], MARKER),
     ];
     for (front, right) in [(1.0, 1.0), (-1.0, 1.0), (-1.0, -1.0), (1.0, -1.0)] {
+        // Up is a negative down.
         let place = [front * OUT * FRAC_1_SQRT_2, right * OUT * FRAC_1_SQRT_2, -0.03];
         parts.push(part("rotor", rotor, place, metal));
     }
@@ -135,28 +137,70 @@ fn unicycle() -> Vec<Part> {
     let across = about(FRONT, -FRAC_PI_2);
     let black = [0.12, 0.12, 0.12];
     vec![
-        part("chassis", Solid::Block([0.8, 0.36, 0.18]), [0.0; 3], [0.95, 0.75, 0.15]),
+        part("chassis", Solid::Block([0.82, 0.36, 0.18]), [0.0; 3], [0.95, 0.75, 0.15]),
         part("wheel", wheel, [0.0, -0.23, 0.0], black).turned(across),
         part("wheel", wheel, [0.0, 0.23, 0.0], black).turned(across),
-        part("front", Solid::Ball { radius: 0.05 }, [0.41, 0.0, -0.04], MARKER),
+        part("front", Solid::Ball { radius: 0.05 }, [0.42, 0.0, -0.04], MARKER),
     ]
 }
 
-/// A ball, and a small one standing out of its front. A ball's turn is seen by the marker alone.
+/// A ball that fills the ball of its size, with a small one standing out of its front and
+/// another out of its top, so that any turn of it is seen.
 fn ball() -> Vec<Part> {
     vec![
-        part("ball", Solid::Ball { radius: 0.47 }, [0.0; 3], [0.15, 0.6, 0.45]),
-        part("front", Solid::Ball { radius: 0.06 }, [0.44, 0.0, 0.0], MARKER),
+        part("ball", Solid::Ball { radius: 0.5 }, [0.0; 3], [0.15, 0.6, 0.45]),
+        part("front", Solid::Ball { radius: 0.06 }, [0.47, 0.0, 0.0], MARKER),
+        part("top", Solid::Ball { radius: 0.06 }, [0.0, 0.0, -0.47], TOP),
     ]
 }
 
-/// A cube whose corners touch the ball of the body's size, and a plate on its front.
+/// A cube whose corners touch the ball of its size, with a plate on its front and another on its
+/// top, so that any turn of it is seen.
 fn cube() -> Vec<Part> {
     let side = 1.0 / 3f64.sqrt();
     vec![
         part("box", Solid::Block([side; 3]), [0.0; 3], [0.6, 0.45, 0.3]),
-        part("front", Solid::Block([0.04, 0.24, 0.24]), [side / 2.0 + 0.02, 0.0, 0.0], MARKER),
+        part("front", Solid::Block([0.04, 0.24, 0.24]), [side / 2.0 + 0.01, 0.0, 0.0], MARKER),
+        part("top", Solid::Block([0.24, 0.24, 0.04]), [0.0, 0.0, -side / 2.0 - 0.01], TOP),
     ]
+}
+
+/// A body as it is drawn: of what shape, where, turned how, and how large.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Shown {
+    pub shape: u32,
+    /// Metres north, east and down from the world's origin.
+    pub position: [f64; 3],
+    /// An x, y, z, w quaternion of length one, which turns the body's axes into the world's.
+    pub attitude: [f64; 4],
+    /// The width of the smallest ball about its centre that holds all of it, in metres.
+    pub size: f32,
+}
+
+impl Shown {
+    /// How `body` is drawn: as its world lists it, with its attitude made a turn of length one.
+    /// Or why it is not drawn, when its numbers are not a body's.
+    pub fn of(body: &Body) -> Result<Self, &'static str> {
+        if !body.position.iter().all(|along| along.is_finite()) {
+            return Err("its place is not a finite number of metres");
+        }
+        if !body.attitude.iter().all(|part| part.is_finite()) {
+            return Err("its attitude is not finite numbers");
+        }
+        if !(body.size.is_finite() && body.size > 0.0) {
+            return Err("its size is not a finite number of metres more than none");
+        }
+        // Divided by its largest part first, so that no square of a part is too large or too
+        // small for a number to hold.
+        let largest = body.attitude.iter().fold(0.0, |largest: f64, part| largest.max(part.abs()));
+        if largest == 0.0 {
+            return Err("its attitude is all zeros, which is no turn");
+        }
+        let scaled = body.attitude.map(|part| part / largest);
+        let length = scaled.iter().map(|part| part * part).sum::<f64>().sqrt();
+        let attitude = scaled.map(|part| part / length);
+        Ok(Self { shape: body.shape, position: body.position, attitude, size: body.size })
+    }
 }
 
 /// The bodies of every world that is heard: the newest list from each, and when it came.
@@ -185,13 +229,62 @@ impl Worlds {
         self.newest.retain(|_, (heard, _)| now.saturating_sub(*heard) < Self::PATIENCE);
     }
 
-    /// The body called `name` in the newest list from `source`.
-    pub fn body(&self, source: &str, name: &str) -> Option<&Body> {
-        self.newest.get(source)?.1.iter().find(|body| body.name() == name)
+    /// The bodies to draw now, by world and name, and what is wrong with the lists: a body whose
+    /// numbers are not a body's is left out, and a name a list has twice is drawn once.
+    pub fn listed(&self) -> Listed<'_> {
+        let mut listed = Listed { named: HashMap::new(), problems: HashSet::new() };
+        for (source, (_, bodies)) in &self.newest {
+            let names = listed.named.entry(source.as_str()).or_default();
+            for body in bodies {
+                let name = body.name();
+                let shown = match Shown::of(body) {
+                    Ok(shown) => shown,
+                    Err(fault) => {
+                        listed.problems.insert(format!("{name} from {source} is not drawn: {fault}"));
+                        continue;
+                    }
+                };
+                match names.entry(name) {
+                    Entry::Vacant(entry) => _ = entry.insert(Named { first: shown, more: Vec::new() }),
+                    Entry::Occupied(mut entry) => {
+                        entry.get_mut().more.push(shown);
+                        listed.problems.insert(format!("{name} is listed more than once by {source}: one is drawn"));
+                    }
+                }
+            }
+        }
+        listed
+    }
+}
+
+/// The bodies to draw in one frame, by the world that lists them and their names, and what is
+/// wrong with the lists.
+pub struct Listed<'a> {
+    named: HashMap<&'a str, HashMap<&'a str, Named>>,
+    /// What is to be said on the node.
+    pub problems: HashSet<String>,
+}
+
+/// The bodies of one name in one world's list: one, or more when the world is wrong.
+struct Named {
+    first: Shown,
+    more: Vec<Shown>,
+}
+
+impl<'a> Listed<'a> {
+    /// Take out the body called `name` in the list from `source`, if one of that name is of
+    /// `shape`: what is drawn as a shape is drawn on. Of two of one name, the one taken is one of
+    /// that shape, whichever of them comes first.
+    pub fn take(&mut self, source: &str, name: &str, shape: u32) -> Option<Shown> {
+        let names = self.named.get_mut(source)?;
+        let named = names.get(name)?;
+        let shown = std::iter::once(&named.first).chain(&named.more).find(|shown| shown.shape == shape).copied()?;
+        names.remove(name);
+        Some(shown)
     }
 
-    /// Every body to draw, with the output of the world that lists it.
-    pub fn bodies(&self) -> impl Iterator<Item = (&str, &Body)> {
-        self.newest.iter().flat_map(|(source, (_, bodies))| bodies.iter().map(move |body| (source.as_str(), body)))
+    /// The bodies not taken, to be made: the first of each name in each world's list.
+    pub fn rest(&self) -> impl Iterator<Item = (&'a str, &'a str, Shown)> + '_ {
+        self.named.iter().flat_map(|(source, names)| names.iter().map(|(name, named)| (*source, *name, named.first)))
     }
 }

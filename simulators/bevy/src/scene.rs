@@ -8,7 +8,7 @@
 //! that this program runs itself: it offers two factories, takes the ports of
 //! each node that is asked for, and uses them from ordinary Bevy systems. The
 //! node that draws bodies is its own, and is there from the start.
-use crate::bodies::{self, Part, Solid, Worlds};
+use crate::bodies::{self, Part, Shown, Solid, Worlds};
 use crate::{BodiesPorts, CameraParams, CameraPorts, Heard, Pacing, RigParams, RigPorts, RigState};
 use crate::{frames, next_frame, unpad};
 use bevy::app::{AppExit, PluginsState};
@@ -21,10 +21,10 @@ use bevy::render::gpu_readback::{Readback, ReadbackComplete};
 use bevy::render::render_resource::{TextureFormat, TextureUsages};
 use bevy::window::ExitCondition;
 use bevy::winit::{UpdateMode, WinitPlugin, WinitSettings};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 use triq::{LocalFactory, Runtime};
-use triq_message_types::{Body, Frame, MOUNTS, Pose, XboxState};
+use triq_message_types::{Frame, MOUNTS, Pose, XboxState};
 
 /// The kinds of node this program offers.
 pub const RIG: &str = "rig";
@@ -42,7 +42,8 @@ const RIG_HZ: f64 = 120.0;
 struct Requests {
     rigs: LocalFactory<RigPorts, RigParams>,
     cameras: LocalFactory<CameraPorts, CameraParams>,
-    bodies: BodiesPorts,
+    /// The program's own node, `bodies`.
+    node: BodiesPorts,
     runtime: Runtime,
 }
 
@@ -58,24 +59,30 @@ struct Rig {
     heard: Option<(XboxState, Instant)>,
 }
 
-/// A body of a physics world as this program draws it: an entity whose children are its parts.
+/// A body of a physics world as this program draws it: an entity whose children are its parts,
+/// scaled to its size.
 #[derive(Component, Debug, Clone, PartialEq)]
 pub struct Drawn {
     /// The output of the world that lists it, `runtime/node/port`, and its name in that list.
     pub source: String,
     pub name: String,
-    /// What it was made as. A body that is listed as another shape or size is made anew.
+    /// What it was made as. A body that is listed as another shape is made anew.
     pub shape: u32,
-    pub size: f32,
 }
 
-impl Drawn {
-    /// Whether `body` is listed as this was made.
-    fn made_as(&self, body: &Body) -> bool {
-        // The size bit for bit, so that one that is not a number is not made anew at every frame.
-        self.shape == body.shape && self.size.to_bits() == body.size.to_bits()
-    }
+/// What the `bodies` node keeps from one frame to the next.
+#[derive(Default)]
+struct Drawer {
+    worlds: Worlds,
+    /// What is wrong with the lists, as it was last said on the node.
+    said: HashSet<String>,
+    /// How each shape is drawn, made the first time one is: its parts at a size of one metre,
+    /// which every body of the shape shares.
+    shapes: HashMap<u32, Vec<PartDrawn>>,
 }
+
+/// A part, as Bevy draws it: its name, mesh, colour and place on its body.
+type PartDrawn = (Name, Mesh3d, MeshMaterial3d<StandardMaterial>, Transform);
 
 /// A camera node: an entity that renders to an image and sends it.
 #[derive(Component)]
@@ -144,7 +151,7 @@ pub fn app(runtime: Runtime, headless: bool, fps: f64) -> triq::Result<App> {
     let requests = Requests {
         rigs: runtime.local_factory(RIG)?,
         cameras: runtime.local_factory(CAMERA)?,
-        bodies: runtime.attach(BODIES)?,
+        node: runtime.attach(BODIES)?,
         runtime,
     };
 
@@ -425,61 +432,67 @@ fn draw_bodies(
     mut commands: Commands,
     time: Res<Time<Real>>,
     requests: NonSend<Requests>,
-    mut worlds: Local<Worlds>,
+    mut drawer: Local<Drawer>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut drawn: Query<(Entity, &Drawn, &mut Transform)>,
 ) {
+    let Drawer { worlds, said, shapes } = &mut *drawer;
     let now = time.elapsed();
-    while let Ok(Some(list)) = requests.bodies.bodies.recv() {
+    while let Ok(Some(list)) = requests.node.bodies.recv() {
         worlds.hear(list.source(), &list, now);
     }
     worlds.forget_quiet(now);
-    // A body that is still listed as it was made moves to where the list says. The others go,
-    // and their parts with them.
-    let mut kept = HashSet::new();
+    let mut listed = worlds.listed();
+    // What is wrong with the lists is said on the node once, while it lasts.
+    for problem in listed.problems.difference(said) {
+        let _ = requests.runtime.report(BODIES, problem);
+    }
+    // A body still listed as the shape it was made moves to where the list says, and takes the
+    // size it says. The others go, and their parts with them.
     for (entity, drawn, mut transform) in &mut drawn {
-        match worlds.body(&drawn.source, &drawn.name).filter(|body| drawn.made_as(body)) {
-            Some(body) => {
-                *transform = placed(body.position, body.attitude);
-                kept.insert((drawn.source.clone(), drawn.name.clone()));
-            }
+        match listed.take(&drawn.source, &drawn.name, drawn.shape) {
+            Some(shown) => _ = transform.set_if_neq(scaled(shown)),
             None => commands.entity(entity).despawn(),
         }
     }
-    // A body that is listed and not drawn is made, once, however often a list names it.
-    for (source, body) in worlds.bodies() {
-        if !kept.insert((source.to_owned(), body.name().to_owned())) {
-            continue;
-        }
-        if !bodies::known(body.shape) {
+    // What is listed and not drawn is made.
+    for (source, name, shown) in listed.rest() {
+        let shape = bodies::drawn_as(shown.shape);
+        if shape != shown.shape {
             let problem = format!(
-                "{} from {source} is of shape {}, which is not known here: it is drawn as a box",
-                body.name(),
-                body.shape
+                "{name} from {source} is of shape {}, which is not known here: it is drawn as a box",
+                shown.shape
             );
             let _ = requests.runtime.report(BODIES, &problem);
         }
-        let parts = bodies::parts(body.shape, f64::from(body.size));
-        let drawn =
-            Drawn { source: source.to_owned(), name: body.name().to_owned(), shape: body.shape, size: body.size };
-        commands
-            .spawn((Name::new(drawn.name.clone()), drawn, placed(body.position, body.attitude), Visibility::default()))
-            .with_children(|children| {
-                for part in &parts {
-                    children.spawn(drawing(part, &mut meshes, &mut materials));
+        let parts = shapes.entry(shape).or_insert_with(|| {
+            bodies::parts(shape).iter().map(|part| drawing(part, &mut meshes, &mut materials)).collect()
+        });
+        let drawn = Drawn { source: source.to_owned(), name: name.to_owned(), shape: shown.shape };
+        commands.spawn((Name::new(name.to_owned()), drawn, scaled(shown), Visibility::default())).with_children(
+            |children| {
+                for part in parts.iter() {
+                    children.spawn(part.clone());
                 }
-            });
+            },
+        );
     }
+    *said = listed.problems;
+}
+
+/// Where Bevy puts a body: placed and turned as it is listed, and as large.
+fn scaled(shown: Shown) -> Transform {
+    placed(shown.position, shown.attitude).with_scale(Vec3::splat(shown.size))
 }
 
 /// A part as Bevy draws it: a mesh of its solid, in its colour, where it is on its body.
-fn drawing(part: &Part, meshes: &mut Assets<Mesh>, materials: &mut Assets<StandardMaterial>) -> impl Bundle {
+fn drawing(part: &Part, meshes: &mut Assets<Mesh>, materials: &mut Assets<StandardMaterial>) -> PartDrawn {
     let mesh = match part.solid {
         // Lengths along the part's own axes are lengths along Bevy's, once changed as a direction
         // is. A length has no sign.
         Solid::Block(lengths) => meshes.add(Cuboid::from_size(Vec3::from_array(frames::position(lengths)).abs())),
-        // Bevy's cylinder is about its own y, which is the part's down.
+        // Bevy's cylinder is about its own y: the part's up, which is the same line as its down.
         Solid::Cylinder { radius, length } => {
             meshes.add(Cylinder::new(radius as f32, length as f32).mesh().resolution(16))
         }

@@ -33,18 +33,29 @@ triq connect physics/world/bodies bevy/bodies/bodies
 ```
 
 and each body is drawn where the world's newest list says, as a few plain
-solids of its shape: a multirotor as two crossed arms with a rotor at each
+solids of its shape: a multirotor as two crossed arms with a rotor above each
 end, a fixed wing as a fuselage, a wing, a tailplane and a fin, a unicycle as
-a chassis between two wheels, a ball, or a box. A body's `size` is its largest
-measure, and its drawing is that large: it lies within a ball of that size. A
-red marker shows which way a multirotor, a unicycle, a ball and a box face; a
-fixed wing shows it by its tail.
+a chassis between two wheels, a ball, or a box. A body's `size` is the width
+of the smallest ball about its centre that holds all of it, and its drawing is
+made to fit that ball: a ball fills it, and a box's corners touch it. A red
+marker shows which way a multirotor, a unicycle, a ball and a box face, and a
+yellow one on a ball and a box which way is their top, so that any turn of
+them is seen; a fixed wing shows both by its tail. Every body of a shape is
+drawn with the same meshes and colours, scaled to its size, so that Bevy draws
+them together.
 
 Any number of worlds may be wired to it, and the bodies of each are its own,
 even with the same names. A body that is no longer in its world's list goes,
-parts and all. A world that has sent no list for a second has stopped, been
-unwired or gone, and its bodies go too: a world with no bodies sends an empty
-list. A shape it does not know is drawn as a box, and it says so on the node.
+parts and all; one listed as another shape is made anew, and one listed at
+another size is drawn at that size. A world that has sent no list for a second
+has stopped, been unwired or gone, and its bodies go too: a world with no
+bodies sends an empty list.
+
+What it cannot draw, it says on the node. A shape it does not know is drawn as
+a box. A body whose place, attitude or size is not a finite number, whose size
+is not more than nothing, or whose attitude is all zeros is not drawn; an
+attitude of any other length is made a turn of length one. Of two bodies of
+one name in one list, one is drawn.
 
 What the nodes hear and send has the world's axes north, east and down, in
 metres, as everything that moves in triq-nodes has: a rig a metre and a half
@@ -65,9 +76,9 @@ The workbench creates and wires them like any other node.
 | --- | ---: | --- |
 | `lib.rs` | 242 | `views`; the ports of the nodes; the settings of a rig and a camera; when a camera sends, and which mounts it is placed by, as plain functions |
 | `rig.rs` | 104 | how a rig moves, and where its mounts are |
-| `bodies.rs` | 197 | what each shape is drawn as, and which bodies are drawn, as plain data |
+| `bodies.rs` | 290 | what each shape is drawn as, and which bodies are drawn and where, as plain data |
 | `frames.rs` | 21 | north, east and down, as Bevy has them |
-| `scene.rs` | 585 | `app`: nodes inside an engine's own loop, and the bodies drawn |
+| `scene.rs` | 598 | `app`: nodes inside an engine's own loop, and the bodies drawn |
 
 The messages (`XboxState`, `Pose`, `Mounts`, `Frame`, `Body`, `World`) are in
 `triq-message-types`.
