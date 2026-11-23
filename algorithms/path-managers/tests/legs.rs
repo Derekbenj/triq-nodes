@@ -1,6 +1,6 @@
 //! Every kind of leg, over many pseudo-random ones: it starts and ends where it was told, each
 //! of its rates is the derivative of what it is the rate of, and it keeps its limits.
-use triq_algorithm_path_managers::{Pose, QuinticLeg, nearest_heading};
+use triq_algorithm_path_managers::{LinearLeg, Pose, QuinticLeg, TrapezoidalLeg, nearest_heading};
 use triq_message_types::Trajectory;
 
 /// How many legs of each kind are tried.
@@ -33,6 +33,10 @@ impl Random {
 
 fn length(vector: [f64; 3]) -> f64 {
     vector[0].hypot(vector[1]).hypot(vector[2])
+}
+
+fn distance(start: Pose, finish: Pose) -> f64 {
+    length(std::array::from_fn(|axis| finish.position[axis] - start.position[axis]))
 }
 
 /// It starts exactly at `start` and ends exactly at `finish`, its yaw turned the short way.
@@ -94,11 +98,13 @@ fn keeps_limits(duration: f64, sample: impl Fn(f64) -> Trajectory, max_speed: f6
     const STEPS: u32 = 2000;
     let samples: Vec<Trajectory> =
         (0..=STEPS).map(|step| sample(duration * f64::from(step) / f64::from(STEPS))).collect();
+    for sample in &samples {
+        assert!(length(sample.velocity) <= max_speed * (1.0 + 1e-12), "{sample:?}");
+        assert!(length(sample.acceleration) <= max_acceleration * (1.0 + 1e-12), "{sample:?}");
+    }
     let fastest_turn = samples.iter().map(|sample| sample.yaw_rate.abs()).fold(0.0, f64::max);
     for pair in samples.windows(2) {
         let (now, next) = (pair[0], pair[1]);
-        assert!(length(now.velocity) <= max_speed * (1.0 + 1e-12), "{now:?}");
-        assert!(length(now.acceleration) <= max_acceleration * (1.0 + 1e-12), "{now:?}");
         let moved = length(std::array::from_fn(|axis| next.position[axis] - now.position[axis]));
         let interval = duration / f64::from(STEPS);
         assert!(moved <= max_speed * interval * (1.0 + 1e-9) + 1e-12, "jumped {moved} m in {interval} s");
@@ -124,4 +130,66 @@ fn quintic_legs() {
         rates_are_derivatives(leg.duration(), sample, &[], false);
         keeps_limits(leg.duration(), sample, max_speed, max_acceleration);
     }
+}
+
+#[test]
+fn linear_legs() {
+    let mut random = Random(2);
+    for number in 0..LEGS {
+        let (start, finish) = (random.pose(), random.pose());
+        // Now and then at rest at one end, never at both.
+        let (mut start_speed, mut finish_speed) = (random.between(0.0, 5.0), random.between(0.0, 5.0));
+        match number % 3 {
+            0 => start_speed = 0.0,
+            1 => finish_speed = 0.0,
+            _ => {}
+        }
+        let leg = LinearLeg::new(start, finish, start_speed, finish_speed).unwrap();
+        let sample = |time: f64| leg.sample(time).unwrap();
+        let (first, last) = (sample(0.0), sample(leg.duration()));
+        ends_where_told(start, finish, first, last);
+        assert!((length(first.velocity) - start_speed).abs() < 1e-12, "{first:?}");
+        assert!((length(last.velocity) - finish_speed).abs() < 1e-12, "{last:?}");
+        rates_are_derivatives(leg.duration(), sample, &[], false);
+        // At constant acceleration a over a length L, v₁² = v₀² + 2aL.
+        let acceleration = (finish_speed.powi(2) - start_speed.powi(2)).abs() / (2.0 * distance(start, finish));
+        keeps_limits(leg.duration(), sample, start_speed.max(finish_speed), acceleration);
+    }
+}
+
+#[test]
+fn trapezoidal_legs() {
+    let mut random = Random(3);
+    let (mut short, mut long) = (0, 0);
+    for _ in 0..LEGS {
+        let (start, far) = (random.pose(), random.pose());
+        // Short legs as well as long ones, so that some never reach their speed limit.
+        let scale = random.between(0.02, 1.0);
+        let position =
+            std::array::from_fn(|axis| start.position[axis] + scale * (far.position[axis] - start.position[axis]));
+        let finish = Pose { position, ..far };
+        let (max_speed, max_acceleration) = (random.between(0.5, 5.0), random.between(0.5, 5.0));
+        let leg = TrapezoidalLeg::new(start, finish, max_speed, max_acceleration).unwrap();
+        // It peaks at its speed limit, or halfway if it gets there first, where v² = aL. Speeding
+        // up and slowing down each take `ramp` and between them cover peak × ramp; it cruises
+        // the rest at its peak.
+        let line = distance(start, finish);
+        let peak = max_speed.min((max_acceleration * line).sqrt());
+        let ramp = peak / max_acceleration;
+        let duration = 2.0 * ramp + (line - peak * ramp) / peak;
+        assert!((leg.duration() - duration).abs() <= 1e-9 * duration, "{} s, not {duration} s", leg.duration());
+        if peak < max_speed {
+            short += 1;
+        } else {
+            long += 1;
+        }
+        let sample = |time: f64| leg.sample(time).unwrap();
+        let last = sample(leg.duration());
+        ends_where_told(start, finish, sample(0.0), last);
+        ends_at_rest(last);
+        assert_eq!(sample(0.0).velocity, [0.0; 3]);
+        rates_are_derivatives(leg.duration(), sample, &[ramp, duration - ramp], false);
+        keeps_limits(leg.duration(), sample, max_speed, max_acceleration);
+    }
+    assert!(short > 30 && long > 30, "{short} short legs and {long} long ones");
 }
