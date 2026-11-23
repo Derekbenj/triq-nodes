@@ -9,3 +9,7 @@ license = "BSD-3-Clause"
 glam.workspace = true
 # The settings of a model, as a node's settings hold them.
 serde.workspace = true
+
+[dev-dependencies]
+# Settings arrive as JSON: the tests give them that way.
+serde_json.workspace = true
