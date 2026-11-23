@@ -207,6 +207,19 @@ fn a_latency_that_is_not_a_whole_number_of_steps_is_sent_at_the_first_step_after
 }
 
 #[test]
+fn a_latency_of_a_whole_number_of_steps_is_sent_at_that_step_however_the_times_round() -> Result<(), String> {
+    // 50 ms on a world of 400 Hz is 20 steps. In floating point, the time of step 40 and 0.05
+    // add up to a hair more than the time of step 60, and so at several other steps: the
+    // reading is sent at step 60 all the same, not a step late.
+    let mut gnss = Gnss::new(GnssSettings { latency: 0.05, ..GnssSettings::default() })?;
+    assert!(step(40, 400.0) + 0.05 > step(60, 400.0));
+    let sent = run(&mut gnss, 400.0, 10.0)?;
+    let expected: Vec<(u32, f64)> = (0..100).map(|n| (40 * n + 20, step(40 * n, 400.0))).collect();
+    assert_eq!(sent.iter().map(|(n, reading)| (*n, reading.time)).collect::<Vec<_>>(), expected);
+    Ok(())
+}
+
+#[test]
 fn readings_held_across_a_gap_in_the_mounts_are_all_sent_in_order_when_it_ends() -> Result<(), String> {
     // With a latency of 0.25 s, mounts at 0, 0.1 and 0.2 s, and then none until 1 s: the three
     // readings come together, oldest first, followed by the one read at 1 s when it is due.
