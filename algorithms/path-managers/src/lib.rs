@@ -16,9 +16,11 @@
 //! | `bernstein.rs` | [`bernstein::Bernstein`] | polynomials in Bernstein form, and bounds that hold over their whole time |
 //! | `transition.rs` | [`QuinticTransition`] | from a moving start to rest at a place, timed so that its whole curve keeps its limits |
 //! | `spline.rs` | [`SplineLeg`], [`SplineLimits`], [`MotionBounds`] | from a moving start to rest through snap, admitted only when its whole curve keeps its limits |
+//! | `profile.rs` | [`Profile`], [`Leg`] | which kind of leg a mission flies, as a setting, and one type that is any kind of leg |
 pub mod bernstein;
 mod linear;
 mod pose;
+mod profile;
 mod quintic;
 mod spline;
 mod transition;
@@ -26,6 +28,7 @@ mod trapezoidal;
 
 pub use linear::LinearLeg;
 pub use pose::{Error, Pose, nearest_heading};
+pub use profile::{Leg, Profile};
 pub use quintic::QuinticLeg;
 pub use spline::{MotionBounds, SplineLeg, SplineLimits};
 pub use transition::QuinticTransition;
