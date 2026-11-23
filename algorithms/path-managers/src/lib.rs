@@ -15,15 +15,18 @@
 //! | `trapezoidal.rs` | [`TrapezoidalLeg`] | rest to rest at a speed and an acceleration limit: speed up, cruise, slow down |
 //! | `bernstein.rs` | [`bernstein::Bernstein`] | polynomials in Bernstein form, and bounds that hold over their whole time |
 //! | `transition.rs` | [`QuinticTransition`] | from a moving start to rest at a place, timed so that its whole curve keeps its limits |
+//! | `spline.rs` | [`SplineLeg`], [`SplineLimits`], [`MotionBounds`] | from a moving start to rest through snap, admitted only when its whole curve keeps its limits |
 pub mod bernstein;
 mod linear;
 mod pose;
 mod quintic;
+mod spline;
 mod transition;
 mod trapezoidal;
 
 pub use linear::LinearLeg;
 pub use pose::{Error, Pose, nearest_heading};
 pub use quintic::QuinticLeg;
+pub use spline::{MotionBounds, SplineLeg, SplineLimits};
 pub use transition::QuinticTransition;
 pub use trapezoidal::TrapezoidalLeg;

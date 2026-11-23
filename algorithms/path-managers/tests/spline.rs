@@ -69,11 +69,11 @@ fn from_rest_to_rest_it_is_the_degree_9_smoothstep_through_snap() {
         let sample = leg.sample(u * duration).unwrap();
         let vectors = [sample.position, sample.velocity, sample.acceleration, sample.jerk, sample.snap];
         for (order, vector) in vectors.into_iter().enumerate() {
-            for axis in 0..3 {
+            for (axis, value) in vector.into_iter().enumerate() {
                 let line = finish.position[axis] - start.position[axis];
                 let from = if order == 0 { start.position[axis] } else { 0.0 };
                 let expected = from + line * smoothstep(u, order) / duration.powi(order as i32);
-                close(vector[axis], expected, 1e-9 * (1.0 + expected.abs()));
+                close(value, expected, 1e-9 * (1.0 + expected.abs()));
             }
         }
         close(sample.yaw, -0.3 + 0.8 * smoothstep(u, 0), 1e-12);
