@@ -264,8 +264,9 @@ fn spline_legs() {
             max_yaw_rate: random.between(0.2, 2.0),
             max_yaw_acceleration: random.between(0.2, 2.0),
         };
-        // A third start at rest, a third moving, and a third moving and accelerating through
-        // snap, which, as for a transition, may leave no duration that keeps the limits.
+        // A third start at rest, a third moving, and a third from anywhere along another spline,
+        // accelerating through snap as it was. From such a start, as for a transition, a longer
+        // duration can mean a faster start, so that there may be no duration that keeps the limits.
         let (moving, accelerating) = (number % 3 != 0, number % 3 == 2);
         let mut start = Trajectory { position: from.position, yaw: from.yaw, ..Trajectory::default() };
         if moving {
@@ -273,11 +274,10 @@ fn spline_legs() {
             start.yaw_rate = random.between(-0.5, 0.5) * limits.max_yaw_rate;
         }
         if accelerating {
-            start.acceleration = random.vector(0.3 * max_acceleration);
-            start.jerk = random.vector(0.3 * limits.max_jerk);
-            start.snap = random.vector(0.3 * limits.max_snap);
-            start.yaw_acceleration = random.between(-0.3, 0.3) * limits.max_yaw_acceleration;
+            let before = SplineLeg::new(start, random.pose(), max_speed, max_acceleration, limits).unwrap();
+            start = before.sample(random.between(0.05, 0.95) * before.duration()).unwrap();
         }
+        let from = Pose { position: start.position, yaw: start.yaw };
         let leg = match SplineLeg::new(start, finish, max_speed, max_acceleration, limits) {
             Ok(leg) => leg,
             Err(Error::NoDuration) if accelerating => continue,
@@ -303,5 +303,5 @@ fn spline_legs() {
             assert!(at.yaw_acceleration.abs() <= limits.max_yaw_acceleration * (1.0 + 1e-12), "{at:?}");
         }
     }
-    assert!(accelerating_found > 10, "{accelerating_found} accelerating starts found a duration");
+    assert!(accelerating_found > 50, "{accelerating_found} of 100 accelerating starts found a duration");
 }

@@ -156,11 +156,11 @@ fn its_rates_are_the_derivatives_of_where_it_is_through_snap() {
 
 #[test]
 fn a_spline_from_the_middle_of_another_goes_on_as_smoothly_as_it_was_going() {
+    // On to a place further along, past the first's target the way it was going.
     let first = SplineLeg::new(moving(), target(), 3.0, 2.0, SplineLimits::default()).unwrap();
     let midway = first.sample(0.4 * first.duration()).unwrap();
-    let next =
-        SplineLeg::new(midway, Pose { position: [-3.0, 0.0, -4.0], yaw: -1.0 }, 3.0, 2.0, SplineLimits::default());
-    let joined = next.unwrap().sample(0.0).unwrap();
+    let further = Pose { position: [7.0, 6.0, -1.0], yaw: 0.9 };
+    let joined = SplineLeg::new(midway, further, 3.0, 2.0, SplineLimits::default()).unwrap().sample(0.0).unwrap();
     for (actual, expected) in [
         (joined.position, midway.position),
         (joined.velocity, midway.velocity),
@@ -253,6 +253,13 @@ fn from_2_9_to_minus_2_9_it_turns_the_short_way_and_never_jumps() {
             previous = sample.yaw;
         }
     }
+}
+
+#[test]
+fn a_start_that_must_break_a_limit_whatever_the_duration_finds_none() {
+    // At its speed limit and speeding up: it is over the limit at once, however long it takes.
+    let racing = Trajectory { velocity: [3.0, 0.0, 0.0], acceleration: [0.5, 0.0, 0.0], ..Trajectory::default() };
+    assert_eq!(SplineLeg::new(racing, target(), 3.0, 2.0, SplineLimits::default()).unwrap_err(), Error::NoDuration);
 }
 
 #[test]
