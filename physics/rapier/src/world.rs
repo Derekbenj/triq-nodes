@@ -13,8 +13,9 @@ use rapier3d_f64::prelude::{
 use std::collections::BTreeMap;
 use triq_models::{Actuation, Blueprint, Freedom, Motion, Shape, Wrench};
 
-/// How hard gravity pulls, in metres per second squared, along down.
-pub const GRAVITY: f64 = 9.81;
+/// How hard gravity pulls, in metres per second squared, along down: the earth's of every world
+/// here, which a model that balances a body against its weight is told as well.
+pub use triq_models::earth::GRAVITY;
 
 /// Rigid bodies on flat ground, stepped a fixed time at a time.
 pub struct World {
@@ -30,17 +31,38 @@ pub struct World {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Handle(u64);
 
-/// Where a body starts: its place from the world's origin, and which way it faces, turned by
-/// `yaw` radians to the right of north. It starts level.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+/// Where a body starts, and how it moves there. It starts turning not at all.
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Start {
+    /// From the world's origin, along the world's axes.
     pub position: DVec3,
-    pub yaw: f64,
+    /// Turns its own axes into the world's.
+    pub attitude: DQuat,
+    /// Along the world's axes.
+    pub velocity: DVec3,
 }
 
 impl Start {
-    fn is_finite(&self) -> bool {
-        self.position.is_finite() && self.yaw.is_finite()
+    /// At `position`, level, facing `yaw` radians to the right of north, and going forward at
+    /// `speed` metres a second.
+    pub fn level(position: DVec3, yaw: f64, speed: f64) -> Self {
+        let attitude = DQuat::from_rotation_z(yaw);
+        Self { position, attitude, velocity: attitude * DVec3::new(speed, 0.0, 0.0) }
+    }
+
+    /// This start with its attitude made a unit quaternion, if it is all numbers and its attitude
+    /// is a turn.
+    fn checked(self) -> Option<Self> {
+        let attitude = self.attitude.normalize();
+        let numbers = self.position.is_finite() && attitude.is_finite() && self.velocity.is_finite();
+        numbers.then_some(Self { attitude, ..self })
+    }
+}
+
+impl Default for Start {
+    /// At the world's origin, level, facing north and still.
+    fn default() -> Self {
+        Self::level(DVec3::ZERO, 0.0, 0.0)
     }
 }
 
@@ -49,7 +71,7 @@ struct Body {
     rapier: RigidBodyHandle,
     collider: ColliderHandle,
     freedom: Freedom,
-    /// How large it is: see [`size`].
+    /// How large its collider is, see [`size`]: how far it moves to start out of another.
     size: f64,
     paused: bool,
     /// Its velocity and its turning, along and about the world's axes, when the last step ended
@@ -100,9 +122,9 @@ impl World {
         self.steps as f64 * self.dt
     }
 
-    /// Put a body of `blueprint`, which passes its check, in the world, at rest at `start`, or as
-    /// near it as it may be (see [`World::place`]). A start that is not a number is the default
-    /// one, at the origin.
+    /// Put a body of `blueprint`, which passes its check, in the world at `start`, or as near it as
+    /// it may be (see [`World::place`]). A start that is not a number is the default one, at the
+    /// origin and still.
     pub fn add(&mut self, blueprint: &Blueprint, start: Start) -> Handle {
         let (rapier, collider) = self.insert(blueprint);
         let handle = Handle(self.next);
@@ -119,21 +141,23 @@ impl World {
             angular_acceleration: DVec3::ZERO,
         };
         self.bodies.insert(handle, body);
-        self.place(handle, if start.is_finite() { start } else { Start::default() });
+        self.place(handle, start.checked().unwrap_or_default());
         handle
     }
 
-    /// Put a body at `start`, at rest, with nothing pushing it: a new start. What it feels next
-    /// is what it feels from there, not the stop.
+    /// Put a body at `start`, moving as it says, with nothing pushing it: a new start. What it
+    /// feels next is what it feels from there, not the change from how it moved before.
     ///
     /// It starts as near `start` as it may. A body held to the ground starts on it, and one that
     /// collides with it does not start in it: asked to, it starts resting on it. One whose
     /// velocity is imposed goes through the ground, and starts wherever it is asked. Then, if it
     /// would start inside another body, it moves east by its own size, as many times as it
-    /// takes to touch none. A start that is not a number is not taken: the body stays as it is.
+    /// takes to touch none. A start that is not a number, or whose attitude is no turn, is not
+    /// taken: the body stays as it is.
     pub fn place(&mut self, body: Handle, start: Start) {
-        let Some(kept) = self.bodies.get(&body).filter(|_| start.is_finite()) else { return };
-        let mut pose = self.seated(kept, Pose::from_parts(start.position, DQuat::from_rotation_z(start.yaw)));
+        let Some(start) = start.checked() else { return };
+        let Some(kept) = self.bodies.get(&body) else { return };
+        let mut pose = self.seated(kept, Pose::from_parts(start.position, start.attitude));
         // Each move is its size east, and only so many bodies are in the way, so it comes to a
         // place that touches none, unless a move stops moving it: so far east that its size is
         // lost to rounding, or a size of nothing, which no checked blueprint has. Then it stays.
@@ -148,11 +172,11 @@ impl World {
         let Some(kept) = self.bodies.get_mut(&body) else { return };
         let rigid = &mut self.rapier.bodies[kept.rapier];
         rigid.set_position(pose, true);
-        rigid.set_linvel(DVec3::ZERO, true);
+        rigid.set_linvel(start.velocity, true);
         rigid.set_angvel(DVec3::ZERO, true);
         rigid.reset_forces(true);
         rigid.reset_torques(true);
-        (kept.velocity, kept.turning) = (DVec3::ZERO, DVec3::ZERO);
+        (kept.velocity, kept.turning) = (start.velocity, DVec3::ZERO);
         (kept.specific_force, kept.angular_acceleration) = (DVec3::ZERO, DVec3::ZERO);
     }
 
@@ -274,11 +298,6 @@ impl World {
     /// How fast a body's turning rates grew over the last step, about its own axes.
     pub fn angular_acceleration(&self, body: Handle) -> Option<DVec3> {
         self.bodies.get(&body).map(|kept| kept.angular_acceleration)
-    }
-
-    /// How large a body is: see [`size`].
-    pub fn size(&self, body: Handle) -> Option<f64> {
-        self.bodies.get(&body).map(|kept| kept.size)
     }
 
     /// Whether `body`, put at `pose`, would be inside another body.

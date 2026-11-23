@@ -1,6 +1,7 @@
 //! The world and its bodies as nodes: each step does what was asked of the bodies, drives them,
 //! steps the world, and sends how they move.
 use crate::kinds::double_integrator::DoubleIntegrator;
+use crate::kinds::fixed_wing::FixedWing;
 use crate::kinds::multirotor::Multirotor;
 use crate::kinds::single_integrator::SingleIntegrator;
 use crate::kinds::unicycle::Unicycle;
@@ -48,6 +49,7 @@ impl<'r> Physics<'r> {
             Box::new(BodiesOf::<DoubleIntegrator>::offer(runtime)?),
             Box::new(BodiesOf::<Unicycle>::offer(runtime)?),
             Box::new(BodiesOf::<Multirotor>::offer(runtime)?),
+            Box::new(BodiesOf::<FixedWing>::offer(runtime)?),
         ];
         let ports = runtime.attach(WORLD)?;
         Ok(Self { runtime, world: World::new(1.0 / settings.rate_hz), kinds, ports })

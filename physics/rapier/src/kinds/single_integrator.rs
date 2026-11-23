@@ -1,6 +1,8 @@
 //! `single_integrator`: a ball that moves at the velocity it hears.
 use super::Kind;
+use crate::Settings;
 use crate::held::{Held, Now};
+use crate::world::Start;
 use glam::DVec3;
 use triq::{Input, Output, Ports};
 use triq_message_types::{self as wire, Mounts, shapes};
@@ -27,6 +29,18 @@ impl Kind for SingleIntegrator {
 
     fn make(settings: &model::Settings) -> Result<(Blueprint, ()), String> {
         Ok((model::blueprint(settings)?, ()))
+    }
+
+    /// Its velocity is what it hears, and nothing heard is standing still: it starts still, and no
+    /// other speed is taken.
+    fn start(settings: &Settings<model::Settings>, made: ()) -> Result<(Start, ()), String> {
+        if settings.speed != 0.0 {
+            let speed = settings.speed;
+            return Err(format!(
+                "speed is {speed}: a single integrator goes at the velocity it hears, and starts still"
+            ));
+        }
+        Ok((settings.level_start(), made))
     }
 
     fn hear(ports: &SingleIntegratorPorts, heard: &mut Held<wire::Velocity>, step: u64) -> triq::Result {
