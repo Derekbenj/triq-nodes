@@ -107,6 +107,16 @@ fn with_no_errors_a_mount_turned_a_quarter_turn_feels_gravity_along_another_of_i
 }
 
 #[test]
+fn with_no_errors_a_mount_at_rest_reads_the_specific_force_it_has_not_gravitys() -> Result<(), String> {
+    // ROSflight's read gravity alone below 0.05 m/s. A body that starts upward at one g from rest
+    // is still for that moment, and its mount feels two g: it reads two g.
+    let starting_up = Motion { specific_force: DVec3::new(0.0, 0.0, -2.0 * G), ..Motion::default() };
+    let reading = Imu::new(perfect())?.read(&mounts(0.0, starting_up))?.ok_or("no reading")?;
+    assert_eq!(reading.acceleration, [0.0, 0.0, -2.0 * G]);
+    Ok(())
+}
+
+#[test]
 fn with_no_errors_a_mount_on_a_turning_body_reads_its_rates_and_the_pull_to_the_middle() -> Result<(), String> {
     // A turntable at 3 rad/s about down, and a mount on it a metre in front of the middle: it is
     // pulled toward the middle at ω²r = 9 m/s², besides the one g up.
@@ -240,6 +250,21 @@ fn a_period_that_is_not_a_whole_number_of_steps_is_read_as_near_as_the_steps_all
         let due = k as f64 / 150.0;
         assert!(*time > due - 1e-9 && *time < due + 1.0 / 400.0, "reading {k} is at {time} s, for {due} s");
     }
+    Ok(())
+}
+
+#[test]
+fn after_a_gap_in_the_mounts_the_first_is_read_late_for_the_last_time_missed_and_the_grid_goes_on() -> Result<(), String>
+{
+    // At 10 Hz, mounts at 0 and 0.1 s and then none until 0.55 s: of the grid's 0.2 to 0.5 s, only
+    // the last is read, late, at 0.55 s. Then the grid goes on from where it was, not from 0.55 s:
+    // 0.6 s is read, 0.65 s is not, and 0.7 s is.
+    let mut imu = Imu::new(ImuSettings { hz: 10.0, ..perfect() })?;
+    let mut times = Vec::new();
+    for time in [0.0, 0.1, 0.55, 0.6, 0.65, 0.7] {
+        times.extend(imu.read(&mounts(time, at_rest()))?.map(|reading| reading.time));
+    }
+    assert_eq!(times, [0.0, 0.1, 0.55, 0.6, 0.7]);
     Ok(())
 }
 

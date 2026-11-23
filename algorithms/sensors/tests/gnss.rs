@@ -286,6 +286,14 @@ fn settings_left_out_keep_their_defaults_and_a_setting_that_is_none_is_refused()
 }
 
 #[test]
+fn a_latency_of_up_to_a_second_is_taken() -> Result<(), String> {
+    // A receiver's own latency is some tens to a few hundred milliseconds. A second is more than
+    // any, and so a receiver holds no more than a second of its readings.
+    Gnss::new(GnssSettings { latency: 1.0, ..GnssSettings::default() })?;
+    Ok(())
+}
+
+#[test]
 fn settings_that_make_no_receiver_are_refused_by_name() {
     let at_a_pole = Origin { latitude: -90.0, ..Origin::default() };
     let refused = [
@@ -297,6 +305,7 @@ fn settings_that_make_no_receiver_are_refused_by_name() {
         ("velocity_noise_density", GnssSettings { velocity_noise_density: -0.1, ..GnssSettings::default() }),
         ("latency", GnssSettings { latency: -0.1, ..GnssSettings::default() }),
         ("latency", GnssSettings { latency: f64::NAN, ..GnssSettings::default() }),
+        ("latency", GnssSettings { latency: 1.001, ..GnssSettings::default() }),
         ("pole", GnssSettings { origin: at_a_pole, ..GnssSettings::default() }),
     ];
     for (name, settings) in refused {

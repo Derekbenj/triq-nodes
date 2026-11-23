@@ -127,6 +127,22 @@ fn every_kind_is_offered_and_reads_the_mounts_at_its_rate_with_their_times() -> 
 }
 
 #[test]
+fn readings_that_fall_due_together_are_all_sent_in_order() -> triq::Result {
+    // A receiver at 10 Hz with a latency of a quarter second, longer than its period, and mounts
+    // at 0, 0.1 and 0.2 s, then none until 1 s: the three readings fall due together at 1 s and
+    // are all sent, oldest first. The one read at 1 s follows at 1.25 s.
+    let mut kinds = perfect();
+    kinds[1].1["latency"] = json!(0.25);
+    let (_rt, body, listener) = started("sensors-late", kinds)?;
+    for n in [0, 40, 80, 400, 500] {
+        body.mounts.send(at(n))?;
+    }
+    let gnss = next(&listener.gnss, 4)?;
+    assert_eq!(gnss.iter().map(|reading| reading.time).collect::<Vec<_>>(), [step(0), step(40), step(80), step(400)]);
+    Ok(())
+}
+
+#[test]
 fn a_mount_the_body_does_not_have_is_reported_on_the_node_and_nothing_is_sent() -> triq::Result {
     let mut kinds = perfect();
     for (_, settings) in &mut kinds {

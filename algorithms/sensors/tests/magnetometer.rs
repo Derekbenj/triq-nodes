@@ -197,6 +197,19 @@ fn a_missing_mount_a_mount_that_is_not_finite_and_one_that_faces_no_way_are_repo
 }
 
 #[test]
+fn an_attitude_whose_length_is_not_a_finite_number_more_than_0_is_refused() -> Result<(), String> {
+    // 1e200 squared is past the largest f64, and 1e-200 squared is less than the smallest: the
+    // length of one is infinite and of the other 0, and neither can be made a turn.
+    let mut magnetometer = Magnetometer::new(perfect())?;
+    for attitude in [[0.0, 0.0, 0.0, 1e200], [0.0, 0.0, 0.0, 1e-200], [1e200, 1e200, 0.0, 0.0]] {
+        let refused = wire::Mounts::new(&[wire::Motion { attitude, ..wire::Motion::ORIGIN }]);
+        let problem = magnetometer.read(&refused).err().ok_or(format!("the attitude {attitude:?} was read"))?;
+        assert!(problem.contains("attitude"), "{problem}");
+    }
+    Ok(())
+}
+
+#[test]
 fn the_defaults_are_the_references_numbers_at_its_rate() {
     // ROSflight's standalone_sim_params.yaml, for its magnetometer at 50 Hz: its error steps as
     // x ← e^(-kT)·x + T·s·n, with k = 7 /s, T = 1/50 s and s = 3e-6 T. That is a Gauss–Markov

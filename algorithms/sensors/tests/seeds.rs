@@ -132,3 +132,45 @@ fn the_errors_of_every_kind_of_sensor_of_one_seed_are_unrelated() -> Result<(), 
     }
     Ok(())
 }
+
+#[test]
+fn the_constant_biases_of_every_kind_of_one_seed_are_unrelated_over_many_seeds() -> Result<(), String> {
+    // A constant bias is drawn once, so a seed gives one of each. Over 2000 seeds, the first axis
+    // of each, drawn from a range of 1, is unrelated to every other's: were two drawn from one
+    // stream they would be the same number for every seed. Two unrelated runs of n have a
+    // correlation of 0 with a standard error of 1/√n; it is allowed five.
+    let seeds = 2000;
+    let imu = ImuSettings {
+        hz: 10.0,
+        accelerometer_bias_range: 0.0,
+        accelerometer_bias_walk: 0.0,
+        accelerometer_noise_density: 0.0,
+        gyroscope_bias_range: 0.0,
+        gyroscope_bias_walk: 0.0,
+        gyroscope_noise_density: 0.0,
+        ..ImuSettings::default()
+    };
+    let barometer =
+        BarometerSettings { bias_range: 1.0, bias_walk: 0.0, noise_density: 0.0, ..BarometerSettings::default() };
+    let pressure = earth::air(Origin::default().altitude)?.pressure;
+    let (mut accelerometer, mut gyroscope, mut barometers) = (Vec::new(), Vec::new(), Vec::new());
+    for seed in 0..seeds {
+        let reading = |settings: ImuSettings| -> Result<wire::Imu, String> {
+            Ok(Imu::new(ImuSettings { seed, ..settings })?.read(&mounts(0))?.ok_or("no reading")?)
+        };
+        accelerometer.push(reading(ImuSettings { accelerometer_bias_range: 1.0, ..imu })?.acceleration[0]);
+        gyroscope.push(reading(ImuSettings { gyroscope_bias_range: 1.0, ..imu })?.angular_rate[0]);
+        let read = Barometer::new(BarometerSettings { seed, ..barometer })?.read(&mounts(0))?.ok_or("no reading")?;
+        barometers.push(read.pressure - pressure);
+    }
+    let allowed = 5.0 / (seeds as f64).sqrt();
+    let biases =
+        [("the accelerometer's", &accelerometer), ("the gyroscope's", &gyroscope), ("the barometer's", &barometers)];
+    for (i, (name, a)) in biases.iter().enumerate() {
+        for (other, b) in biases.iter().skip(i + 1) {
+            let r = correlation(a, b, seeds as usize);
+            assert!(r.abs() <= allowed, "{name} and {other} biases are {r} alike");
+        }
+    }
+    Ok(())
+}
