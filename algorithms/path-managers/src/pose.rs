@@ -115,9 +115,9 @@ impl Way {
         self.length == 0.0 && self.turn == 0.0
     }
 
-    /// The most a rate of the fraction of the way may be, so that the same rate of its line is no
-    /// more than `along` and of its turn no more than `round`; infinite if it has neither.
-    pub(crate) fn most(&self, along: f64, round: f64) -> f64 {
+    /// The largest a rate of the fraction of the way may be, so that the same rate of its line is
+    /// no more than `along` and of its turn no more than `round`; infinite if it has neither.
+    pub(crate) fn rate_limit(&self, along: f64, round: f64) -> f64 {
         (along / self.length).min(round / self.turn.abs())
     }
 

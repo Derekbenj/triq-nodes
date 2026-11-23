@@ -1,9 +1,9 @@
-//! Polynomials in Bernstein form: where they are, how they change with time, and bounds on
-//! them that hold over their whole time, not only where they were sampled.
+//! Polynomials in Bernstein form: where they are, and how they change with time.
 //!
 //! A polynomial of degree n over a time T, a fraction u = t/T of the way through, is
-//! `Σ bᵢ C(n, i) uⁱ (1 - u)ⁿ⁻ⁱ` for its n + 1 control points bᵢ. It starts at b₀ and ends at bₙ,
-//! and stays inside their convex hull, so it is never larger than the largest of them.
+//! `Σ bᵢ C(n, i) uⁱ (1 - u)ⁿ⁻ⁱ` for its n + 1 control points bᵢ. It starts at b₀ and ends at bₙ, and
+//! a curve that starts or ends with some of its rates is written down by its first or last
+//! control points, as the legs and brakes here are.
 use glam::DVec3;
 use std::ops::{Add, Mul, Sub};
 
@@ -24,11 +24,6 @@ impl Value for DVec3 {
         self.length()
     }
 }
-
-/// How many times a polynomial is halved, at most, to prove a limit or to tighten a bound: into
-/// 1024 pieces, 2047 looked at, so that either always ends soon. Every halving brings the hulls
-/// about four times closer to the curve.
-const DEPTH: usize = 10;
 
 /// A polynomial over a time, from its control points.
 #[derive(Debug, Clone, PartialEq)]
@@ -91,73 +86,4 @@ impl<V: Value> Bernstein<V> {
         }
         Self { points, duration: self.duration }
     }
-
-    /// Its first half and its second, each of the same degree over half the time: the first
-    /// and the last points of each round of de Casteljau's construction at halfway.
-    pub fn halves(&self) -> (Self, Self) {
-        let last = self.points.len() - 1;
-        let mut work = self.points.clone();
-        let (mut first, mut second) = (vec![work[0]], vec![work[last]]);
-        for round in 1..=last {
-            for i in 0..=last - round {
-                work[i] = (work[i] + work[i + 1]) * 0.5;
-            }
-            first.push(work[0]);
-            second.push(work[last - round]);
-        }
-        second.reverse();
-        let duration = self.duration / 2.0;
-        (Self { points: first, duration }, Self { points: second, duration })
-    }
-
-    /// No less than the largest size it reaches over its whole time: the largest control point of
-    /// its pieces after ten halvings. Each piece is no larger than its largest control point, and
-    /// halving makes the pieces' hulls hug it more closely; it never loosens them, as each half's
-    /// control points are averages of the whole's. So a bound is never more than a limit that
-    /// [`Bernstein::within`] proved. Infinite if any control point is not finite.
-    pub fn bound(&self) -> f64 {
-        bound(self, DEPTH)
-    }
-
-    /// Whether it is never larger than `limit` over its whole time, proven by halving it until
-    /// every piece's control points are within the limit. A breach shows when a piece's end,
-    /// which is on the curve, is past the limit. What cannot be proven within the pieces allowed
-    /// is not within, and neither is a polynomial that is not finite.
-    pub fn within(&self, limit: f64) -> bool {
-        within(self, limit, DEPTH)
-    }
-
-    fn largest_point(&self) -> f64 {
-        self.points.iter().map(|point| point.size()).fold(0.0, f64::max)
-    }
-
-    fn is_finite(&self) -> bool {
-        self.points.iter().all(|point| point.size().is_finite())
-    }
-}
-
-fn bound<V: Value>(curve: &Bernstein<V>, depth: usize) -> f64 {
-    if !curve.is_finite() {
-        return f64::INFINITY;
-    }
-    if depth == 0 {
-        return curve.largest_point();
-    }
-    let (first, second) = curve.halves();
-    bound(&first, depth - 1).max(bound(&second, depth - 1))
-}
-
-fn within<V: Value>(curve: &Bernstein<V>, limit: f64, depth: usize) -> bool {
-    if !curve.is_finite() {
-        return false;
-    }
-    if curve.largest_point() <= limit {
-        return true;
-    }
-    let ends = [curve.points[0], curve.points[curve.points.len() - 1]];
-    if depth == 0 || ends.iter().any(|end| end.size() > limit) {
-        return false;
-    }
-    let (first, second) = curve.halves();
-    within(&first, limit, depth - 1) && within(&second, limit, depth - 1)
 }

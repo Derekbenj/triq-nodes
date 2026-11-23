@@ -33,8 +33,8 @@ impl TrapezoidalLeg {
         if way.is_nowhere() {
             return Ok(Self { way, peak: 0.0, change: 0.0, ramp: 0.0, duration: 0.0 });
         }
-        let rate = way.most(limits.max_speed, limits.max_yaw_rate);
-        let change = way.most(limits.max_acceleration, limits.max_yaw_acceleration);
+        let rate = way.rate_limit(limits.max_speed, limits.max_yaw_rate);
+        let change = way.rate_limit(limits.max_acceleration, limits.max_yaw_acceleration);
         let peak = rate.min(change.sqrt());
         let ramp = peak / change;
         // Speeding up and slowing down cover peak × ramp of the way between them, in 2 × ramp; it

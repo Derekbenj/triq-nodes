@@ -28,8 +28,8 @@ impl QuinticLeg {
     pub fn new(start: Pose, finish: Pose, limits: Limits) -> Result<Self, Error> {
         limits.check()?;
         let way = Way::new(start, finish)?;
-        let rate = way.most(limits.max_speed, limits.max_yaw_rate);
-        let change = way.most(limits.max_acceleration, limits.max_yaw_acceleration);
+        let rate = way.rate_limit(limits.max_speed, limits.max_yaw_rate);
+        let change = way.rate_limit(limits.max_acceleration, limits.max_yaw_acceleration);
         // With nowhere to go both are infinite, and it takes no time.
         let duration = (1.875 / rate).max((10.0 / 3f64.sqrt() / change).sqrt());
         if !duration.is_finite() {

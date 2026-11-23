@@ -31,9 +31,9 @@ impl SplineLimits {
     }
 }
 
-/// The most a leg moves, over the whole of it: proven from its curve, never less than it
-/// reaches. Speed, acceleration, jerk and snap are lengths, in metres and seconds; the yaw rate
-/// and acceleration are radians and seconds, either way.
+/// The most a leg moves over the whole of it: the peaks of its rates. Speed, acceleration, jerk
+/// and snap are lengths, in metres and seconds; the yaw rate and acceleration are radians and
+/// seconds, either way.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct MotionBounds {
     pub speed: f64,
@@ -54,11 +54,10 @@ const SMOOTHSTEP: [f64; 10] = [0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0]
 /// [`QuinticLeg`](crate::QuinticLeg)): its line keeps speed, acceleration, jerk and snap within
 /// their limits, and its turn the yaw rate and acceleration.
 ///
-/// Its duration begins at the time its tightest limit needs at the smoothstep's peak rates, and
-/// grows by a quarter at a time until the whole curve, not only where it is sampled, keeps every
-/// limit, and then until a caller's own test of its [`MotionBounds`] admits it. Each rate falls as
-/// the duration grows, so that without an admission test one is always found. Its yaw never turns
-/// back.
+/// It takes the time its tightest limit needs at the smoothstep's peak rates, which are known
+/// exactly, so that it reaches that limit and passes none. A caller's own test of its
+/// [`MotionBounds`] may refuse it; then it takes a quarter longer, and so on until the test admits
+/// it. Every rate falls as the time grows. Its yaw never turns back.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SplineLeg {
     way: Way,
@@ -74,8 +73,8 @@ impl SplineLeg {
     }
 
     /// As [`SplineLeg::new`], and also only when `admits` passes the leg's bounds, which it is
-    /// asked for each duration that keeps the limits: a vehicle's own test of what it can fly.
-    /// A leg that stands still must be admitted too.
+    /// asked of the shortest duration and then of each a quarter longer: a vehicle's own test of
+    /// what it can fly. A leg that stands still must be admitted too.
     pub fn with_admission(
         start: Pose,
         finish: Pose,
@@ -93,42 +92,42 @@ impl SplineLeg {
             }
             return Ok(Self { way, motion: None, bounds });
         }
-        // The most each rate of S may be, from the first to the fourth. A turn has no jerk or snap limit.
-        let most = [
-            way.most(limits.max_speed, limits.max_yaw_rate),
-            way.most(limits.max_acceleration, limits.max_yaw_acceleration),
-            way.most(spline.max_jerk, f64::INFINITY),
-            way.most(spline.max_snap, f64::INFINITY),
+        // The most each rate of s may be, from the first to the fourth. A turn has no jerk or snap limit.
+        let fraction_limits = [
+            way.rate_limit(limits.max_speed, limits.max_yaw_rate),
+            way.rate_limit(limits.max_acceleration, limits.max_yaw_acceleration),
+            way.rate_limit(spline.max_jerk, f64::INFINITY),
+            way.rate_limit(spline.max_snap, f64::INFINITY),
         ];
-        // The k-th rate of S is its peak over Tᵏ: no more than its most when T ≥ (peak / most)^(1/k).
-        let estimate = (1..=4)
-            .zip(peaks())
-            .zip(most)
-            .fold(0.0, |longest: f64, ((order, peak), most)| longest.max((peak / most).powf(1.0 / f64::from(order))));
-        if !estimate.is_finite() {
+        // The k-th rate of S over a time T peaks at its peak over Tᵏ, and reaches its limit when
+        // T = (peak / limit)^(1/k): the longest of these is the shortest time that keeps them all,
+        // and the leg reaches that one limit exactly.
+        let peaks = peaks();
+        let shortest = (1..=4)
+            .zip(peaks)
+            .zip(fraction_limits)
+            .fold(0.0, |longest: f64, ((order, peak), limit)| longest.max((peak / limit).powf(1.0 / f64::from(order))));
+        if !shortest.is_finite() {
             return Err(Error::NotFinite);
         }
-        lengthen_until(estimate, |duration| {
-            let s = Bernstein::new(SMOOTHSTEP.to_vec(), duration);
-            let rate = s.derivative();
-            let change = rate.derivative();
-            let jerk = change.derivative();
-            let snap = jerk.derivative();
-            let rates = [&rate, &change, &jerk, &snap];
-            if !rates.iter().zip(most).all(|(rate, most)| rate.within(most)) {
-                return None;
-            }
-            let (along, round) = (way.length, way.turn.abs());
+        let (along, round) = (way.length, way.turn.abs());
+        lengthen_until(shortest, |duration| {
             let bounds = MotionBounds {
-                speed: rate.bound() * along,
-                acceleration: change.bound() * along,
-                jerk: jerk.bound() * along,
-                snap: snap.bound() * along,
-                yaw_rate: rate.bound() * round,
-                yaw_acceleration: change.bound() * round,
+                speed: peaks[0] / duration * along,
+                acceleration: peaks[1] / duration.powi(2) * along,
+                jerk: peaks[2] / duration.powi(3) * along,
+                snap: peaks[3] / duration.powi(4) * along,
+                yaw_rate: peaks[0] / duration * round,
+                yaw_acceleration: peaks[1] / duration.powi(2) * round,
             };
-            let motion = Some([s, rate, change, jerk, snap]);
-            admits(bounds).then(|| Self { way: way.clone(), motion, bounds })
+            admits(bounds).then(|| {
+                let s = Bernstein::new(SMOOTHSTEP.to_vec(), duration);
+                let rate = s.derivative();
+                let change = rate.derivative();
+                let jerk = change.derivative();
+                let snap = jerk.derivative();
+                Self { way: way.clone(), motion: Some([s, rate, change, jerk, snap]), bounds }
+            })
         })
     }
 
@@ -174,10 +173,10 @@ fn peaks() -> [f64; 4] {
 /// How many durations [`lengthen_until`] tries: the last is 1.25⁶³, about a million, times the first.
 const TRIES: usize = 64;
 
-/// What `leg` gives for the first of the durations from `estimate`, each a quarter longer than
+/// What `leg` gives for the first of the durations from `shortest`, each a quarter longer than
 /// the last, for which it gives something; `NoDuration` if it gives nothing for any.
-fn lengthen_until<T>(estimate: f64, mut leg: impl FnMut(f64) -> Option<T>) -> Result<T, Error> {
-    let mut duration = estimate;
+fn lengthen_until<T>(shortest: f64, mut leg: impl FnMut(f64) -> Option<T>) -> Result<T, Error> {
+    let mut duration = shortest;
     for _ in 0..TRIES {
         if let Some(leg) = leg(duration) {
             return Ok(leg);
