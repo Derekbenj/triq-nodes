@@ -2,8 +2,9 @@
 //!
 //! A kind is a model, and the ports of a body of it: what it hears, and `state` and `mounts`,
 //! which every body sends. Each kind's file says how what it hears becomes what its model is
-//! told. The bodies of a kind are nodes the program runs itself: [`Bodies`] does what is asked
-//! of them, drives each as its model asks, and sends how each moves.
+//! told. The bodies of a kind are nodes the program runs itself: [`BodiesOf`] a kind does what is
+//! asked of them, drives each as its model asks, and sends how each moves, and the world's step
+//! goes through the bodies of every kind as [`Bodies`].
 pub mod double_integrator;
 pub mod multirotor;
 pub mod single_integrator;
@@ -12,11 +13,12 @@ pub mod unicycle;
 use crate::Settings;
 use crate::held::Now;
 use crate::world::{Handle, World};
+use glam::DVec3;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use std::collections::BTreeMap;
 use triq::{Local, LocalFactory, Output, Ports, Runtime};
-use triq_message_types::{self as wire, Mounts};
+use triq_message_types::{self as wire, MOUNTS, Mounts};
 use triq_models::mount::{self, Mount};
 use triq_models::{Actuation, Blueprint, Motion};
 
@@ -61,8 +63,8 @@ pub trait Kind: 'static {
     fn outputs(ports: &Self::Ports) -> (&Output<wire::Motion>, &Output<Mounts>);
 }
 
-/// The bodies of one kind: the nodes asked for, each with its body in the world if it has one.
-pub struct Bodies<K: Kind> {
+/// The bodies of kind `K`: the nodes asked for, each with its body in the world if it has one.
+pub struct BodiesOf<K: Kind> {
     requests: LocalFactory<K::Ports, Settings<K::Model>>,
     nodes: BTreeMap<String, Node<K>>,
 }
@@ -72,14 +74,17 @@ struct Node<K: Kind> {
     ports: K::Ports,
     settings: Settings<K::Model>,
     heard: K::Heard,
+    /// Where its mounts are, as its settings say when they arrive: those given, or one at its
+    /// centre of mass.
+    places: Vec<Mount>,
     /// Its body in the world, and what its model remembers. None while its settings cannot be a
     /// body, and once its motion stopped being a number.
     made: Option<(Handle, K::Memory)>,
     paused: bool,
 }
 
-/// The bodies of one kind, as the world's step goes through them.
-pub trait Served {
+/// The bodies of one kind, whichever kind it is: what the world's step does with them.
+pub trait Bodies {
     /// Do what was asked of the nodes since the last step.
     fn serve(&mut self, world: &mut World, runtime: &Runtime);
     /// Take what each node heard, and push each running body as its model asks.
@@ -89,20 +94,21 @@ pub trait Served {
     fn send(&mut self, world: &mut World, runtime: &Runtime, listed: &mut Vec<wire::Body>);
 }
 
-impl<K: Kind> Bodies<K> {
+impl<K: Kind> BodiesOf<K> {
     /// Offer the kind on `runtime`.
     pub fn offer(runtime: &Runtime) -> triq::Result<Self> {
         Ok(Self { requests: runtime.local_factory(K::NAME)?, nodes: BTreeMap::new() })
     }
 }
 
-impl<K: Kind> Served for Bodies<K> {
+impl<K: Kind> Bodies for BodiesOf<K> {
     fn serve(&mut self, world: &mut World, runtime: &Runtime) {
         while let Some(request) = self.requests.try_next() {
             match request {
                 Local::Spawn { name, params, ports } => {
                     let settings = params.clone();
-                    let mut node = Node { ports, settings, heard: K::Heard::default(), made: None, paused: false };
+                    let heard = K::Heard::default();
+                    let mut node = Node { ports, settings, heard, places: Vec::new(), made: None, paused: false };
                     if let Err(problem) = node.settle(params, world) {
                         let _ = runtime.report(&name, &problem);
                     }
@@ -150,21 +156,25 @@ impl<K: Kind> Served for Bodies<K> {
     }
 
     fn send(&mut self, world: &mut World, runtime: &Runtime, listed: &mut Vec<wire::Body>) {
+        let time = world.time();
         for (name, node) in &mut self.nodes {
-            let Some((handle, _)) = &node.made else { continue };
-            let handle = *handle;
-            let Some((state, mounts, size)) = read(world, handle, &node.settings.mounts()) else {
-                world.remove(handle);
-                node.made = None;
-                let _ = runtime.report(name, "its motion stopped being a number, and it was taken out of the world");
+            let Some(handle) = node.made.as_ref().map(|(handle, _)| *handle) else { continue };
+            let found = (world.motion(handle), world.angular_acceleration(handle), world.size(handle));
+            let (Some(motion), Some(spin_up), Some(size)) = found else {
+                node.take_out(name, world, runtime);
                 continue;
             };
+            let (state, mounts) = (on_the_wire(&motion, time), mounted(&node.places, &motion, spin_up, time));
+            if !is_a_number(&state) || !mounts.mount.iter().all(is_a_number) {
+                node.take_out(name, world, runtime);
+                continue;
+            }
             listed.push(wire::Body::new(name, K::SHAPE, size as f32, state.position, state.attitude));
             if node.paused {
                 continue;
             }
             let (state_output, mounts_output) = K::outputs(&node.ports);
-            let sent = state_output.send(state).and_then(|_| mounts_output.send(Mounts::new(&mounts)));
+            let sent = state_output.send(state).and_then(|_| mounts_output.send(mounts));
             if let Err(error) = sent {
                 let _ = runtime.report(name, &error.to_string());
             }
@@ -201,8 +211,17 @@ impl<K: Kind> Node<K> {
                 }
             }
         }
+        self.places = settings.mounts();
         self.settings = settings;
         Ok(())
+    }
+
+    /// Take its body out of the world, as its motion stopped being a number, and say so.
+    fn take_out(&mut self, name: &str, world: &mut World, runtime: &Runtime) {
+        if let Some((handle, _)) = self.made.take() {
+            world.remove(handle);
+        }
+        let _ = runtime.report(name, "its motion stopped being a number, and it was taken out of the world");
     }
 
     fn pause(&mut self, paused: bool, world: &mut World) {
@@ -213,19 +232,20 @@ impl<K: Kind> Node<K> {
     }
 }
 
-/// How a body moves and how each of its `mounts` does, as messages at the world's time, and how
-/// large it is. None if it is not in the world, or any of that is not a number.
-fn read(world: &World, body: Handle, mounts: &[Mount]) -> Option<(wire::Motion, Vec<wire::Motion>, f64)> {
-    let (motion, spin_up, size) = (world.motion(body)?, world.angular_acceleration(body)?, world.size(body)?);
-    let time = world.time();
-    let state = on_the_wire(&motion, time);
-    let mounts: Vec<wire::Motion> =
-        mounts.iter().map(|place| on_the_wire(&mount::at(place, &motion, spin_up), time)).collect();
-    let numbers = |sent: &wire::Motion| {
-        let parts = [sent.position, sent.velocity, sent.rates, sent.specific_force];
-        parts.iter().flatten().chain(&sent.attitude).all(|part| part.is_finite())
-    };
-    (numbers(&state) && mounts.iter().all(numbers)).then_some((state, mounts, size))
+/// How each of `places` moves, on a body that moves as `motion` says and spins up at `spin_up`,
+/// as the message, at `time`.
+fn mounted(places: &[Mount], motion: &Motion, spin_up: DVec3, time: f64) -> Mounts {
+    let mut mounts = Mounts { count: places.len().min(MOUNTS) as u32, ..Mounts::default() };
+    for (sent, place) in mounts.mount.iter_mut().zip(places) {
+        *sent = on_the_wire(&mount::at(place, motion, spin_up), time);
+    }
+    mounts
+}
+
+/// Whether every part of `sent` but its time is a number.
+fn is_a_number(sent: &wire::Motion) -> bool {
+    let parts = [sent.position, sent.velocity, sent.rates, sent.specific_force];
+    parts.iter().flatten().chain(&sent.attitude).all(|part| part.is_finite())
 }
 
 /// `motion` as a message, at `time`.

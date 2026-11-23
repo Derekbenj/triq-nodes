@@ -234,11 +234,12 @@ impl World {
                 continue;
             }
             let (velocity, turning, turn) = (rigid.linvel(), rigid.angvel(), *rigid.rotation());
-            // The change over the step is the mean acceleration over it, whatever made it: forces,
-            // or the ground stopping it. An accelerometer feels the acceleration less gravity's,
-            // along its own axes, whether gravity pulls the body or not. Turning rates along the
-            // body's axes change as those along the world's do turned into the body's, because
-            // the body's axes turn with ω itself.
+            // The change of its velocity over the step is its mean acceleration over it, whatever
+            // made it: a push, or the ground stopping it. An accelerometer feels that less
+            // gravity's, along its own axes, whether gravity pulls the body or not.
+            //
+            // Its rates are its turning along its own axes, R⁻¹ω. Its axes turn about ω itself,
+            // which leaves ω along them as it is, so its rates change only as ω does: R⁻¹ω̇.
             let specific_force = turn.inverse() * ((velocity - kept.velocity) / self.dt - self.rapier.gravity);
             let angular_acceleration = turn.inverse() * ((turning - kept.turning) / self.dt);
             let numbers = [rigid.translation(), velocity, turning, specific_force, angular_acceleration];

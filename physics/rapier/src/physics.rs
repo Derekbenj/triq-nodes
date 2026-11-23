@@ -4,7 +4,7 @@ use crate::kinds::double_integrator::DoubleIntegrator;
 use crate::kinds::multirotor::Multirotor;
 use crate::kinds::single_integrator::SingleIntegrator;
 use crate::kinds::unicycle::Unicycle;
-use crate::kinds::{Bodies, Served};
+use crate::kinds::{Bodies, BodiesOf};
 use crate::world::World;
 use crate::{WORLD, WorldSettings};
 use std::time::{Duration, Instant};
@@ -28,7 +28,7 @@ pub struct Physics<'r> {
     runtime: &'r Runtime,
     world: World,
     /// The bodies of each kind.
-    kinds: Vec<Box<dyn Served>>,
+    kinds: Vec<Box<dyn Bodies>>,
     ports: WorldPorts,
 }
 
@@ -43,11 +43,11 @@ impl<'r> Physics<'r> {
     /// A world with `settings`, offering its kinds on `runtime`, and its own node there.
     pub(crate) fn new(runtime: &'r Runtime, settings: WorldSettings) -> triq::Result<Self> {
         settings.check().map_err(Error::Mismatch)?;
-        let kinds: Vec<Box<dyn Served>> = vec![
-            Box::new(Bodies::<SingleIntegrator>::offer(runtime)?),
-            Box::new(Bodies::<DoubleIntegrator>::offer(runtime)?),
-            Box::new(Bodies::<Unicycle>::offer(runtime)?),
-            Box::new(Bodies::<Multirotor>::offer(runtime)?),
+        let kinds: Vec<Box<dyn Bodies>> = vec![
+            Box::new(BodiesOf::<SingleIntegrator>::offer(runtime)?),
+            Box::new(BodiesOf::<DoubleIntegrator>::offer(runtime)?),
+            Box::new(BodiesOf::<Unicycle>::offer(runtime)?),
+            Box::new(BodiesOf::<Multirotor>::offer(runtime)?),
         ];
         let ports = runtime.attach(WORLD)?;
         Ok(Self { runtime, world: World::new(1.0 / settings.rate_hz), kinds, ports })
