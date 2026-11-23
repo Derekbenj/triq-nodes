@@ -1,6 +1,6 @@
 //! A moving start brought to rest where it naturally stops.
 use crate::bernstein::{Bernstein, Value};
-use crate::error::{check_limits, check_time};
+use crate::error::check_time;
 use crate::{Error, Limits, Pose, SplineLimits};
 use glam::DVec3;
 use triq_message_types::Trajectory;
@@ -83,7 +83,7 @@ impl Brake {
     /// and ∛(105/2 |v| / s) it keeps all three. Its turn is the quintic brake's.
     pub fn spline(start: &Trajectory, limits: Limits, spline: SplineLimits) -> Result<Self, Error> {
         limits.check()?;
-        check_limits(&[spline.max_jerk, spline.max_snap])?;
+        spline.check()?;
         let rates = [
             (start.velocity, limits.max_speed),
             (start.acceleration, limits.max_acceleration),

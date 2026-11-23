@@ -24,13 +24,10 @@ impl Default for SplineLimits {
 }
 
 impl SplineLimits {
-    /// Why these limits cannot be used, if they cannot.
-    pub fn check(&self) -> Result<(), String> {
-        let named = [("max_jerk", self.max_jerk), ("max_snap", self.max_snap)];
-        match named.into_iter().find(|(_, value)| !(value.is_finite() && *value > 0.0)) {
-            Some((name, value)) => Err(format!("{name} is {value}: it must be more than zero")),
-            None => Ok(()),
-        }
+    /// Why these limits cannot be kept, if they cannot: the first that is not a finite number
+    /// more than zero.
+    pub fn check(&self) -> Result<(), Error> {
+        check_limits(&[("max_jerk", self.max_jerk), ("max_snap", self.max_snap)])
     }
 }
 
@@ -87,7 +84,7 @@ impl SplineLeg {
         mut admits: impl FnMut(MotionBounds) -> bool,
     ) -> Result<Self, Error> {
         limits.check()?;
-        check_limits(&[spline.max_jerk, spline.max_snap])?;
+        spline.check()?;
         let way = Way::new(start, finish)?;
         if way.is_nowhere() {
             let bounds = MotionBounds::default();
