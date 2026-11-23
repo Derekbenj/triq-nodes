@@ -37,26 +37,34 @@ fn prime_vertical_radius(latitude: f64) -> f64 {
     SEMI_MAJOR_AXIS / (1.0 - SQUARED_ECCENTRICITY * latitude.sin().powi(2)).sqrt()
 }
 
-/// A place on the earth.
+/// A place on the earth, or over it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Place {
     /// Degrees, positive north of the equator.
     pub latitude: f64,
     /// Degrees, positive east of Greenwich.
     pub longitude: f64,
-    /// Metres above mean sea level.
+    /// Metres above mean sea level, from a kilometre below it to 850 km above it: the heights the
+    /// magnetic model holds for, which take in everywhere a vehicle here goes.
     pub altitude: f64,
 }
 
+/// The lowest and highest a place is, in metres above mean sea level.
+const LOWEST: f64 = -1000.0;
+const HIGHEST: f64 = 850_000.0;
+
 impl Place {
-    /// Why this is not a place on the earth, if it is not.
+    /// Why this is not a place on the earth or over it, if it is not.
     fn check(&self) -> Result<(), String> {
         if !(-90.0..=90.0).contains(&self.latitude) {
             Err(format!("latitude {}° is not on the earth: a latitude is from -90° to 90°", self.latitude))
         } else if !(-180.0..=180.0).contains(&self.longitude) {
             Err(format!("longitude {}° is not on the earth: a longitude is from -180° to 180°", self.longitude))
-        } else if !self.altitude.is_finite() {
-            Err(format!("altitude {} m is not a height", self.altitude))
+        } else if !(LOWEST..=HIGHEST).contains(&self.altitude) {
+            Err(format!(
+                "altitude {} m is not a place's: a place is from 1 km below sea level to 850 km above it",
+                self.altitude
+            ))
         } else {
             Ok(())
         }

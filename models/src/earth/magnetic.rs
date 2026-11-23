@@ -34,9 +34,6 @@ use glam::DVec3;
 const DEGREE: usize = 12;
 /// The radius the coefficients are given at, in metres: about the earth's mean radius.
 const REFERENCE_RADIUS: f64 = 6_371_200.0;
-/// The heights the model holds for, in metres above the WGS84 ellipsoid.
-const LOWEST: f64 = -1000.0;
-const HIGHEST: f64 = 850_000.0;
 /// How long after its epoch the model holds, in years.
 const YEARS: f64 = 5.0;
 
@@ -46,7 +43,8 @@ type Harmonics = [[f64; DEGREE + 1]; DEGREE + 1];
 /// The earth's magnetic field at `place` in `year`, in tesla along north, east and down.
 ///
 /// `year` is a decimal year: 2026.5 is the middle of 2026. The model holds from the start of 2025
-/// to the start of 2030, and from 1 km below the ellipsoid to 850 km above it.
+/// to the start of 2030, and from 1 km below the ellipsoid to 850 km above it, which is where
+/// every [`Place`] is.
 ///
 /// The model measures height above the WGS84 ellipsoid, and a place's altitude is above mean sea
 /// level; it is taken as the height above the ellipsoid. The two differ by the geoid, at most
@@ -54,12 +52,6 @@ type Harmonics = [[f64; DEGREE + 1]; DEGREE + 1];
 /// model's own error.
 pub fn magnetic_field(place: Place, year: f64) -> Result<DVec3, String> {
     place.check()?;
-    if !(LOWEST..=HIGHEST).contains(&place.altitude) {
-        return Err(format!(
-            "altitude {} m is outside WMM2025's heights, from 1 km below the ellipsoid to 850 km above it",
-            place.altitude
-        ));
-    }
     if !(EPOCH..EPOCH + YEARS).contains(&year) {
         return Err(format!("{year} is outside WMM2025's dates, from the start of 2025 to the start of 2030"));
     }

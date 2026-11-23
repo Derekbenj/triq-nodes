@@ -2,6 +2,7 @@
 use super::{Place, meridian_radius, prime_vertical_radius};
 use glam::DVec3;
 use serde::{Deserialize, Serialize};
+use std::f64::consts::PI;
 
 /// Where on the earth a world's origin is.
 ///
@@ -22,15 +23,21 @@ use serde::{Deserialize, Serialize};
 /// A sensor and an estimator that use the same origin agree exactly however far a body goes; what
 /// strays is the flat world from the round earth.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct Origin {
     /// Degrees, positive north of the equator. Not at a pole, where east has no direction.
     pub latitude: f64,
     /// Degrees, positive east of Greenwich.
     pub longitude: f64,
-    /// Metres above mean sea level.
+    /// Metres above mean sea level, from 1 km below it to 11 km above it: where both the standard
+    /// air and the magnetic model hold. That takes in all the earth's land, from the shore of the
+    /// Dead Sea, 430 m below sea level, to the top of Everest, 8 849 m above it.
     pub altitude: f64,
 }
+
+/// The lowest and highest an origin is, in metres above mean sea level.
+const LOWEST: f64 = -1000.0;
+const HIGHEST: f64 = 11_000.0;
 
 impl Default for Origin {
     /// Where ROSflight's simulator puts its world, at BYU in Provo, Utah.
@@ -39,10 +46,22 @@ impl Default for Origin {
     }
 }
 
+impl From<Origin> for Place {
+    fn from(origin: Origin) -> Self {
+        Self { latitude: origin.latitude, longitude: origin.longitude, altitude: origin.altitude }
+    }
+}
+
 impl Origin {
     /// Why this origin cannot be used, if it cannot.
     pub fn check(&self) -> Result<(), String> {
-        Place { latitude: self.latitude, longitude: self.longitude, altitude: self.altitude }.check()?;
+        if !(LOWEST..=HIGHEST).contains(&self.altitude) {
+            return Err(format!(
+                "the origin's altitude is {} m: it must be from 1 km below sea level to 11 km above it",
+                self.altitude
+            ));
+        }
+        Place::from(*self).check()?;
         if self.latitude.abs() == 90.0 {
             return Err(format!("the origin is at a pole, latitude {}°, where east has no direction", self.latitude));
         }
@@ -50,6 +69,9 @@ impl Origin {
     }
 
     /// Where `position`, north, east and down from the origin in metres, is on the earth.
+    ///
+    /// A position past a pole has no place, and nor has one more than half way round the origin's
+    /// parallel, east or west: it is nearer the other way round.
     pub fn place(&self, position: DVec3) -> Result<Place, String> {
         self.check()?;
         if !position.is_finite() {
@@ -60,15 +82,22 @@ impl Origin {
         if latitude.abs() > 90.0 {
             return Err(format!("position {position} is past a pole: it is at latitude {latitude}°"));
         }
-        Ok(Place {
+        let round = position.y / east;
+        if round.abs() > PI {
+            return Err(format!("position {position} is more than half way round the origin's parallel"));
+        }
+        let place = Place {
             latitude,
-            longitude: across_the_date_line(self.longitude + (position.y / east).to_degrees()),
+            longitude: across_the_date_line(self.longitude + round.to_degrees()),
             altitude: self.altitude - position.z,
-        })
+        };
+        place.check()?;
+        Ok(place)
     }
 
-    /// Where `place` is from the origin: metres north, east and down. Exactly the inverse of
-    /// [`Origin::place`].
+    /// Where `place` is from the origin: metres north, east and down. The inverse of
+    /// [`Origin::place`]: a position that has a place comes back from it, but for rounding in its
+    /// last digits.
     pub fn position(&self, place: Place) -> Result<DVec3, String> {
         self.check()?;
         place.check()?;
