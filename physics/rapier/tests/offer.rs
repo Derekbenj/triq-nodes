@@ -46,11 +46,16 @@ fn a_world_offers_a_kind_for_each_model_beside_other_kinds_and_has_a_node_of_its
 }
 
 #[test]
-fn a_world_that_cannot_step_is_refused() -> triq::Result {
+fn a_world_steps_from_once_to_ten_thousand_times_a_second_and_no_other_rate_is_taken() -> triq::Result {
     let runtime = Runtime::new(&unique("rate"))?;
-    for rate_hz in [0.0, -400.0, f64::NAN, f64::INFINITY] {
+    for rate_hz in [0.0, -400.0, f64::NAN, f64::INFINITY, 1e-20, 0.5, 10_001.0, 1e10] {
         let refused = offer(&runtime, WorldSettings { rate_hz });
         assert!(matches!(refused, Err(Error::Mismatch(ref why)) if why.contains("rate_hz")), "{rate_hz}");
+    }
+    for rate_hz in [1.0, 10_000.0] {
+        let mut physics = offer(&runtime, WorldSettings { rate_hz })?;
+        physics.step()?;
+        assert_eq!(physics.time(), 1.0 / rate_hz);
     }
     let settings: WorldSettings = serde_json::from_value(json!({}))?;
     assert_eq!(settings.rate_hz, 400.0);

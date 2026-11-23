@@ -88,6 +88,28 @@ fn settings_that_cannot_be_a_body_leave_the_node_with_none_until_ones_that_can_a
 }
 
 #[test]
+fn a_start_further_than_a_thousand_kilometres_from_the_origin_is_refused() -> triq::Result {
+    let runtime = Runtime::new(&unique("far"))?;
+    let mut physics = offer(&runtime, WorldSettings::default())?;
+    let bench = Bench::new(&runtime)?;
+    runtime.spawn_kind(UNICYCLE, "far", Placement::Dedicated, json!({ "position": [0.0, 2e6, 0.0] }))?;
+    runtime.spawn_kind(UNICYCLE, "near", Placement::Dedicated, json!({ "position": [1e6, -1e6, 0.0] }))?;
+    let (_, list) = next_list(&mut physics, &bench);
+    assert!(listed(&list, "far").is_none());
+    assert!(
+        problem(&runtime, "far").is_some_and(|problem| problem.contains("position")),
+        "{:?}",
+        problem(&runtime, "far")
+    );
+    assert_eq!(listed(&list, "near").map(|near| near.position), Some([1e6, -1e6, -0.15]));
+    runtime.set_params("near", json!({ "position": [-1e300, 0.0, 0.0] }))?;
+    let (_, list) = next_list(&mut physics, &bench);
+    assert!(problem(&runtime, "near").is_some_and(|problem| problem.contains("position")));
+    assert_eq!(listed(&list, "near").map(|near| near.position), Some([1e6, -1e6, -0.15]));
+    Ok(())
+}
+
+#[test]
 fn settings_that_cannot_be_a_body_later_are_reported_and_the_old_ones_kept() -> triq::Result {
     let runtime = Runtime::new(&unique("kept"))?;
     let mut physics = offer(&runtime, WorldSettings::default())?;

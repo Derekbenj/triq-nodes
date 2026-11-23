@@ -1,6 +1,8 @@
 //! The world alone: rapier in north, east and down, flown with the models directly. No triq, no
 //! sleeping. The world's g is 9.81 m/s², and it steps at 400 Hz here.
 use glam::{DMat3, DQuat, DVec3};
+use std::sync::mpsc;
+use std::time::Duration;
 use triq_models::mount::{self, Mount};
 use triq_models::{
     Actuation, Blueprint, Freedom, Motion, Shape, Wrench, double_integrator, multirotor, single_integrator, unicycle,
@@ -453,6 +455,46 @@ fn a_body_asked_to_start_in_the_ground_starts_resting_on_it() {
     let above = world.add(&quad(), at(10.0, 0.0, -5.0));
     assert_eq!(motion(&world, buried).position, DVec3::new(1.0, 2.0, -0.1));
     assert_eq!(motion(&world, above).position, DVec3::new(10.0, 0.0, -5.0));
+}
+
+#[test]
+fn a_body_asked_to_start_where_a_move_of_its_width_east_does_not_move_it_starts_there() {
+    // At 1e17 m east, a move of 0.2 m is lost to rounding: 1e17 + 0.2 is 1e17. Placing the second
+    // body must still end, and the world go on.
+    let (done, finished) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut world = World::new(DT);
+        let far = at(0.0, 1e17, -10.0);
+        let bodies = [world.add(&ball(), far), world.add(&ball(), far)];
+        let east = bodies.map(|body| motion(&world, body).position.y);
+        world.step();
+        let _ = done.send(east);
+    });
+    let east = finished.recv_timeout(Duration::from_secs(10)).expect("the world goes on");
+    assert_eq!(east, [1e17, 1e17]);
+}
+
+#[test]
+fn a_start_that_is_not_a_number_is_not_taken() {
+    let mut world = World::new(DT);
+    let other = world.add(&ball(), at(0.0, 0.0, -10.0));
+    let body = world.add(&ball(), at(0.0, 5.0, -10.0));
+    for start in [
+        Start { position: DVec3::new(f64::NAN, 0.0, -10.0), yaw: 0.0 },
+        Start { position: DVec3::new(0.0, f64::INFINITY, -10.0), yaw: 0.0 },
+        Start { position: DVec3::new(0.0, 0.0, -10.0), yaw: f64::NAN },
+    ] {
+        world.place(body, start);
+        assert_eq!(motion(&world, body).position, DVec3::new(0.0, 5.0, -10.0), "{start:?}");
+    }
+    // Made with one, it starts where a body starts by default: resting on the ground at the origin,
+    // and beside any body already there.
+    let made = world.add(&ball(), Start { position: DVec3::NAN, yaw: 0.0 });
+    let resting = world.add(&ball(), at(0.0, 0.0, 0.0));
+    assert_eq!(motion(&world, made).position, DVec3::new(0.0, 0.0, -0.1));
+    assert!(motion(&world, resting).position.y > 0.0);
+    world.step();
+    assert!(world.motion(body).is_some() && world.motion(other).is_some() && world.motion(made).is_some());
 }
 
 #[test]
