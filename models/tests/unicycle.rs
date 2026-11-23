@@ -56,14 +56,26 @@ fn fly(
     })
 }
 
+/// What is left of a gap closed over `dt` with time constant `time`: 1 − e^(−dt / time) of it
+/// is gone.
+fn closed(dt: f64, time: f64) -> f64 {
+    1.0 - (-dt / time).exp()
+}
+
 #[test]
 fn at_rest_told_to_go_it_pushes_toward_the_speed_as_hard_as_its_grip_allows() {
-    // m · speed / speed_time: 10 · 2 / 0.5 = 40 N is within its grip of 10 · 5 = 50 N; 10 m/s
-    // would need 200 N, and gets the 50.
-    for (speed, push) in [(2.0, 40.0), (10.0, 50.0), (-10.0, -50.0)] {
+    // Held over the step, m · speed · (1 − e^(−dt/τ)) / dt closes the share of the gap that its
+    // speed time says: 10 · 2 · (1 − e^(−0.02)) / 0.01 = 39.6 N, within its grip of 10 · 5 = 50
+    // N. 10 m/s would need 198 N, and gets the 50.
+    let start = closed(0.01, 0.5) / 0.01;
+    for (speed, push) in [(2.0, 10.0 * 2.0 * start), (10.0, 50.0), (-10.0, -50.0)] {
         let pushed = asked(&settings(), &going(0.0, 0.0, 0.0), Some(&Command { speed, turn_rate: 0.0 }), 0.01);
-        assert_eq!(pushed, Wrench { force: DVec3::new(push, 0.0, 0.0), torque: DVec3::ZERO }, "at {speed} m/s");
+        assert!((pushed.force - DVec3::new(push, 0.0, 0.0)).length() < 1e-12, "at {speed} m/s: {}", pushed.force);
+        assert_eq!(pushed.torque, DVec3::ZERO);
     }
+    // A step of no time is the law it is a step of: m · speed / speed_time = 40 N.
+    let pushed = asked(&settings(), &going(0.0, 0.0, 0.0), Some(&Command { speed: 2.0, turn_rate: 0.0 }), 0.0);
+    assert!((pushed.force.x - 40.0).abs() < 1e-12, "{}", pushed.force);
 }
 
 #[test]
@@ -72,6 +84,9 @@ fn cornering_it_needs_its_mass_times_speed_times_turn_rate_and_gets_no_more_than
     // would be 100 N, more than the 10 · 6 = 60 N its tyres hold sideways.
     let command = |turn_rate| Command { speed: 0.0, turn_rate };
     let pushed = asked(&settings(), &going(2.0, 0.0, 0.5), Some(&command(0.5)), 0.01);
+    assert!((pushed.force.y - 10.0).abs() < 1e-12, "{}", pushed.force);
+    // It corners for the turn it has, not the turn it is told.
+    let pushed = asked(&settings(), &going(2.0, 0.0, 0.5), Some(&command(1.0)), 0.01);
     assert!((pushed.force.y - 10.0).abs() < 1e-12, "{}", pushed.force);
     let pushed = asked(&settings(), &going(10.0, 0.0, 1.0), Some(&command(1.0)), 0.01);
     assert_eq!(pushed.force.y, 60.0);
@@ -92,20 +107,73 @@ fn its_tyres_take_out_sideways_speed_in_one_step() {
 
 #[test]
 fn it_turns_toward_its_turn_rate_over_its_turn_time() {
-    // I (turn_rate − r) / turn_time = 0.5 · (1 − 0.2) / 0.2 = 2 N m about down.
-    let pushed = asked(&settings(), &going(0.0, 0.0, 0.2), Some(&Command { speed: 0.0, turn_rate: 1.0 }), 0.01);
+    // I (turn_rate − r) (1 − e^(−dt/τ)) / dt = 0.5 · (1 − 0.2) · (1 − e^(−0.05)) / 0.01 = 1.951 N m
+    // about down, and with a step of no time I (turn_rate − r) / τ = 2 N m.
+    let command = Command { speed: 0.0, turn_rate: 1.0 };
+    let pushed = asked(&settings(), &going(0.0, 0.0, 0.2), Some(&command), 0.01);
+    let expected = 0.5 * 0.8 * closed(0.01, 0.2) / 0.01;
+    assert!((pushed.torque - DVec3::new(0.0, 0.0, expected)).length() < 1e-12, "{}", pushed.torque);
+    let pushed = asked(&settings(), &going(0.0, 0.0, 0.2), Some(&command), 0.0);
     assert!((pushed.torque - DVec3::new(0.0, 0.0, 2.0)).length() < 1e-12, "{}", pushed.torque);
 }
 
 #[test]
+fn its_turn_closes_on_the_turn_rate_it_is_told_and_never_past_it_whatever_its_turn_time() {
+    // From still, told 1 rad/s, with turn times far below the step, below half of it, at it, and
+    // far above it: each step it turns a little closer, and ends there.
+    let dt = 0.0025;
+    for turn_time in [dt / 100.0, 0.001, dt, 100.0 * dt] {
+        let settings = Settings { turn_time, ..settings() };
+        let steps = ((10.0 * turn_time / dt).ceil() as usize).max(10);
+        let mut before = 0.0;
+        let end = fly(&settings, Motion::default(), &Command { speed: 0.0, turn_rate: 1.0 }, dt, steps, |motion| {
+            let rate = motion.rates.z;
+            assert!(rate >= before && rate <= 1.0 + 1e-12, "turn time {turn_time}: {before} then {rate}");
+            before = rate;
+        });
+        assert!((end.rates.z - 1.0).abs() < 1e-4, "turn time {turn_time}: {}", end.rates.z);
+    }
+}
+
+#[test]
+fn its_turn_and_its_speed_close_all_but_one_over_e_of_a_step_in_one_time_constant_whatever_the_step() {
+    // A first-order lag: told 1 rad/s and 1 m/s from still, after one turn time it turns at
+    // 1 − 1/e rad/s, and after one speed time it goes 1 − 1/e m/s, however the time is cut.
+    let command = Command { speed: 1.0, turn_rate: 1.0 };
+    let reached = 1.0 - (-1.0_f64).exp();
+    for steps in [1, 4, 80] {
+        let settings = settings();
+        let end = fly(&settings, Motion::default(), &command, settings.turn_time / steps as f64, steps, |_| {});
+        assert!((end.rates.z - reached).abs() < 1e-9, "{steps} steps: {}", end.rates.z);
+        let still = Command { turn_rate: 0.0, ..command };
+        let end = fly(&settings, Motion::default(), &still, settings.speed_time / steps as f64, steps, |_| {});
+        assert!((along(&end).0 - reached).abs() < 1e-9, "{steps} steps: {}", end.velocity);
+    }
+}
+
+#[test]
 fn hearing_nothing_it_brakes_and_stops_turning() {
-    // Told speed 0 at 3 m/s it would need 10 · 3 / 0.5 = 60 N backward, and gets its grip of 50;
-    // turning at 0.4 rad/s, it is turned back with 0.5 · 0.4 / 0.2 = 1 N m.
+    // Told speed 0 at 3 m/s it would need 10 · 3 · (1 − e^(−0.02)) / 0.01 = 59.4 N backward, and
+    // gets its grip of 50; turning at 0.4 rad/s, it is turned back with
+    // 0.5 · 0.4 · (1 − e^(−0.05)) / 0.01 = 0.975 N m.
     let moving = going(3.0, 0.0, 0.4);
     let pushed = asked(&settings(), &moving, None, 0.01);
     assert_eq!(pushed, asked(&settings(), &moving, Some(&Command { speed: 0.0, turn_rate: 0.0 }), 0.01));
     assert_eq!(pushed.force.x, -50.0);
-    assert!((pushed.torque.z + 1.0).abs() < 1e-12, "{}", pushed.torque);
+    assert!((pushed.torque.z + 0.5 * 0.4 * closed(0.01, 0.2) / 0.01).abs() < 1e-12, "{}", pushed.torque);
+}
+
+#[test]
+fn a_command_with_a_part_that_is_not_a_number_is_no_command() {
+    let moving = going(3.0, 0.0, 0.4);
+    let nothing = asked(&settings(), &moving, None, 0.01);
+    for (speed, turn_rate) in [(f64::NAN, 1.0), (2.0, f64::NAN), (f64::INFINITY, 0.0), (0.0, f64::NEG_INFINITY)] {
+        assert_eq!(
+            asked(&settings(), &moving, Some(&Command { speed, turn_rate }), 0.01),
+            nothing,
+            "{speed}, {turn_rate}"
+        );
+    }
 }
 
 #[test]
