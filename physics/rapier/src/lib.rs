@@ -84,17 +84,20 @@ impl WorldSettings {
 }
 
 /// A body's settings: where it starts, how long it acts on what it heard, where its mounts are,
-/// and its model's own settings, `M`. They may change while it runs.
+/// and its model's own settings, `M`. They may change while it runs, and new ones replace them
+/// whole: what new settings leave out is its default again, so a change carries `position`, `yaw`
+/// and `model` as they are.
 ///
-/// A new start puts it there, at rest. New settings for its model make it again where it is,
-/// moving as it is. Either way, what its model remembers starts again: a multirotor's rotors
-/// start from still.
+/// A new start puts it there, at rest, with what its model remembers as at the start. New
+/// settings for its model make it again where it is, moving as it is, with what its model
+/// remembered that still fits: a multirotor keeps its rotors turning if it has as many.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Settings<M> {
-    /// Where it starts, in metres from the world's origin: north, east and down. A body held to
-    /// the ground starts on it whatever down says, and one that collides with the ground starts
-    /// on it rather than in it. One that would start inside another starts east of it.
+    /// Where it starts, in metres from the world's origin: north, east and down, each within 1e6.
+    /// A body held to the ground starts on it whatever down says, and one that collides with the
+    /// ground starts on it rather than in it. One that would start inside another starts east of
+    /// it.
     pub position: [f64; 3],
     /// Radians: which way it faces at the start, to the right of north. It starts level.
     pub yaw: f64,

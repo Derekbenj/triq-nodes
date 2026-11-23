@@ -9,6 +9,7 @@ fn main() -> triq::Result {
     let mut physics = offer(&runtime, WorldSettings::default())?;
     println!("runtime {name} offers {SINGLE_INTEGRATOR}, {DOUBLE_INTEGRATOR}, {UNICYCLE} and {MULTIROTOR} bodies");
     println!("  triq spawn {name} {MULTIROTOR} quad --params '{{\"position\": [0, 0, -1]}}'");
+    println!("  settings are replaced whole: to change one, send position, yaw and model as they are with it");
     println!("  triq connect {name}/{WORLD}/bodies bevy/bodies/bodies");
     physics.run()
 }
