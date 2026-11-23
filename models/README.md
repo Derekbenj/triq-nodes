@@ -204,8 +204,14 @@ of `rosflight_sim/params/anaconda_dynamics.yaml` as its default. The air is stil
 
 ```rust
 fixed_wing::step(&settings, &mut state, &motion, command, dt)   // Command { aileron, elevator, rudder, throttle }
-fixed_wing::trim(&settings, airspeed)                          // Trim { angle_of_attack, bank, command, state, motion }
+fixed_wing::trim(&settings, airspeed, gravity)                 // Trim { angle_of_attack, bank, command, state, motion }
 ```
+
+Its coefficients come in groups, as the book's tables have them: `lift` and `pitch` (zero, alpha,
+pitch_rate, elevator), `drag` (parasitic, oswald_efficiency, pitch_rate, elevator), and `side`,
+`roll` and `yaw` (zero, sideslip, roll_rate, yaw_rate, aileron, rudder). A group is given whole: the
+one exception here to anything left out keeping its default, as half a group would take the rest
+from nowhere that is this aircraft's.
 
 A command is the wire's `Surfaces`: each surface from −1 to 1, a positive aileron rolling it right, a
 positive elevator pitching its nose down and a positive rudder turning its nose left, which is what
@@ -216,27 +222,31 @@ state is where its surfaces are. Each step:
 1. Each surface closes on its command times its most deflection, 40°, with a first-order lag of
    0.01 s, taken exactly as a rotor's speed is.
 2. The air. With (u, v, w) its velocity through the air along its own axes, Vₐ their length,
-   α = atan2(w, u) and β = atan2(v, √(u² + w²)), which is asin(v / Vₐ) and is 0 standing still:
+   α = atan2(w, u) and β = atan2(v, √(u² + w²)), which is asin(v / Vₐ) and is 0 standing still.
+   Lift, drag and the pitching moment are made by the air in its plane of symmetry, (u, 0, w), at
+   V = √(u² + w²) = Vₐ cos β (see below); the side force and the rolling and yawing moments by all of
+   it. The rates are made dimensionless, p̂ = b p / 2Vₐ, q̂ = c q / 2V and r̂ = b r / 2Vₐ, and are 0
+   where their speed is nothing, as the pressure they multiply is then:
 
    ```
-   lift = ½ρVₐ²S (C_L(α) + C_Lδe δe) + ½ρVₐS C_Lq c q / 2          drag, and the pitching moment times c, alike
+   lift = ½ρV²S (C_L(α) + C_Lq q̂ + C_Lδe δe)            drag alike, and the pitching moment times c
    f_x  = lift sin α − drag cos α          f_z = −lift cos α − drag sin α
-   f_y  = ½ρVₐ²S (C_Y0 + C_Yβ β + C_Yδa δa + C_Yδr δr) + ½ρVₐS (C_Yp b p / 2 + C_Yr b r / 2)
-                                                                    the roll and yaw moments, times b, alike
+   f_y  = ½ρVₐ²S (C_Y0 + C_Yβ β + C_Yp p̂ + C_Yr r̂ + C_Yδa δa + C_Yδr δr)
+                                                       the roll and yaw moments alike, times b
    ```
 
-   A rate's term is the book's `C b p / 2Vₐ` of `½ρVₐ²S`, multiplied out, so that standing still it
-   is nothing. The coefficients of the angle of attack are
+   The coefficients of the angle of attack are
 
    ```
    C_L(α) = (1 − σ) (C_L0 + C_Lα α) + σ 2 sin α |sin α| cos α                the book's eq. 4.9
    C_D(α) = C_Dp + (1 − σ) (C_L0 + C_Lα α)² / (π e AR) + σ 2 |sin α|³          4.11, with AR = b² / S
    C_m(α) = C_m0 + C_mα ((1 − σ) α + σ sin α)
-   1 − σ(α) = s(M (α₀ − α)) s(M (α₀ + α)),   s(x) = 1 / (1 + e^(−x))           4.10
+   1 − σ(α) = s(M (α₊ − α)) s(M (α − α₋)),   s(x) = 1 / (1 + e^(−x))           4.10
    ```
 
-   σ is the book's blend, written as two logistic steps: the same function, with no exponential that
-   can overflow. Past the stall the wing is a flat plate, pushed square to itself with 2 sin²α of the
+   σ is the book's blend, with a stall angle of its own on each side, α₊ and α₋, where the book has
+   α₀ and −α₀, and written as two logistic steps: the same function, with no exponential that can
+   overflow. Past the stall the wing is a flat plate, pushed square to itself with 2 sin²α of the
    dynamic pressure; the book takes the plate's lift there, and here its drag goes with it.
 3. The propeller, with the air along its shaft at u. Its motor, given the voltage throttle · V and
    turning against its back EMF K_Q Ω, draws (throttle V − K_Q Ω) / R and turns with K_Q times that
@@ -250,32 +260,44 @@ state is where its surfaces are. Each step:
 
 Its inertia is the yaml's: Jx = 0.24855, Jy = 0.3784, Jz = 0.618 and the book's product
 Jxz = ∫ x z dm = 0.06, which the tensor holds as −0.06. It collides as a capsule along its front,
-1.2 m from end to end and 0.1 m thick: a size chosen here, as the reference has none, which holds its
-fuselage and not its wings. Its friction is the crate's 0.5.
+1.2 m from end to end and 0.2 m thick, of radius 0.1 m: a size chosen here, as the reference has
+none, which holds its fuselage and not its wings. Its friction is the crate's 0.5.
 
-**Its stall** is chosen here: α₀ = 0.18 rad and M = 100. The yaml's α₀ of 3° is no stall angle, and
-the reference blends nothing. A cambered wing like this one, its chord 0.235 m at a Reynolds number
-of about 3 · 10⁵ (20 m/s; the yaml's OpenVSP variant says the same), reaches a lift coefficient of
-about 1.3 at most: airfoils of its kind reach 1.3 to 1.5 there, and a finite wing a little less. That
-is an estimate, not a measurement of this aircraft. With these two the most lift is 1.29, at 8.5°,
-which is 13.7° above its angle of no lift, −5.2°, about where such wings stall. M = 100, twice the
-book's 50, keeps the lift within 10⁻⁴ of the linear wherever the stall is 0.1 rad away either way, as
-it is at every trim from 12 to 30 m/s; with 50 it would be 7 · 10⁻³. The book's blend is about α = 0,
-and this wing's lift is not, so its negative stall is the nearer at speed. The share of the linear
-lift falls from 90% to 10% over 2.5°. Level, it stalls at about 10.3 m/s.
+**Its stall** is chosen here: α₊ = 0.18 rad, α₋ = −0.30 rad and M = 100. The yaml's α₀ of 3° is no
+stall angle, and the reference blends nothing. A cambered wing like this one, its chord 0.235 m at a
+Reynolds number of about 3 · 10⁵ (20 m/s; the yaml's OpenVSP variant says the same), reaches a lift
+coefficient of about 1.3 at most: airfoils of its kind reach 1.3 to 1.5 there, and a finite wing a
+little less. That is an estimate, not a measurement of this aircraft. With α₊ = 0.18 the most lift is
+1.29, at 8.5°, which is 13.7° above its angle of no lift, −5.2°, about where such wings stall. Upside
+down a cambered wing stalls sooner and with less lift, and holds on for 10° or more below its angle of
+no lift: with α₋ = −0.30 its least lift is −0.97, at −15.7°, 10.5° below it. The book's one α₀ either
+way would have stalled it at −9°, 4° below its angle of no lift, with a least lift of −0.35.
+M = 100, twice the 50 of the book and the yaml, keeps the lift within 10⁻⁴ of the linear wherever a
+stall angle is 0.1 rad away, as it is at every trim from 12 to 30 m/s; with 50 it would be 7 · 10⁻³.
+The share of the linear lift falls from 90% to 10% over 2.5°. Level, it stalls at about 10.3 m/s.
 
-**Trim** solves six equations, no force and no moment over with its weight, for six unknowns: the
-angle of attack, the bank, the three surfaces and the throttle, flying level with no sideslip. The
-propeller's torque rolls it, so the aileron and rudder answer it, without yawing, and the bank carries
-the side force they make. Newton's method solves them on `step`'s own arithmetic, with a Jacobian by
-central differences and each step halved until it leaves less over, to 10⁻¹⁰ N and N m. It starts
-level and centred at full throttle, where its propeller pushes at any speed the aircraft can hold. A
-trim past the most lift, or that needs more of a surface or of the throttle than there is, is refused
-and says which; so is one that Newton's method cannot balance. At 20 m/s: α = −2.04°, elevator 0.337
-(13.5°, holding the nose against C_m0 = 0.135), throttle 0.664, aileron 0.0047 and rudder −0.00076
-against the propeller's 0.15 N m, and a bank of −0.025°. It trims from 10.3 m/s to 30 m/s: slower,
-its wing stalls (it trims at 10.3 m/s and not at 10.25); faster, its propeller cannot hold its
-drag (31 m/s would need throttle 1.03).
+What the blend buys and what it costs, in drag: past the stall the wing is pushed square to itself,
+falling flat by 2 + C_Dp of the dynamic pressure and tail first by C_Dp alone, where the book's drag
+of making lift goes on growing, to 3.7 falling flat and 14 tail first. But the flat plate's drag is
+small at moderate angles, so drag falls through the stall: C_D is 0.118 at 9° and 0.066 at 12°, where
+the book's rises to 0.163, and 0.123 at 20°, where a real stalled wing has about 0.35.
+
+**Trim** solves six equations, no force and no moment over with its weight under the gravity it is
+given, for six unknowns: the angle of attack, the bank, the three surfaces and the throttle, flying
+level with no sideslip. The propeller's torque rolls it, so the aileron and rudder answer it, without
+yawing, and the bank carries the side force they make. Newton's method solves them on `step`'s own
+arithmetic, with a Jacobian by central differences and each step halved until it leaves less over,
+to 10⁻¹⁰ N and N m. It starts level and centred at full throttle, where its propeller pushes at any
+speed the aircraft can hold. A trim at or past either stall angle is refused as a stall, whatever
+balances it there (past the stall the plate's lift grows again, to its most at 54.7°, and the
+propeller can hold up the rest); so is one that needs more of a surface or of the throttle than there
+is, and one that Newton's method cannot balance. Each says why. A trim between the most lift, 8.5°,
+and the stall angle, 10.3°, would be on the back of the lift curve and is not refused; Newton's
+method from level does not go there (at 10.3 m/s it trims at 8.25°). At 20 m/s: α = −2.04°,
+elevator 0.337 (13.5°, holding the nose against C_m0 = 0.135), throttle 0.664, aileron 0.0047 and
+rudder −0.00076 against the propeller's 0.15 N m, and a bank of −0.025°. It trims from 10.3 m/s to
+30 m/s: slower, its wing stalls (it trims at 10.3 m/s and not at 10.25); faster, its propeller cannot
+hold its drag (31 m/s would need throttle 1.03).
 
 **Flown from trim** at 20 m/s on `rigid.rs` at 400 steps a second, it drifts 10⁻¹³ m in 30 s. Kicked
 to a pitch rate of 0.1 rad/s:
@@ -288,19 +310,26 @@ to a pitch rate of 0.1 rad/s:
   lift away: as if its mass were `1 + ρ S c (C_Lα C_mq / C_mα − C_Lq) / 4m = 1.605` times as much, at
   any speed, so `ω = 0.694 / √1.605 = 0.548 rad/s`. Its drag, and its thrust falling as it speeds up,
   damp it.
-- Its spiral grows: a bank doubles in about 11 s. `C_lβ C_nr − C_nβ C_lr` is
-  `(−0.13)(−0.1541) − (0.1301)(0.25) = −0.0125`, and the spiral is stable only when it is positive:
-  its roll from yaw rate, C_lr = 0.25, is large beside its dihedral, C_lβ = −0.13. Whatever flies it
-  holds its bank.
+- Its spiral grows: a bank doubles in about 11 s at 20 m/s, 6.6 s at 15 m/s and 4.1 s at 12 m/s.
+  `C_lβ C_nr − C_nβ C_lr` is `(−0.13)(−0.1541) − (0.1301)(0.25) = −0.0125`, and the spiral is stable
+  only when it is positive: its roll from yaw rate, C_lr = 0.25, is large beside its dihedral,
+  C_lβ = −0.13. Whatever flies it holds its bank.
+
+**Doubts about the data.** The yaml's `C_m_O`, 0.135, is ten times the Aerosonde's 0.0135
+(`aerosonde_dynamics.yaml`), from which much of the yaml is taken, and the Anaconda's own analyses beside it in the params folder give
+−0.010 (`openvsp_anaconda_dynamics.yaml`) and 0.003 (`xflr5_anaconda_dynamics.yaml`). It is why its
+cruise trim needs 13.5° of elevator, nose down: with the XFLR5 pitching coefficients it trims at
+20 m/s with 1.4°. Its `C_ell_r`, 0.25, is the Aerosonde's too, where the analyses give 0.11 and 0.13.
+They are kept, as the yaml is the reference. The spiral is unstable with all three sets: the
+criterion above is −0.0125 with the yaml's, −0.0109 with XFLR5's and −0.0064 with OpenVSP's.
 
 What it leaves out: wind; the ground, and landing gear; the motor's own lag, as the reference leaves
 it out, for its speed settles each step; the propeller's gyroscopic torque and its slipstream over the
-tail.
-Every term goes with ½ρVₐ², as the book has it, so going sideways its angle of attack is the direction
-of a (u, w) that is nearly nothing. Past the stall only the coefficients of the angle of attack change:
-the elevator's and the rates' stay the book's linear ones. And the book's flat plate is a poor stalled
-wing between 15° and 40°: at 20° it lifts 0.22 and drags 0.08, where a real one lifts about 0.9 and
-drags roughly 0.35. Square to the air it pushes with 2, where a real plate pushes with about 1.2.
+tail. Past the stall only the coefficients of the angle of attack change: the elevator's and the
+rates' stay the book's linear ones. And the book's flat plate is a poor stalled wing between 15° and
+40°: at 20° its lift is 0.22 and the model's drag 0.123 (0.080 of it the plate's), where a real one
+lifts about 0.9 and drags roughly 0.35. Square to the air it pushes with 2, where a real plate pushes
+with about 1.2.
 
 ## What was checked and changed
 
@@ -402,10 +431,15 @@ angles, and by the forces at α = 0, 20 m/s, worked from the yaml: 66.74 N of li
 
 **The stall** (`:716-721`). The reference writes the book's σ and sets it to 0, so its lift is linear
 at any α, and gives a stall angle of 0.05236 rad, 3°. Here the book's blend is on, with the stall
-angle and sharpness above, and σ is written as two logistic steps, which is algebraically the same
+angles and sharpness above, and σ is written as two logistic steps, which is algebraically the same
 (1 − σ = A B / ((1 + A)(1 + B)) for its two exponentials A and B) and cannot overflow. Pinned against
-the book's σ as the book writes it over the whole circle, by the most lift and where it is, by the
-plate's lift past the stall, and by the linear lift well short of it.
+the book's σ as the book writes it over the whole circle, by the most and least lift and where they
+are, by the plate's lift past the stall either way, and by the linear lift well short of it.
+
+**A negative stall of its own.** New. The book's blend is symmetric about α = 0, with −α₀ for the
+negative stall. This wing's lift is nothing at −5.2°, so with α₀ = 0.18 rad its least lift would be
+−0.35, at −9°, 4° below its angle of no lift, where a cambered wing holds on for 10° or more. Here
+the negative stall angle is a setting of its own, α₋ = −0.30 rad, in the same two logistic steps.
 
 **Parasitic drag** (`:723`). The reference reads its parasitic drag from `C_D_p`, a name that in its
 own scheme is the drag of the roll rate, never uses the `C_D_O` and `C_D_alpha` it loads (`:89-90`),
@@ -427,10 +461,27 @@ C_m0 tail first, and at most `C_m0 + C_mα` square to the air. Both are choices,
 and pinned by falling flat, held up by `2 + C_Dp` of the dynamic pressure (no faster than 8.10 m/s),
 and by tail first, held back by its parasitic drag alone with the same wrench either side of α = ±π.
 
+**Lift, drag and the pitching moment from the air in the plane of symmetry.** New. The book gives
+every coefficient ½ρVₐ²S. But α = atan2(w, u) has no value moving sideways, where u = w = 0, and with
+the full pressure the force it makes jumped there: at 10 m/s along its right, a hair of air ahead or
+behind, (±10⁻⁹, 10, 0) m/s, gave a vertical force of −16.7 N or 0, and a hair above or below ∓67.4 N,
+three times its weight. That is a tumble or a slide now, and with wind it is an aircraft standing in
+a crosswind. The air along the span slides past the wing's sections and presses on none of them: a
+section's lift and moment are made by the air across it, in the plane of the front and down, as the
+sweep theory of yawed wings has it (the "independence principle"). So lift, drag and the pitching
+moment are taken here from the air in the plane of symmetry, (u, 0, w): at the angle of attack α, at
+√(u² + w²) = Vₐ cos β, pressing with ½ρ(u² + w²)S, the book's times cos²β (1% less at β = 0.1 rad),
+with q̂ made dimensionless by that speed. At β = 0 nothing changes. The side force and the rolling
+and yawing moments keep all of the air. The parasitic drag of the fuselage, which in truth feels all
+of the air, now feels only that in the plane: moving sideways it is held back by its C_Yβ β alone.
+Pinned by the forces at β = 0.3 against cos²β of the book's, and by a hair of air either way while
+moving sideways.
+
 **Slow flight** (`:709`, `:760-775`). The reference uses the aerodynamics only above 2 m/s; below,
 only the propeller's thrust (none at a throttle under 0.01) and no moment at all. Here there is no
-switch: the forces go with Vₐ², the rates' terms with Vₐ once multiplied out, α is 0 standing still,
-and β is atan2(v, √(u² + w²)) where asin(v / Vₐ) would be 0/0. Pinned standing still (nothing,
+switch: the forces go with the speed squared, a rate made dimensionless is 0 where its speed is
+nothing, as the pressure it multiplies is then, α is 0 standing still, and β is atan2(v, √(u² + w²))
+where asin(v / Vₐ) would be 0/0. Pinned standing still (nothing,
 whatever it turns at), barely moving (finite and tiny), tail first, falling flat, and over 20 000
 random flows and 20 000 random steps, none of which make a number that is not one.
 
@@ -466,7 +517,15 @@ airframe. The sign matters little here: linearised at 20 m/s (in a prototype of 
 apart from it, in Python, and not part of the crate), the spiral is the same either way, and the
 Dutch roll has a period of 0.77 s and ζ = 0.27 with −0.06, against 0.80 s and 0.33 with +0.06.
 
-**Trim** is new: the reference's file has none.
+**Trim** is new: the reference's file has none. It takes gravity from whoever calls it, as a model
+here carries none of its own. A balance at or past either stall angle is refused: past the stall the
+plate's lift grows again, so a test of the lift's slope, as it was, let through a balance at 53° that
+the propeller holds up, found with the Anaconda's XFLR5 pitching coefficients at 8 m/s.
+
+**Settings that make no sense are refused**, each with its reason: stall angles of a right angle or
+more either way, a negative stall angle that is not negative, a negative parasitic drag, an Oswald
+factor outside (0, 1], whose 1 is the elliptic wing's least drag of making lift, and a surface's most
+deflection of a right angle or more.
 
 Left out of the reference as its own machinery: the mixer and the PWM it unmixes (`:606-631`), the
 parameter callbacks, and the time stamp. Wind (`:666-675`) is left out, for now.
