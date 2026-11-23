@@ -85,6 +85,99 @@ fn a_box_dropped_onto_the_ground_comes_to_rest_does_not_sink_and_feels_one_g_upw
 }
 
 #[test]
+fn a_box_resting_on_another_feels_one_g_as_the_one_under_it_does() {
+    // rapier's single pass over each contact leaves the upper box many m/s² from one g.
+    for rate in [100.0, 400.0] {
+        let mut world = World::new(1.0 / rate);
+        let under = world.add(&quad(), at(0.0, 0.0, -0.1));
+        // A centimetre above where it rests on the other, 0.1 + 0.2 m up.
+        let over = world.add(&quad(), at(0.0, 0.0, -0.31));
+        let second = rate as usize;
+        for _ in 0..second {
+            world.step();
+        }
+        for _ in 0..second {
+            world.step();
+            for (body, centre) in [(under, -0.1), (over, -0.3)] {
+                let resting = motion(&world, body);
+                let error = resting.specific_force - DVec3::new(0.0, 0.0, -G);
+                assert!(error.length() < 1e-3, "{} at {rate} Hz, {centre} m", resting.specific_force);
+                // Landing, the upper one may slide a little on the other.
+                assert!((resting.position - DVec3::new(0.0, 0.0, centre)).length() < 1e-3, "{}", resting.position);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_body_goes_as_fast_as_it_is_pushed_to() {
+    // rapier would hold every body to 400 m/s.
+    let settings = double_integrator::Settings::default();
+    let mut world = World::new(DT);
+    let body = world.add(&double_integrator::blueprint(&settings).unwrap(), at(0.0, 0.0, -10.0));
+    let told = double_integrator::Command { linear: DVec3::new(100.0, 0.0, 0.0), angular: DVec3::ZERO };
+    for _ in 0..2400 {
+        world.actuate(body, &double_integrator::drive(&settings, &motion(&world, body), Some(&told)));
+        world.step();
+    }
+    let fast = motion(&world, body);
+    assert!((fast.velocity.x - 600.0).abs() < 1e-6, "{} after 6 s at 100 m/s²", fast.velocity);
+    assert!((fast.specific_force - DVec3::new(100.0, 0.0, -G)).length() < 1e-6, "{}", fast.specific_force);
+}
+
+/// A world with a body of `blueprint` that has rested on the ground for a second, and has just
+/// been made again from `remade`.
+fn landed_then_remade(blueprint: &Blueprint, remade: &Blueprint) -> (World, Handle) {
+    let mut world = World::new(DT);
+    let body = world.add(blueprint, at(0.0, 0.0, 0.0));
+    for _ in 0..400 {
+        world.step();
+    }
+    world.remake(body, remade);
+    (world, body)
+}
+
+#[test]
+fn a_landed_body_made_taller_rests_on_the_ground_and_feels_one_g() {
+    let taller = multirotor::Settings { size: [0.74, 0.74, 0.6], ..Default::default() };
+    let (mut world, body) = landed_then_remade(&quad(), &multirotor::blueprint(&taller).unwrap());
+    // Half its new height up, at once.
+    assert!((motion(&world, body).position.z + 0.3).abs() < 1e-9, "{}", motion(&world, body).position);
+    for _ in 0..400 {
+        world.step();
+        let resting = motion(&world, body);
+        assert!((resting.specific_force - DVec3::new(0.0, 0.0, -G)).length() < 1e-3, "{}", resting.specific_force);
+        assert!(resting.velocity.length() < 1e-6, "{}", resting.velocity);
+    }
+}
+
+#[test]
+fn a_unicycle_made_taller_rests_on_the_ground() {
+    let low = unicycle::blueprint(&unicycle::Settings::default()).unwrap();
+    let tall = unicycle::Settings { size: [0.6, 0.4, 0.6], ..Default::default() };
+    let (mut world, body) = landed_then_remade(&low, &unicycle::blueprint(&tall).unwrap());
+    for _ in 0..10 {
+        world.step();
+        assert_eq!(motion(&world, body).position, DVec3::new(0.0, 0.0, -0.3));
+    }
+}
+
+#[test]
+fn a_landed_body_made_heavier_feels_one_g_throughout() {
+    let heavier = multirotor::Settings { mass: 4.0, ..Default::default() };
+    let (mut world, body) = landed_then_remade(&quad(), &multirotor::blueprint(&heavier).unwrap());
+    for step in 0..400 {
+        world.step();
+        let resting = motion(&world, body);
+        // rapier starts each contact from the push it took the step before, for the lighter body,
+        // and closes on the heavier one's within two steps. Made again from nothing, the contact
+        // started from no push at all, and the body felt 0.3 m/s² from one g.
+        let bound = if step < 2 { 1e-2 } else { 1e-3 };
+        assert!((resting.specific_force - DVec3::new(0.0, 0.0, -G)).length() < bound, "{}", resting.specific_force);
+    }
+}
+
+#[test]
 fn a_box_pushed_along_the_ground_holds_or_slides_by_its_own_friction() {
     // The default multirotor's friction is 0.5: against the ground, a push of more than half its
     // weight slides it, at the push less half its weight over its mass.
