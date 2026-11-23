@@ -71,6 +71,20 @@ fn hearing_nothing_it_stops_accelerating_and_keeps_its_velocity() {
 }
 
 #[test]
+fn a_command_with_a_part_that_is_not_a_number_is_no_command() {
+    let moving = Motion { velocity: DVec3::new(3.0, 0.0, -1.0), ..Motion::default() };
+    let nothing = double_integrator::drive(&settings(), &moving, None);
+    for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        for command in [
+            Command { linear: DVec3::new(bad, 1.0, 0.0), angular: DVec3::ZERO },
+            Command { linear: DVec3::Y, angular: DVec3::new(0.0, bad, 0.0) },
+        ] {
+            assert_eq!(double_integrator::drive(&settings(), &moving, Some(&command)), nothing, "{command:?}");
+        }
+    }
+}
+
+#[test]
 fn it_is_a_weightless_free_ball() {
     let blueprint = double_integrator::blueprint(&settings()).unwrap();
     assert_eq!(blueprint.freedom, Freedom::Free);

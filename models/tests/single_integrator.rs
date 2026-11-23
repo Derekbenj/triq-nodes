@@ -16,6 +16,18 @@ fn hearing_nothing_it_stands_still() {
 }
 
 #[test]
+fn a_command_with_a_part_that_is_not_a_number_is_no_command() {
+    for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        for command in [
+            Command { linear: DVec3::new(1.0, bad, 0.0), angular: DVec3::ZERO },
+            Command { linear: DVec3::X, angular: DVec3::new(0.0, 0.0, bad) },
+        ] {
+            assert_eq!(single_integrator::drive(Some(&command)), single_integrator::drive(None), "{command:?}");
+        }
+    }
+}
+
+#[test]
 fn moved_at_what_it_asks_it_is_where_it_started_plus_velocity_times_time() {
     // Steps of an eighth of a second and velocities in quarters: every sum is exact in binary.
     let command = Command { linear: DVec3::new(1.5, -0.25, 0.5), angular: DVec3::ZERO };
