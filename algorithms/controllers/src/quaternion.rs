@@ -14,6 +14,10 @@
 //! body's axes. With R and R_d the body's and the reference's attitudes, those rates are
 //! ω_r = RᵀR_d ω_d, and as Ṙ = R[ω]× and Ṙ_d ω_d = R_d(ω_d × ω_d) = 0,
 //! ω̇_r = RᵀR_d α_d − ω × ω_r. So on the reference, the body turns exactly as it does.
+mod node;
+
+pub use node::{QuaternionNode, QuaternionPorts};
+
 use crate::cascade::hold;
 use crate::{Pid, PidGains};
 use glam::{DMat3, DQuat, DVec3};

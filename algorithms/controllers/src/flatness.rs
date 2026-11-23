@@ -20,6 +20,10 @@
 //! the heading than any other: a body pitched a quarter turn along its heading. There it
 //! refuses, and sends nothing. Near them the rates grow as one over the thrust, and as one over
 //! the sine of the angle between the down axis and the heading.
+mod node;
+
+pub use node::{FlatnessNode, FlatnessPorts};
+
 use crate::PidGains;
 use crate::follower::position::{self, Body, Position, check_trajectory};
 use glam::{DMat3, DQuat, DVec3};

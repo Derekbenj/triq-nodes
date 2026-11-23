@@ -13,7 +13,10 @@
 //! damped by how far its rate is from the trajectory's, plus that rate, is how fast the heading
 //! is to turn, which becomes a yaw rate about the body's own down. It sends the cascade the mode
 //! `ATTITUDE_YAW_RATE_THRUST`.
+mod node;
 pub(crate) mod position;
+
+pub use node::{FollowerNode, FollowerPorts};
 
 use crate::cascade::nearest;
 use crate::{Pid, PidGains};
