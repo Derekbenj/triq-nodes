@@ -14,6 +14,7 @@ pub struct Settings {
 }
 
 impl Default for Settings {
+    /// A ball of 1 kg, 20 cm across: chosen here.
     fn default() -> Self {
         Self { mass: 1.0, radius: 0.1 }
     }
@@ -42,9 +43,10 @@ pub fn blueprint(settings: &Settings) -> Result<Blueprint, String> {
 }
 
 /// The force and torque that give the acceleration it is told, or none if it has heard
-/// nothing lately.
+/// nothing lately. A command with a part that is not a number is no command.
 pub fn drive(settings: &Settings, motion: &Motion, command: Option<&Command>) -> Actuation {
-    let Command { linear, angular } = command.copied().unwrap_or_default();
+    let finite = |command: &&Command| command.linear.is_finite() && command.angular.is_finite();
+    let Command { linear, angular } = command.filter(finite).copied().unwrap_or_default();
     Actuation::Wrench(Wrench {
         // The acceleration is along the world's axes, and the force along the body's.
         force: motion.attitude.inverse() * (settings.mass * linear),

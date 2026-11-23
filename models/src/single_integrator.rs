@@ -12,6 +12,7 @@ pub struct Settings {
 }
 
 impl Default for Settings {
+    /// A ball 20 cm across: a size chosen here.
     fn default() -> Self {
         Self { radius: 0.1 }
     }
@@ -42,8 +43,10 @@ pub fn blueprint(settings: &Settings) -> Result<Blueprint, String> {
     .checked()
 }
 
-/// The velocity it is told, or standing still if it has heard nothing lately.
+/// The velocity it is told, or standing still if it has heard nothing lately. A command with a
+/// part that is not a number is no command.
 pub fn drive(command: Option<&Command>) -> Actuation {
-    let Command { linear, angular } = command.copied().unwrap_or_default();
+    let finite = |command: &&Command| command.linear.is_finite() && command.angular.is_finite();
+    let Command { linear, angular } = command.filter(finite).copied().unwrap_or_default();
     Actuation::Velocity { linear, angular }
 }
