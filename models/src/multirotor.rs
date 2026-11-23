@@ -35,9 +35,10 @@ pub struct Settings {
     pub time_constant: f64,
     /// Kilograms a cubic metre.
     pub air_density: f64,
-    /// The body's drag is ½ ρ C_d A |v| v against its motion through the air, with this C_d and
-    /// this A, in square metres.
+    /// The body's drag coefficient C_d: its drag is ½ ρ C_d A |v| v against its motion through
+    /// the air.
     pub drag_coefficient: f64,
+    /// Square metres: the area A it meets the air with.
     pub area: f64,
     /// Seconds a metre: the rotors' drag is their thrust times this times the body's speed
     /// across their discs, against it.
@@ -67,18 +68,30 @@ impl Default for Settings {
             drag_coefficient: 2.05,
             area: 0.04,
             induced_drag: 0.05,
-            // Wide enough for 0.381 m propellers at the ends of the arms.
+            // Chosen here, as the reference has none: wide enough for 0.381 m propellers at the
+            // ends of the arms.
             size: [0.74, 0.74, 0.2],
         }
     }
 }
 
-/// What a multirotor remembers from one step to the next.
-#[derive(Debug, Clone, Default, PartialEq)]
+/// What a multirotor remembers from one step to the next, made for its settings. A state is
+/// used with the settings it was made from: other settings need a state of their own.
+#[derive(Debug, Clone, PartialEq)]
 pub struct State {
     /// How fast each rotor turns, in radians a second, in the order of the settings' rotors.
-    /// What is missing is a rotor at rest.
     pub speeds: Vec<f64>,
+    /// How the settings' rotors share out a wrench.
+    allocation: Allocation,
+}
+
+impl State {
+    /// A multirotor with every rotor stopped, or why these settings cannot be one: the reasons
+    /// `blueprint` gives.
+    pub fn new(settings: &Settings) -> Result<Self, String> {
+        blueprint(settings)?;
+        Ok(Self { speeds: vec![0.0; settings.rotors.len()], allocation: Allocation::new(settings)? })
+    }
 }
 
 /// What a multirotor is told: a wrench, a throttle for each rotor, both, or neither.
@@ -86,8 +99,9 @@ pub struct State {
 pub struct Command<'a> {
     /// What its rotors are to make, on top of what the throttles make.
     pub wrench: Option<Wrench>,
-    /// From 0, which stops a rotor, to 1, which is its top speed, in the order of the settings'
-    /// rotors. A rotor with none is stopped.
+    /// From 0, which asks a rotor for nothing, to 1, which asks for its top speed, in the order
+    /// of the settings' rotors. A throttle that is not a number, or none at all, is 0: that
+    /// rotor makes only what the wrench asks of it.
     pub rotors: Option<&'a [f64]>,
 }
 
@@ -129,29 +143,24 @@ pub fn blueprint(settings: &Settings) -> Result<Blueprint, String> {
 }
 
 /// The wrench on a multirotor that moves as `motion` does, over a step of `dt` in which its
-/// rotors follow `command`.
+/// rotors follow `command`. `state` was made from `settings`.
 ///
 /// Throttles are thrusts to start from, the wrench is shared out on top of them, each rotor
 /// closes on the speed that makes its share, and what the rotors then make, with the drag of
 /// still air, is the wrench.
 pub fn step(settings: &Settings, state: &mut State, motion: &Motion, command: &Command, dt: f64) -> Actuation {
     let (thrust_constant, top_speed) = (settings.thrust_constant, settings.top_speed);
-    state.speeds.resize(settings.rotors.len(), 0.0);
     let throttles = command.rotors.unwrap_or_default();
     let base: Vec<f64> = (0..settings.rotors.len())
         .map(|index| {
-            let throttle = throttles.get(index).copied().unwrap_or(0.0).clamp(0.0, 1.0);
-            thrust_constant * (throttle * top_speed).powi(2)
+            let throttle = throttles.get(index).copied().filter(|throttle| throttle.is_finite()).unwrap_or(0.0);
+            thrust_constant * (throttle.clamp(0.0, 1.0) * top_speed).powi(2)
         })
         .collect();
-    let thrusts = match Allocation::new(settings) {
-        Ok(allocation) => allocation.thrusts(&base, command.wrench.as_ref()),
-        // Rotors that `blueprint` refuses cannot share out a wrench: they do as their throttles say.
-        Err(_) => base,
-    };
+    let thrusts = state.allocation.thrusts(&base, command.wrench.as_ref());
     let mut made = Wrench::default();
     for ((rotor, speed), thrust) in settings.rotors.iter().zip(&mut state.speeds).zip(thrusts) {
-        // The speed that makes this thrust: the throttle √(t / k_T) / ω_max, times ω_max.
+        // A rotor makes thrust t at the speed √(t / k_T).
         *speed = rotor::lag(*speed, (thrust / thrust_constant).sqrt(), settings.time_constant, dt);
         let pushed = rotor::wrench(rotor, *speed, thrust_constant, settings.torque_constant);
         made.force += pushed.force;
