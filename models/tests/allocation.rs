@@ -165,7 +165,7 @@ fn most(settings: &Settings) -> f64 {
 }
 
 #[test]
-fn a_roll_that_only_fits_with_the_yaw_asked_beside_it_is_made_whole() {
+fn a_pitch_that_only_fits_with_the_yaw_asked_beside_it_is_made_whole() {
     // On the default quad, from thrusts (8, 28, 8, 28), asked for what takes them to
     // (30, 10, 10, 30): 2 more on each, a pitch of 10 (1, -1, -1, 1) and a yaw of 10
     // (1, -1, 1, -1), which takes away the yaw of the thrusts it starts from. Without that yaw
