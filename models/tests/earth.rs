@@ -4,7 +4,7 @@ use glam::DVec3;
 use serde::Deserialize;
 use serde::de::value::{Error as ValueError, MapDeserializer};
 use std::f64::consts::{PI, TAU};
-use triq_models::earth::{Origin, Place};
+use triq_models::earth::{self, Origin, Place};
 
 /// WGS84's semi-major axis, the radius of its equator, in metres (NIMA TR8350.2, table 3.1).
 const SEMI_MAJOR_AXIS: f64 = 6_378_137.0;
@@ -259,4 +259,78 @@ fn the_flat_map_strays_from_the_exact_ellipsoid_as_its_doc_says() -> Result<(), 
         }
     }
     Ok(())
+}
+
+#[test]
+fn at_sea_level_the_air_is_the_standards() -> Result<(), String> {
+    // The International Standard Atmosphere's sea level, as the U.S. Standard Atmosphere, 1976
+    // also defines it: 288.15 K, 101 325 Pa, and a density of 1.2250 kg/m³.
+    let air = earth::air(0.0)?;
+    assert_eq!(air.temperature, 288.15);
+    assert_eq!(air.pressure, 101_325.0);
+    assert!((air.density - 1.2250).abs() <= 0.000_05, "{air:?}");
+    Ok(())
+}
+
+#[test]
+fn the_air_cools_six_and_a_half_kelvin_for_every_kilometre_up() -> Result<(), String> {
+    // The standard troposphere's lapse rate, 6.5 K/km, from 288.15 K at sea level.
+    for (altitude, kelvin) in [(-1000.0, 294.65), (1000.0, 281.65), (5000.0, 255.65), (11_000.0, 216.65)] {
+        let air = earth::air(altitude)?;
+        assert!((air.temperature - kelvin).abs() < 1e-9, "{air:?} at {altitude} m");
+    }
+    Ok(())
+}
+
+#[test]
+fn at_the_top_of_the_troposphere_the_air_is_as_the_standard_tabulates() -> Result<(), String> {
+    // The U.S. Standard Atmosphere, 1976, at the base of its second layer, 11 km of geopotential
+    // altitude: 216.65 K, 22 632.06 Pa and 0.36392 kg/m³.
+    let air = earth::air(11_000.0)?;
+    assert!((air.temperature - 216.65).abs() < 1e-9, "{air:?}");
+    assert!((air.pressure - 22_632.06).abs() <= 0.01, "{air:?}");
+    assert!((air.density - 0.363_92).abs() <= 0.000_005, "{air:?}");
+    Ok(())
+}
+
+#[test]
+fn the_standard_pressure_levels_are_at_the_heights_the_icao_atmosphere_gives() -> Result<(), String> {
+    // The heights of the standard pressure levels in the ICAO standard atmosphere, as weather
+    // charts use them, rounded to the metre. Worked by hand from (T₀/L)(1 - (p/p₀)^(RL/gM)) they
+    // are 110.88, 1457.30, 3012.18, 5574.44 and 9163.96 m.
+    for (pressure, metres) in
+        [(100_000.0, 111.0), (85_000.0, 1457.0), (70_000.0, 3012.0), (50_000.0, 5574.0), (30_000.0, 9164.0)]
+    {
+        let altitude = earth::pressure_altitude(pressure)?;
+        assert!((altitude - metres).abs() <= 0.5, "{pressure} Pa is at {altitude} m, not {metres} m");
+    }
+    Ok(())
+}
+
+#[test]
+fn the_altitude_at_a_pressure_is_where_the_air_has_that_pressure() -> Result<(), String> {
+    for step in 0..=64 {
+        let altitude = -5000.0 + 250.0 * f64::from(step);
+        let back = earth::pressure_altitude(earth::air(altitude)?.pressure)?;
+        assert!((back - altitude).abs() < 1e-6, "{altitude} m came back as {back} m");
+    }
+    Ok(())
+}
+
+#[test]
+fn air_outside_the_troposphere_is_refused() {
+    // The troposphere's formula ends at 11 km, and the standard's tables start 5 km below sea level.
+    for altitude in [11_000.1, -5000.1, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        assert!(earth::air(altitude).is_err(), "{altitude} m");
+    }
+    assert!(earth::air(11_000.0).is_ok());
+    assert!(earth::air(-5000.0).is_ok());
+}
+
+#[test]
+fn a_pressure_the_troposphere_does_not_have_is_refused() {
+    // 22 000 Pa is above 11 km, and 180 000 Pa is more than 5 km below sea level (177 693 Pa).
+    for pressure in [22_000.0, 180_000.0, 0.0, -1.0, f64::NAN, f64::INFINITY] {
+        assert!(earth::pressure_altitude(pressure).is_err(), "{pressure} Pa");
+    }
 }
