@@ -13,7 +13,7 @@
 //! | `image.rs` | [`Frame`]: what a camera's picture is, beside its pixels |
 //! | `depth.rs` | [`Depth`]: what a depth map is, beside its metres |
 //! | `motion.rs` | [`Motion`], and [`Mounts`]: how a body moves, and how each place on it where sensors and cameras sit moves with it |
-//! | `body.rs` | [`Body`]: one of the bodies a physics world lists |
+//! | `body.rs` | [`Body`], and [`World`]: one of the bodies a physics world lists, and what the list is beside them |
 //! | `command.rs` | [`Velocity`], [`Acceleration`], [`Drive`], [`Surfaces`], [`Wrench`], [`Rotors`]: what a body is driven by. [`ControlCommand`], [`AttitudeCommand`]: what a controller is to hold |
 //! | `sensor.rs` | [`Imu`], [`Gnss`], [`Barometer`], [`Magnetometer`]: what a vehicle's sensors read |
 //! | `estimate.rs` | [`EstimatorStatus`]: how an estimator is doing |
@@ -35,7 +35,7 @@ mod path;
 mod pose;
 mod sensor;
 
-pub use body::{Body, shapes};
+pub use body::{Body, World, shapes};
 pub use command::{
     Acceleration, AttitudeCommand, AttitudeReference, ControlCommand, Drive, ROTORS, Rotors, Surfaces, Velocity,
     Wrench, modes,
@@ -55,7 +55,7 @@ pub use path::{Mission, Navigation, Trajectory, Waypoint, phases};
 pub use pose::Pose;
 #[cfg(feature = "views")]
 pub use pose::{POSE_VIEW, PoseViews, pose_view};
-pub use sensor::{Barometer, Gnss, Imu, Magnetometer};
+pub use sensor::{Barometer, Gnss, Imu, Magnetometer, fixes};
 
 /// Add every view there is here to a window of views. A crate adds the views
 /// of the messages it sends and hears, each by its own call; this is for a

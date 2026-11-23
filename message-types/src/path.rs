@@ -13,7 +13,7 @@ pub struct Waypoint {
     pub position: [f64; 3],
     /// Which way to face on arriving.
     pub yaw: f64,
-    /// Metres per second: the fastest to fly on the way here.
+    /// Metres per second: the fastest to fly on the way here. More than zero.
     pub speed: f64,
     /// How long to stay before going on.
     pub hold_seconds: f64,
@@ -26,7 +26,7 @@ pub struct Waypoint {
 #[repr(C)]
 #[type_name("Mission")]
 pub struct Mission {
-    /// Counts the changes to the mission. One with a revision already heard is the same mission again.
+    /// Counts the changes to the mission. One with the revision of the last heard is that mission again.
     pub revision: u64,
     /// After the last waypoint, go to the first again.
     pub repeat: bool,
@@ -34,8 +34,12 @@ pub struct Mission {
 
 /// Where a vehicle should be at one moment, and how that is changing.
 ///
-/// Each line is the rate of change of the one above it. A path that is not smooth enough to
-/// have a jerk or a snap leaves them zero.
+/// Velocity is how fast position changes, acceleration how fast velocity does, and so on to
+/// snap; yaw rate and yaw acceleration are the same for yaw. A path that is not smooth enough
+/// to have a jerk or a snap leaves them zero.
+///
+/// A path manager sends one for every motion it hears, while it has somewhere to fly or to
+/// stay. With nothing to fly it sends none, and whoever follows it stops when they stop coming.
 #[derive(Debug, Clone, Copy, Default, PartialEq, ZeroCopySend, Fields)]
 #[repr(C)]
 #[type_name("Trajectory")]
@@ -63,10 +67,13 @@ pub mod phases {
     pub const HOLDING: u32 = 2;
     /// On the way home.
     pub const RETURNING: u32 = 3;
+    /// Coming down to the ground.
     pub const LANDING: u32 = 4;
+    /// On the ground, with nothing more to do.
     pub const LANDED: u32 = 5;
     /// Not in command of the vehicle.
     pub const WAITING: u32 = 6;
+    /// Climbing from the ground to the height it takes off to.
     pub const TAKING_OFF: u32 = 7;
     /// Staying at the height it took off to, before the first waypoint.
     pub const TAKEOFF_HOLDING: u32 = 8;

@@ -15,12 +15,12 @@ by the truth the body sends or by an estimator's estimate of it.
 | `pose.rs` | 43 | `Pose`: where something is | `pose_view`: where it is, as three numbers | 54 |
 | `image.rs` | 20 | `Frame`: what a camera's picture is, beside its pixels | `frame_view`: the picture | 228 |
 | `depth.rs` | 33 | `Depth`: what a depth map is, beside its metres | `depth_view`: the map, coloured warm near and cool far | 315 |
-| `motion.rs` | 82 | `Motion`, and `Mounts`: how a body moves, and how each place on it where sensors and cameras sit moves with it | | |
-| `body.rs` | 52 | `Body`: one of the bodies a physics world lists, for whatever draws them | | |
-| `command.rs` | 196 | `Velocity`, `Acceleration`, `Drive`, `Surfaces`, `Wrench`, `Rotors`: what each kind of body is driven by. `ControlCommand`, `AttitudeCommand`: what a controller is to hold | | |
-| `sensor.rs` | 58 | `Imu`, `Gnss`, `Barometer`, `Magnetometer`: what a vehicle's sensors read | | |
-| `estimate.rs` | 23 | `EstimatorStatus`: how an estimator is doing, beside its estimate | | |
-| `path.rs` | 100 | `Waypoint`, `Mission`, `Trajectory`, `Navigation`: where a vehicle is to fly | | |
+| `motion.rs` | 83 | `Motion`, and `Mounts`: how a body moves, and how each place on it where sensors and cameras sit moves with it | | |
+| `body.rs` | 62 | `Body`, and `World`: one of the bodies a physics world lists for whatever draws them, and what the list is beside them | | |
+| `command.rs` | 218 | `Velocity`, `Acceleration`, `Drive`, `Surfaces`, `Wrench`, `Rotors`: what each kind of body is driven by. `ControlCommand`, `AttitudeCommand`: what a controller is to hold | | |
+| `sensor.rs` | 68 | `Imu`, `Gnss`, `Barometer`, `Magnetometer`: what a vehicle's sensors read | | |
+| `estimate.rs` | 28 | `EstimatorStatus`: how an estimator is doing, beside its estimate | | |
+| `path.rs` | 107 | `Waypoint`, `Mission`, `Trajectory`, `Navigation`: where a vehicle is to fly | | |
 
 ```toml
 # The messages alone: plain data, and nothing but triq is built.
@@ -37,11 +37,23 @@ Everything that moves is said the same way, so that any two nodes agree:
   and down. A height of two metres is a down of -2.
 - Lengths are metres, times seconds, angles radians, forces newtons.
 - An attitude is an x, y, z, w quaternion that turns a body's own axes into
-  the world's. A yaw is positive to the right, seen from above.
+  the world's. A yaw is positive to the right, seen from above. Where roll,
+  pitch and yaw are given as angles, yaw is about down, then pitch about the
+  right that leaves, then roll about the front that leaves.
+- A rate of turning is about the body's own axes, as a gyroscope reads it. A
+  yaw rate is that about the body's down, which is how fast yaw changes only
+  while the body is level.
+- A place is from the world's origin. An estimator is told where on the earth
+  that is, so that its estimate is from the same origin as the truth.
 - What a physics world sends has a `time`: seconds since that world started.
   What is worked out from it is given the same `time`, on through sensors,
-  estimators and controllers. So the time between two messages is the time
-  between the two motions they came from, however late either arrived.
+  estimators, controllers and what they send back to the body. So the time
+  between two messages is the time between the two motions they came from,
+  however late either arrived.
+- A node with nothing to say sends nothing: an estimator with no estimate
+  yet, a path manager with nowhere to fly, a controller with nothing to
+  hold. Whoever hears it gives up when nothing has come for a while, and so
+  on down to the body, which stops its rotors.
 
 `Pose` is older than this and says nothing of axes: whoever sends one says
 which it means. The rig of `triq-simulator-bevy` sends north, east and down.

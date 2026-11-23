@@ -8,8 +8,9 @@ use triq::prelude::*;
 /// Lengths are metres, times seconds and angles radians.
 ///
 /// A body sends one as the truth about itself, and one for each of its mounts. An estimator
-/// sends its estimate as one. So whatever hears how a body moves can hear an estimate of it
-/// instead, and the other way round.
+/// sends its estimate as one, measured from the same origin, which it is told. So whatever
+/// hears how a body moves can hear an estimate of it instead, and the other way round. An
+/// estimator that has no estimate worth flying on yet sends none.
 #[derive(Debug, Clone, Copy, PartialEq, ZeroCopySend, Fields)]
 #[repr(C)]
 #[type_name("Motion")]
@@ -18,7 +19,7 @@ pub struct Motion {
     /// motion's time, and so the time between two of them is the time between two motions,
     /// however late either arrived.
     pub time: f64,
-    /// Where it is, along the world's axes.
+    /// Where it is from the world's origin, along the world's axes.
     pub position: [f64; 3],
     /// How fast it moves over the ground, along the world's axes.
     pub velocity: [f64; 3],

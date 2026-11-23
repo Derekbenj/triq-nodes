@@ -2,6 +2,10 @@
 //!
 //! The axes are those of a [`Motion`](crate::Motion): the world's are north, east and down,
 //! and a body's own are front, right and down.
+//!
+//! Each has a `time`: that of the motion it was worked out from. So how long a loop takes to
+//! answer a motion can be read off what it sends back. What is not worked out from a motion,
+//! as when a hand on a controller drives a body, leaves it zero.
 use crate::Motion;
 use triq::prelude::*;
 
@@ -10,6 +14,7 @@ use triq::prelude::*;
 #[repr(C)]
 #[type_name("Velocity")]
 pub struct Velocity {
+    pub time: f64,
     /// Metres per second, along the world's axes.
     pub linear: [f64; 3],
     /// Radians per second, about the body's own axes.
@@ -21,6 +26,7 @@ pub struct Velocity {
 #[repr(C)]
 #[type_name("Acceleration")]
 pub struct Acceleration {
+    pub time: f64,
     /// Metres per second squared, along the world's axes.
     pub linear: [f64; 3],
     /// Radians per second squared, about the body's own axes.
@@ -32,6 +38,7 @@ pub struct Acceleration {
 #[repr(C)]
 #[type_name("Drive")]
 pub struct Drive {
+    pub time: f64,
     /// Metres per second, forward.
     pub speed: f64,
     /// Radians per second. Positive turns to the right, seen from above.
@@ -47,20 +54,25 @@ pub struct Drive {
 #[repr(C)]
 #[type_name("Surfaces")]
 pub struct Surfaces {
+    pub time: f64,
     pub aileron: f64,
     pub elevator: f64,
     pub rudder: f64,
     pub throttle: f64,
 }
 
-/// A force and a torque on a body, along and about its own axes, in newtons and newton metres.
+/// A force and a torque for a body to make with what drives it, in newtons and newton metres:
+/// the force along its own axes, and the torque about them through its centre of mass.
 ///
-/// A multirotor pushes upward, which is against its own down axis: a thrust of 30 N is the
-/// force `[0, 0, -30]`.
+/// It is what the body's rotors are to do, and nothing of what else acts on it: gravity and
+/// drag are not counted. A multirotor pushes upward, against its own down axis, so one that
+/// hovers level is asked for the force `[0, 0, -weight]`. That is all the force it can make:
+/// what is asked along its front and its right is not made. It makes all of the torque.
 #[derive(Debug, Clone, Copy, Default, PartialEq, ZeroCopySend, Fields)]
 #[repr(C)]
 #[type_name("Wrench")]
 pub struct Wrench {
+    pub time: f64,
     pub force: [f64; 3],
     pub torque: [f64; 3],
 }
@@ -73,42 +85,54 @@ pub const ROTORS: usize = 8;
 #[repr(C)]
 #[type_name("Rotors")]
 pub struct Rotors {
+    pub time: f64,
     /// How many of `throttle` are meant.
     pub count: u32,
-    /// From 0 to 1 for each rotor, in the order the body lists its rotors.
+    /// For each rotor, in the order the body lists its rotors: from 0, which stops it, to 1,
+    /// which is all it has. More throttle is never less thrust. How much thrust a throttle in
+    /// between gives is the body's own business, and its settings say.
     pub throttle: [f64; ROTORS],
 }
 
 /// What the four values of a [`ControlCommand`] mean. The numbers are those of ROScopter's
 /// `ControllerCommand`.
 ///
-/// Positions are metres and velocities metres per second along the world's axes. Angles are
-/// radians and rates radians per second. A throttle runs from 0 to 1, and the controller is
-/// told which throttle hovers. A thrust is newtons, upward.
+/// - A position is metres, and a velocity metres per second, along the world's axes.
+/// - Roll, pitch and yaw are the angles that turn the world's axes into the body's: yaw about
+///   down, then pitch about the right that leaves, then roll about the front that leaves.
+/// - A roll rate, a pitch rate and a yaw rate are radians per second about the body's own
+///   front, right and down, as its gyroscope reads them. A yaw rate is not how fast yaw
+///   changes: the two are the same only when the body is level.
+/// - A throttle runs from 0 to 1 and is thrust as a share of what the controller is told
+///   hovers: thrust is the vehicle's weight times throttle over the throttle that hovers.
+/// - A thrust is newtons, upward along the body's own axes.
 pub mod modes {
-    /// North, east, down, yaw.
+    /// North, east and down position, and yaw.
     pub const POSITION_YAW: u32 = 0;
-    /// North velocity, east velocity, down position, yaw rate.
+    /// North and east velocity, down position, and yaw rate.
     pub const VELOCITY_ALTITUDE_YAW_RATE: u32 = 1;
-    /// Front, right and down acceleration in g, along the body's heading, and yaw rate.
+    /// Acceleration to the front, to the right and down, and yaw rate. The front and the right
+    /// are level, along the body's heading. The accelerations are in g, and gravity is not
+    /// counted: all zero holds height, and a down of 1 is free fall.
     pub const ACCELERATION_YAW_RATE: u32 = 2;
-    /// North, east and down velocity, yaw rate.
+    /// North, east and down velocity, and yaw rate.
     pub const VELOCITY_YAW_RATE: u32 = 3;
-    /// North, east, down velocity, yaw.
+    /// North and east position, down velocity, and yaw.
     pub const POSITION_VERTICAL_VELOCITY_YAW: u32 = 4;
-    /// Roll, pitch, yaw, throttle.
+    /// Roll, pitch, yaw, and throttle.
     pub const ATTITUDE_YAW_THROTTLE: u32 = 5;
-    /// Roll, pitch, yaw rate, throttle.
+    /// Roll, pitch, yaw rate, and throttle.
     pub const ATTITUDE_YAW_RATE_THROTTLE: u32 = 6;
-    /// Roll rate, pitch rate, yaw rate, throttle.
+    /// Roll rate, pitch rate, yaw rate, and throttle.
     pub const BODY_RATES_THROTTLE: u32 = 7;
-    /// Roll, pitch and yaw torque in newton metres, thrust.
+    /// Torque about the body's front, right and down in newton metres, and thrust: what a
+    /// [`Wrench`](super::Wrench) says, passed through. ROScopter has its mixer's inputs here.
     pub const WRENCH: u32 = 8;
-    /// Roll, pitch, yaw, thrust.
+    /// Roll, pitch, yaw, and thrust.
     pub const ATTITUDE_YAW_THRUST: u32 = 9;
-    /// Roll, pitch, yaw rate, thrust.
+    /// Roll, pitch, yaw rate, and thrust.
     pub const ATTITUDE_YAW_RATE_THRUST: u32 = 10;
-    /// Roll rate, pitch rate, yaw rate, thrust.
+    /// Roll rate, pitch rate, yaw rate, and thrust.
     pub const BODY_RATES_THRUST: u32 = 11;
 
     const NAMES: [&str; 12] = [
@@ -137,7 +161,6 @@ pub mod modes {
 #[repr(C)]
 #[type_name("ControlCommand")]
 pub struct ControlCommand {
-    /// The time of the motion this was worked out from.
     pub time: f64,
     /// One of [`modes`].
     pub mode: u32,
@@ -171,7 +194,6 @@ pub struct AttitudeReference {
 #[repr(C)]
 #[type_name("AttitudeCommand")]
 pub struct AttitudeCommand {
-    /// The time of the motion this was worked out from.
     pub time: f64,
     pub reference: AttitudeReference,
     /// An x, y, z, w quaternion that turns the axes to aim for into the world's.

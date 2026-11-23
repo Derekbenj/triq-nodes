@@ -13,8 +13,18 @@ pub struct Imu {
     /// What the accelerometer feels, in metres per second squared along the sensor's axes: its
     /// acceleration less gravity's. Level and at rest that is `[0, 0, -9.81]`.
     pub acceleration: [f64; 3],
-    /// How fast the gyroscope turns, in radians per second about the sensor's axes.
+    /// How fast the sensor turns, as its gyroscope reads it: radians per second about the sensor's axes.
     pub angular_rate: [f64; 3],
+}
+
+/// How good a satellite fix is: the numbers [`Gnss::fix`] may be.
+pub mod fixes {
+    /// No fix: where the receiver says it is means nothing.
+    pub const NONE: u32 = 0;
+    /// A fix without height.
+    pub const FLAT: u32 = 2;
+    /// A fix with height.
+    pub const FULL: u32 = 3;
 }
 
 /// What a satellite receiver reads.
@@ -31,7 +41,7 @@ pub struct Gnss {
     pub altitude: f64,
     /// Metres per second, north, east and down.
     pub velocity: [f64; 3],
-    /// How good the fix is: 0 for none, 2 for a fix without height, 3 for one with it.
+    /// One of [`fixes`].
     pub fix: u32,
 }
 

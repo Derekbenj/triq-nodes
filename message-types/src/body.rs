@@ -13,9 +13,10 @@ pub mod shapes {
 
 /// One body of a physics world: what it is called, what it looks like and where it is.
 ///
-/// A world sends all of its bodies as one list, `[Body]`, each time it steps. Whatever draws
-/// them draws those in the newest list: a body that is new to the list has been made, and one
-/// that is gone from it has been removed. The axes are those of a [`Motion`].
+/// A world sends all of its bodies as one list, `[Body]`, with a [`World`] beside it, each
+/// time it steps. Whatever draws them draws those in the newest list: a body that is new to
+/// the list has been made, and one that is gone from it has been removed. The axes are those
+/// of a [`Motion`], and the place is from the world's origin.
 #[derive(Debug, Clone, Copy, PartialEq, ZeroCopySend, Fields)]
 #[repr(C)]
 #[type_name("Body")]
@@ -43,6 +44,15 @@ impl Body {
         let length = self.name.iter().position(|byte| *byte == 0).unwrap_or(self.name.len());
         std::str::from_utf8(&self.name[..length]).unwrap_or_default()
     }
+}
+
+/// What a world's list of bodies is, beside the bodies.
+#[derive(Debug, Clone, Copy, Default, PartialEq, ZeroCopySend, Fields)]
+#[repr(C)]
+#[type_name("World")]
+pub struct World {
+    /// Seconds since the world started: when the bodies were where the list says.
+    pub time: f64,
 }
 
 impl Default for Body {

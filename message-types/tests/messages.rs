@@ -1,10 +1,10 @@
 //! What the messages can tell about themselves. No runtime involved.
 use std::f32::consts::FRAC_PI_2;
-use triq_message_types::MOUNTS;
+use std::mem::size_of;
 use triq_message_types::{
-    Acceleration, AttitudeCommand, Barometer, Body, ControlCommand, Depth, Drive, EstimatorStatus, Frame, Gnss, Imu,
-    Magnetometer, Mission, Motion, Mounts, Navigation, Pose, Rotors, Surfaces, Trajectory, Velocity, Waypoint, Wrench,
-    XboxState, buttons, modes, phases, shapes,
+    Acceleration, AttitudeCommand, AttitudeReference, Barometer, Body, ControlCommand, Depth, Drive, EstimatorStatus,
+    Frame, Gnss, Imu, MOUNTS, Magnetometer, Mission, Motion, Mounts, Navigation, Pose, Rotors, Surfaces, Trajectory,
+    Velocity, Waypoint, World, Wrench, XboxState, buttons, fixes, modes, phases, shapes,
 };
 
 fn close(a: [f32; 3], b: [f32; 3]) -> bool {
