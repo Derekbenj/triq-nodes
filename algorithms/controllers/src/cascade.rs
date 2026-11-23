@@ -15,6 +15,7 @@ mod node;
 
 pub use node::{CascadeNode, CascadePorts};
 
+use crate::pid::shown;
 use crate::{Pid, PidGains};
 use glam::{DMat3, DQuat, DVec3};
 use serde::{Deserialize, Serialize};
@@ -102,13 +103,13 @@ impl CascadeSettings {
         if !positive(mass) || !positive(gravity) || !(mass * gravity).is_finite() {
             return Err(format!("mass is {mass} kg and gravity {gravity} m/s²: each must be more than 0"));
         }
-        let loops = [
+        let named = [
             ("position", &self.position),
             ("velocity", &self.velocity),
             ("attitude", &self.attitude),
             ("rates", &self.rates),
         ];
-        for (name, gains) in loops {
+        for (name, gains) in named {
             for (axis, gains) in gains.iter().enumerate() {
                 gains.check().map_err(|problem| format!("{name}[{axis}]: {problem}"))?;
             }
@@ -131,8 +132,49 @@ impl CascadeSettings {
         if !(self.timeout.is_finite() && self.timeout >= 0.0) {
             return Err(format!("timeout is {} s: it must be 0 or more", self.timeout));
         }
-        Ok(())
+        self.held().map(|_| ())
     }
+
+    /// The velocity, attitude and rate loops, each held to what comes after it can make.
+    ///
+    /// Nothing is added to what these loops ask for before it is limited: the velocity loops'
+    /// acceleration by the tilt and thrust it takes, the others' torque by `max_torque`. So that
+    /// limit is the loop's own, and the loop knows when it is there and does not learn past it.
+    /// The tilt is that of a level acceleration, ±tan of the smaller `max_angle` in g either way
+    /// across, and the thrust that of a level body, from 1 − `max_throttle`/`equilibrium_throttle`
+    /// to 1 − `min_throttle`/`equilibrium_throttle` g down.
+    fn held(&self) -> Result<[[PidGains; 3]; 3], String> {
+        let tilt = self.max_angle[0].min(self.max_angle[1]).tan();
+        let level = |throttle: f64| 1.0 - throttle / self.equilibrium_throttle;
+        let thrust = (level(self.max_throttle), level(self.min_throttle));
+        let velocity = [
+            hold("velocity[0]", self.velocity[0], (-tilt, tilt), "g that the tilt allows")?,
+            hold("velocity[1]", self.velocity[1], (-tilt, tilt), "g that the tilt allows")?,
+            hold("velocity[2]", self.velocity[2], thrust, "g that the throttle limits make level")?,
+        ];
+        let torque = |name: &str, gains: &[PidGains; 3]| -> Result<[PidGains; 3], String> {
+            let [front, right, down] = [0, 1, 2].map(|axis| {
+                let limit = self.max_torque[axis];
+                hold(&format!("{name}[{axis}]"), gains[axis], (-limit, limit), "N m of max_torque")
+            });
+            Ok([front?, right?, down?])
+        };
+        Ok([velocity, torque("attitude", &self.attitude)?, torque("rates", &self.rates)?])
+    }
+}
+
+/// `gains`, held within `least..=most`; refused by `name` if its own limits leave nothing of them.
+fn hold(name: &str, gains: PidGains, (least, most): (f64, f64), what: &str) -> Result<PidGains, String> {
+    let min = gains.min.map_or(least, |min| min.max(least));
+    let max = gains.max.map_or(most, |max| max.min(most));
+    if min > max {
+        let (typed_min, typed_max) = (shown(gains.min), shown(gains.max));
+        let [least, most] = [least, most].map(|limit| (limit * 1000.0).round() / 1000.0);
+        return Err(format!(
+            "{name}: its min of {typed_min} and max of {typed_max} leave nothing of the {least} to {most} {what}"
+        ));
+    }
+    Ok(PidGains { min: Some(min), max: Some(max), ..gains })
 }
 
 /// The loops of one vehicle, and the arithmetic between them.
@@ -152,24 +194,15 @@ pub struct Cascade {
 impl Cascade {
     pub fn new(settings: CascadeSettings) -> Result<Self, String> {
         settings.check()?;
-        let loops = |gains: [PidGains; 3]| -> Result<[Pid; 3], String> {
+        let three = |gains: [PidGains; 3]| -> Result<[Pid; 3], String> {
             Ok([Pid::new(gains[0])?, Pid::new(gains[1])?, Pid::new(gains[2])?])
         };
-        // Nothing is added to the torque the attitude and rate loops ask for, so the torque limit
-        // is their own: each then knows when it is at the limit, and does not learn past it.
-        let within_torque = |gains: [PidGains; 3]| {
-            let limit = settings.max_torque;
-            [0, 1, 2].map(|axis| PidGains {
-                min: Some(gains[axis].min.map_or(-limit[axis], |min| min.max(-limit[axis]))),
-                max: Some(gains[axis].max.map_or(limit[axis], |max| max.min(limit[axis]))),
-                ..gains[axis]
-            })
-        };
+        let [velocity, attitude, rates] = settings.held()?;
         Ok(Self {
-            position: loops(settings.position)?,
-            velocity: loops(settings.velocity)?,
-            attitude: loops(within_torque(settings.attitude))?,
-            rates: loops(within_torque(settings.rates))?,
+            position: three(settings.position)?,
+            velocity: three(velocity)?,
+            attitude: three(attitude)?,
+            rates: three(rates)?,
             yaw: Pid::new(settings.yaw)?,
             mode: None,
             settings,
@@ -178,7 +211,7 @@ impl Cascade {
 
     /// Clear every loop: what each learned, and its history.
     pub fn reset(&mut self) {
-        self.loops().for_each(Pid::reset);
+        self.every_loop().for_each(Pid::reset);
         self.mode = None;
     }
 
@@ -201,7 +234,7 @@ impl Cascade {
         let vehicle = Vehicle::new(motion)?;
         let mut next = self.clone();
         if next.mode != Some(command.mode) {
-            next.loops().for_each(Pid::restart);
+            next.every_loop().for_each(Pid::restart);
             next.mode = Some(command.mode);
         }
         let (torque, thrust) = next.follow(command.mode, command.values, &vehicle, dt)?;
@@ -211,7 +244,7 @@ impl Cascade {
         Ok(Wrench { time: motion.time, force: [0.0, 0.0, -thrust], torque: torque.clamp(-limit, limit).to_array() })
     }
 
-    fn loops(&mut self) -> impl Iterator<Item = &mut Pid> {
+    fn every_loop(&mut self) -> impl Iterator<Item = &mut Pid> {
         let Self { position, velocity, attitude, rates, yaw, .. } = self;
         position.iter_mut().chain(velocity).chain(attitude).chain(rates).chain([yaw])
     }
@@ -248,10 +281,9 @@ impl Cascade {
             modes::BODY_RATES_THROTTLE => self.hold_rates(DVec3::new(a, b, c), self.thrust(d), vehicle, dt),
             modes::WRENCH => Ok((DVec3::new(a, b, c), d)),
             modes::ATTITUDE_YAW_THRUST => {
-                let [roll, pitch] = self.hold_tilt(a, b, vehicle, dt)?;
-                let euler = vehicle.euler()?;
-                let yaw = self.attitude[2].step(nearest(c, euler.yaw), euler.yaw, Some(euler.rates.z), dt)?;
-                Ok((DVec3::new(roll, pitch, yaw), d))
+                let [roll_torque, pitch_torque] = self.hold_tilt(a, b, vehicle, dt)?;
+                let yaw_torque = self.hold_yaw(c, vehicle, dt)?;
+                Ok((DVec3::new(roll_torque, pitch_torque, yaw_torque), d))
             }
             modes::ATTITUDE_YAW_RATE_THRUST => self.hold_attitude(a, b, c, d, vehicle, dt),
             modes::BODY_RATES_THRUST => self.hold_rates(DVec3::new(a, b, c), d, vehicle, dt),
@@ -264,6 +296,12 @@ impl Cascade {
     fn turn_to(&mut self, yaw: f64, vehicle: &Vehicle, dt: f64) -> Result<f64, String> {
         let euler = vehicle.euler()?;
         self.yaw.step(nearest(yaw, euler.yaw), euler.yaw, Some(euler.rates.z), dt)
+    }
+
+    /// The torque that turns the short way to `yaw`, damping how fast yaw changes, as measured.
+    fn hold_yaw(&mut self, yaw: f64, vehicle: &Vehicle, dt: f64) -> Result<f64, String> {
+        let euler = vehicle.euler()?;
+        self.attitude[2].step(nearest(yaw, euler.yaw), euler.yaw, Some(euler.rates.z), dt)
     }
 
     /// From a north, east and down velocity to the acceleration to fly with.
@@ -324,10 +362,10 @@ impl Cascade {
         vehicle: &Vehicle,
         dt: f64,
     ) -> Result<(DVec3, f64), String> {
-        let [roll, pitch] = self.hold_tilt(roll, pitch, vehicle, dt)?;
+        let [roll_torque, pitch_torque] = self.hold_tilt(roll, pitch, vehicle, dt)?;
         let most = self.settings.max_rate[2];
-        let yaw = self.rates[2].step(yaw_rate.clamp(-most, most), vehicle.rates.z, None, dt)?;
-        Ok((DVec3::new(roll, pitch, yaw), thrust))
+        let yaw_torque = self.rates[2].step(yaw_rate.clamp(-most, most), vehicle.rates.z, None, dt)?;
+        Ok((DVec3::new(roll_torque, pitch_torque, yaw_torque), thrust))
     }
 
     /// The torque about the front and the right that holds a roll and a pitch. The loops damp
@@ -335,10 +373,11 @@ impl Cascade {
     fn hold_tilt(&mut self, roll: f64, pitch: f64, vehicle: &Vehicle, dt: f64) -> Result<[f64; 2], String> {
         let euler = vehicle.euler()?;
         let [most_roll, most_pitch] = self.settings.max_angle;
-        let roll = self.attitude[0].step(roll.clamp(-most_roll, most_roll), euler.roll, Some(euler.rates.x), dt)?;
-        let pitch =
+        let roll_torque =
+            self.attitude[0].step(roll.clamp(-most_roll, most_roll), euler.roll, Some(euler.rates.x), dt)?;
+        let pitch_torque =
             self.attitude[1].step(pitch.clamp(-most_pitch, most_pitch), euler.pitch, Some(euler.rates.y), dt)?;
-        Ok([roll, pitch])
+        Ok([roll_torque, pitch_torque])
     }
 
     /// The torque that holds the body's roll, pitch and yaw rates.
