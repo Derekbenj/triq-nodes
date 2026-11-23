@@ -4,7 +4,9 @@
 //! the force and torque to hold it with. It takes the truth from a body or an estimate from
 //! an estimator alike.
 //!
-//! [`Pid`] is one loop.
+//! [`Pid`] is one loop, and [`Cascade`] ROScopter's chain of them.
+mod cascade;
 mod pid;
 
+pub use cascade::{Cascade, CascadeSettings};
 pub use pid::{Pid, PidGains};
