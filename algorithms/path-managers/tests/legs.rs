@@ -1,6 +1,8 @@
 //! Every kind of leg, over many pseudo-random ones: it starts and ends where it was told, each
 //! of its rates is the derivative of what it is the rate of, and it keeps its limits.
-use triq_algorithm_path_managers::{LinearLeg, Pose, QuinticLeg, TrapezoidalLeg, nearest_heading};
+use triq_algorithm_path_managers::{
+    Error, LinearLeg, Pose, QuinticLeg, QuinticTransition, TrapezoidalLeg, nearest_heading,
+};
 use triq_message_types::Trajectory;
 
 /// How many legs of each kind are tried.
@@ -20,6 +22,13 @@ impl Random {
 
     fn between(&mut self, low: f64, high: f64) -> f64 {
         low + (high - low) * self.unit()
+    }
+
+    /// Pointing any way, of any length up to `largest`.
+    fn vector(&mut self, largest: f64) -> [f64; 3] {
+        let way = [self.between(-1.0, 1.0), self.between(-1.0, 1.0), self.between(-1.0, 1.0)];
+        let scale = largest * self.unit() / length(way);
+        way.map(|value| value * scale)
     }
 
     /// Somewhere within 30 m of the origin and up to 20 m high, facing any way, on any branch.
@@ -44,6 +53,16 @@ fn ends_where_told(start: Pose, finish: Pose, first: Trajectory, last: Trajector
     assert_eq!((first.position, first.yaw), (start.position, start.yaw));
     assert_eq!((last.position, last.yaw), (finish.position, nearest_heading(start.yaw, finish.yaw)));
     assert_eq!(first.time, 0.0);
+}
+
+/// It leaves `start` moving as `start` was, through acceleration.
+fn leaves_as_it_was_moving(start: Trajectory, first: Trajectory) {
+    let close = |actual: f64, expected: f64| (actual - expected).abs() <= 1e-12 * (1.0 + expected.abs());
+    for axis in 0..3 {
+        assert!(close(first.velocity[axis], start.velocity[axis]), "{first:?} left {start:?}");
+        assert!(close(first.acceleration[axis], start.acceleration[axis]), "{first:?} left {start:?}");
+    }
+    assert!(close(first.yaw_rate, start.yaw_rate) && close(first.yaw_acceleration, start.yaw_acceleration));
 }
 
 fn ends_at_rest(last: Trajectory) {
@@ -193,4 +212,41 @@ fn trapezoidal_legs() {
         keeps_limits(leg.duration(), sample, max_speed, max_acceleration);
     }
     assert!(short > 30 && long > 30, "{short} short legs and {long} long ones");
+}
+
+#[test]
+fn quintic_transitions() {
+    let mut random = Random(4);
+    let mut accelerating_found = 0;
+    for number in 0..LEGS {
+        let (from, finish) = (random.pose(), random.pose());
+        let (max_speed, max_acceleration) = (random.between(0.5, 5.0), random.between(0.5, 5.0));
+        // Mostly moving with no acceleration, as from a measured velocity. One in three also
+        // accelerates, and then a longer duration can mean a faster start, so that there may be
+        // no duration that keeps the limits.
+        let accelerating = number % 3 == 0;
+        let start = Trajectory {
+            position: from.position,
+            velocity: random.vector(0.8 * max_speed),
+            acceleration: if accelerating { random.vector(0.3 * max_acceleration) } else { [0.0; 3] },
+            yaw: from.yaw,
+            yaw_rate: random.between(-0.5, 0.5),
+            yaw_acceleration: if accelerating { random.between(-0.2, 0.2) } else { 0.0 },
+            ..Trajectory::default()
+        };
+        let leg = match QuinticTransition::new(start, finish, max_speed, max_acceleration) {
+            Ok(leg) => leg,
+            Err(Error::NoDuration) if accelerating => continue,
+            Err(error) => panic!("{error}: from {start:?} to {finish:?}"),
+        };
+        accelerating_found += usize::from(accelerating);
+        let sample = |time: f64| leg.sample(time).unwrap();
+        let (first, last) = (sample(0.0), sample(leg.duration()));
+        ends_where_told(from, finish, first, last);
+        leaves_as_it_was_moving(start, first);
+        ends_at_rest(last);
+        rates_are_derivatives(leg.duration(), sample, &[], false);
+        keeps_limits(leg.duration(), sample, max_speed, max_acceleration);
+    }
+    assert!(accelerating_found > 10, "{accelerating_found} accelerating starts found a duration");
 }
