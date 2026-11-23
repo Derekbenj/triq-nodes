@@ -97,7 +97,21 @@ fn a_controller_is_commanded_in_the_modes_roscopter_numbers() {
         modes::BODY_RATES_THRUST,
     ];
     assert_eq!(numbered, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
-    assert_eq!(modes::name(modes::ATTITUDE_YAW_RATE_THRUST), Some("attitude, yaw rate, thrust"));
+    let named = [
+        "position, yaw",
+        "velocity, altitude, yaw rate",
+        "acceleration, yaw rate",
+        "velocity, yaw rate",
+        "position, vertical velocity, yaw",
+        "attitude, yaw, throttle",
+        "attitude, yaw rate, throttle",
+        "body rates, throttle",
+        "wrench",
+        "attitude, yaw, thrust",
+        "attitude, yaw rate, thrust",
+        "body rates, thrust",
+    ];
+    assert_eq!(numbered.map(modes::name), named.map(Some));
     assert_eq!(modes::name(12), None);
     // A command that says nothing is not one to follow.
     assert!(!ControlCommand::default().valid && !AttitudeCommand::default().valid);
@@ -119,10 +133,81 @@ fn a_path_manager_says_which_phase_it_is_in() {
         phases::TAKEOFF_HOLDING,
     ];
     assert_eq!(all, [0, 1, 2, 3, 4, 5, 6, 7, 8]);
-    assert_eq!(phases::name(phases::RETURNING), Some("returning"));
+    let named =
+        ["idle", "flying", "holding", "returning", "landing", "landed", "waiting", "taking off", "takeoff holding"];
+    assert_eq!(all.map(phases::name), named.map(Some));
     assert_eq!(phases::name(9), None);
     // With no mission it is idle, and on its way to no waypoint.
     assert_eq!((Navigation::default().phase, Navigation::default().waypoint), (phases::IDLE, -1));
+}
+
+#[test]
+fn what_a_body_is_told_says_when_it_was_worked_out() {
+    // Whatever drives a body from how something moves gives what it sends that motion's time.
+    // What is driven by hand, as by a controller's sticks, has no such time and leaves it zero.
+    let wrench = Wrench { time: 2.5, force: [0.0, 0.0, -34.3], torque: [0.0; 3] };
+    assert_eq!((wrench.time, Wrench::default().time), (2.5, 0.0));
+    let times = [
+        Velocity::default().time,
+        Acceleration::default().time,
+        Drive::default().time,
+        Surfaces::default().time,
+        Rotors::default().time,
+    ];
+    assert_eq!(times, [0.0; 5]);
+    assert_eq!(World::default().time, 0.0);
+}
+
+#[test]
+fn a_satellite_fix_is_none_flat_or_full() {
+    assert_eq!([fixes::NONE, fixes::FLAT, fixes::FULL], [0, 2, 3]);
+    assert_eq!(Gnss::default().fix, fixes::NONE);
+}
+
+#[test]
+fn no_message_changes_size() {
+    // Two programs agree on a message by its name and its size. A field added to one changes its
+    // size, and programs built before and after no longer hear each other: so that is a new
+    // message with a new name, and never a change to one that is in use.
+    let sizes = [
+        ("XboxState", size_of::<XboxState>(), 20),
+        ("Pose", size_of::<Pose>(), 28),
+        ("Frame", size_of::<Frame>(), 16),
+        ("Depth", size_of::<Depth>(), 56),
+        ("Motion", size_of::<Motion>(), 136),
+        ("Mounts", size_of::<Mounts>(), 8 + 8 * 136),
+        ("Body", size_of::<Body>(), 96),
+        ("World", size_of::<World>(), 8),
+        ("Velocity", size_of::<Velocity>(), 56),
+        ("Acceleration", size_of::<Acceleration>(), 56),
+        ("Drive", size_of::<Drive>(), 24),
+        ("Surfaces", size_of::<Surfaces>(), 40),
+        ("Wrench", size_of::<Wrench>(), 56),
+        ("Rotors", size_of::<Rotors>(), 80),
+        ("ControlCommand", size_of::<ControlCommand>(), 56),
+        ("AttitudeReference", size_of::<AttitudeReference>(), 88),
+        ("AttitudeCommand", size_of::<AttitudeCommand>(), 144),
+        ("Imu", size_of::<Imu>(), 56),
+        ("Gnss", size_of::<Gnss>(), 64),
+        ("Barometer", size_of::<Barometer>(), 24),
+        ("Magnetometer", size_of::<Magnetometer>(), 32),
+        ("EstimatorStatus", size_of::<EstimatorStatus>(), 184),
+        ("Waypoint", size_of::<Waypoint>(), 56),
+        ("Mission", size_of::<Mission>(), 16),
+        ("Trajectory", size_of::<Trajectory>(), 152),
+        ("Navigation", size_of::<Navigation>(), 16),
+    ];
+    for (name, is, was) in sizes {
+        assert_eq!(is, was, "{name}");
+    }
+}
+
+#[test]
+fn an_estimator_counts_what_it_refused_of_each_sensor() {
+    let status =
+        EstimatorStatus { rejected_gnss: 1, rejected_barometer: 2, rejected_magnetometer: 3, ..Default::default() };
+    assert_eq!((status.rejected_gnss, status.rejected_barometer, status.rejected_magnetometer), (1, 2, 3));
+    assert!(!EstimatorStatus::default().located);
 }
 
 #[test]
@@ -140,6 +225,7 @@ fn the_messages_of_bodies_and_flight_stacks_are_called_by_their_own_names() {
         name::<Wrench>(),
         name::<Rotors>(),
         name::<ControlCommand>(),
+        name::<AttitudeReference>(),
         name::<AttitudeCommand>(),
         name::<Imu>(),
         name::<Gnss>(),
@@ -158,6 +244,7 @@ fn the_messages_of_bodies_and_flight_stacks_are_called_by_their_own_names() {
         "Wrench",
         "Rotors",
         "ControlCommand",
+        "AttitudeReference",
         "AttitudeCommand",
         "Imu",
         "Gnss",
@@ -168,8 +255,8 @@ fn the_messages_of_bodies_and_flight_stacks_are_called_by_their_own_names() {
         "Navigation",
     ];
     assert_eq!(names, expected);
-    // A world's bodies are a list, and a mission is its waypoints with what it is beside them.
-    assert_eq!(<[Body] as Payload>::message_type::<()>().to_string(), "Body[]");
+    // A world's bodies are a list with when it was beside it, and a mission is its waypoints with what it is.
+    assert_eq!(<[Body] as Payload>::message_type::<World>().to_string(), "Body[] + World");
     assert_eq!(<[Waypoint] as Payload>::message_type::<Mission>().to_string(), "Waypoint[] + Mission");
 }
 

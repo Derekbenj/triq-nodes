@@ -1,16 +1,16 @@
 //! A list of messages sent as one: a world's bodies, and a mission's waypoints.
 use std::time::{Duration, Instant};
 use triq::prelude::*;
-use triq_message_types::{Body, Mission, Motion, Waypoint, shapes};
+use triq_message_types::{Body, Mission, Motion, Waypoint, World, shapes};
 
 #[derive(Ports)]
-struct World {
-    bodies: Output<[Body]>,
+struct Physics {
+    bodies: Output<[Body], World>,
 }
 
 #[derive(Ports)]
 struct Drawer {
-    bodies: Input<[Body]>,
+    bodies: Input<[Body], World>,
 }
 
 #[derive(Ports)]
@@ -40,7 +40,7 @@ fn next<T: Copy + std::fmt::Debug + ZeroCopySend + Fields + 'static, H: triq::He
 #[test]
 fn a_world_sends_all_of_its_bodies_as_one_list_however_many_there_are() -> triq::Result {
     let rt = Runtime::new(&format!("bodies{}", std::process::id()))?;
-    let (world, drawer): (World, Drawer) = (rt.attach("world")?, rt.attach("drawer")?);
+    let (world, drawer): (Physics, Drawer) = (rt.attach("world")?, rt.attach("drawer")?);
     rt.connect("world/bodies", "drawer/bodies")?;
 
     let level = Motion::ORIGIN.attitude;
@@ -48,18 +48,19 @@ fn a_world_sends_all_of_its_bodies_as_one_list_however_many_there_are() -> triq:
         Body::new("q1.body", shapes::MULTIROTOR, 0.5, [0.0, 0.0, -2.0], level),
         Body::new("rover", shapes::UNICYCLE, 0.4, [3.0, 1.0, 0.0], [0.0, 0.0, 0.5_f64.sqrt(), 0.5_f64.sqrt()]),
     ];
-    world.bodies.send_slice(&two)?;
-    assert_eq!(next(&drawer.bodies)?.0, two);
+    world.bodies.send_slice_with(&two, World { time: 0.25 })?;
+    assert_eq!(next(&drawer.bodies)?, (two.to_vec(), World { time: 0.25 }));
 
     // The last body is removed: the list that says so is an empty one, and it arrives as any other.
-    world.bodies.send_slice(&[])?;
-    assert_eq!(next(&drawer.bodies)?.0, []);
+    world.bodies.send_slice_with(&[], World { time: 0.5 })?;
+    assert_eq!(next(&drawer.bodies)?, (vec![], World { time: 0.5 }));
 
     // A list written where it will be sent from, as a world with many bodies would.
     let mut list = world.bodies.loan(3)?;
     for (index, body) in list.iter_mut().enumerate() {
         *body = Body::new(&format!("b{index}"), shapes::BALL, 0.2, [index as f64, 0.0, 0.0], level);
     }
+    *list.header_mut() = World { time: 0.75 };
     list.send()?;
     let names: Vec<String> = next(&drawer.bodies)?.0.iter().map(|body| body.name().to_owned()).collect();
     assert_eq!(names, ["b0", "b1", "b2"]);
