@@ -2,4 +2,8 @@
 //!
 //! A sensor hears a body's mounts, rides one of them, and sends what it would read there: the
 //! truth, with the errors its settings give it.
+mod imu;
 pub mod noise;
+mod riding;
+
+pub use imu::{Imu, ImuSettings};
