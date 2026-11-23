@@ -25,7 +25,7 @@ mod node;
 pub use node::{FlatnessNode, FlatnessPorts};
 
 use crate::PidGains;
-use crate::follower::position::{self, Body, Position, check_trajectory};
+use crate::position::{self, Body, Position, check_trajectory};
 use glam::{DMat3, DQuat, DVec3};
 use serde::{Deserialize, Serialize};
 use triq_message_types::{AttitudeCommand, AttitudeReference, Motion, Trajectory};

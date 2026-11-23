@@ -5,7 +5,7 @@
 //! estimate waiting, in order, with `dt` from the estimates' own times, as `following.rs` says.
 //! With no trajectory to follow it sends nothing, and the cascade after it lets go in turn.
 use super::{Follower, FollowerSettings};
-use crate::following::{Following, Moment};
+use crate::following::Following;
 use triq::prelude::*;
 use triq_message_types::{ControlCommand, Motion, Trajectory};
 
@@ -24,24 +24,6 @@ pub struct FollowerNode {
     following: Following<Trajectory>,
 }
 
-impl FollowerNode {
-    /// The command for one estimate, if there is one to send.
-    fn answer(&mut self, estimate: &Motion) -> std::result::Result<Option<ControlCommand>, String> {
-        match self.following.moment(estimate.time)? {
-            Moment::Again => Ok(None),
-            Moment::Start => {
-                self.follower.reset();
-                Ok(None)
-            }
-            Moment::Step { dt, told } => {
-                let command = self.follower.step(estimate, &told, dt)?;
-                self.following.answered(estimate.time);
-                Ok(Some(command))
-            }
-        }
-    }
-}
-
 impl Node for FollowerNode {
     type Ports = FollowerPorts;
     type Params = FollowerSettings;
@@ -58,7 +40,13 @@ impl Node for FollowerNode {
         }
         let mut refused = None;
         while let Some(estimate) = ports.estimate.recv()? {
-            match self.answer(&estimate) {
+            let answer = self.following.answer(
+                estimate.time,
+                &mut self.follower,
+                Follower::reset,
+                |follower, dt, trajectory| follower.step(&estimate, &trajectory, dt),
+            );
+            match answer {
                 Ok(Some(command)) => _ = ports.command.send(command)?,
                 Ok(None) => {}
                 Err(problem) => refused = Some(problem),

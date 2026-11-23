@@ -6,7 +6,7 @@
 //! With no trajectory to follow, or one it cannot fly, it sends nothing, and the controller after
 //! it lets go in turn.
 use super::{FlatnessFollower, FlatnessSettings};
-use crate::following::{Following, Moment};
+use crate::following::Following;
 use triq::prelude::*;
 use triq_message_types::{AttitudeCommand, Motion, Trajectory};
 
@@ -22,24 +22,6 @@ pub struct FlatnessPorts {
 pub struct FlatnessNode {
     follower: FlatnessFollower,
     following: Following<Trajectory>,
-}
-
-impl FlatnessNode {
-    /// The command for one estimate, if there is one to send.
-    fn answer(&mut self, estimate: &Motion) -> std::result::Result<Option<AttitudeCommand>, String> {
-        match self.following.moment(estimate.time)? {
-            Moment::Again => Ok(None),
-            Moment::Start => {
-                self.follower.reset();
-                Ok(None)
-            }
-            Moment::Step { dt, told } => {
-                let command = self.follower.step(estimate, &told, dt)?;
-                self.following.answered(estimate.time);
-                Ok(Some(command))
-            }
-        }
-    }
 }
 
 impl Node for FlatnessNode {
@@ -58,7 +40,13 @@ impl Node for FlatnessNode {
         }
         let mut refused = None;
         while let Some(estimate) = ports.estimate.recv()? {
-            match self.answer(&estimate) {
+            let answer = self.following.answer(
+                estimate.time,
+                &mut self.follower,
+                FlatnessFollower::reset,
+                |follower, dt, trajectory| follower.step(&estimate, &trajectory, dt),
+            );
+            match answer {
                 Ok(Some(command)) => _ = ports.attitude.send(command)?,
                 Ok(None) => {}
                 Err(problem) => refused = Some(problem),

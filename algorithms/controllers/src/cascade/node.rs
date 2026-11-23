@@ -6,7 +6,7 @@
 //! What it cannot answer it does not: the body it drives stops its rotors by itself when it
 //! hears nothing.
 use super::{Cascade, CascadeSettings};
-use crate::following::{Following, Moment};
+use crate::following::Following;
 use triq::prelude::*;
 use triq_message_types::{ControlCommand, Motion, Wrench};
 
@@ -22,24 +22,6 @@ pub struct CascadePorts {
 pub struct CascadeNode {
     cascade: Cascade,
     following: Following<ControlCommand>,
-}
-
-impl CascadeNode {
-    /// The wrench for one estimate, if there is one to send.
-    fn answer(&mut self, estimate: &Motion) -> std::result::Result<Option<Wrench>, String> {
-        match self.following.moment(estimate.time)? {
-            Moment::Again => Ok(None),
-            Moment::Start => {
-                self.cascade.reset();
-                Ok(None)
-            }
-            Moment::Step { dt, told } => {
-                let wrench = self.cascade.step(estimate, &told, dt)?;
-                self.following.answered(estimate.time);
-                Ok(Some(wrench))
-            }
-        }
-    }
 }
 
 impl Node for CascadeNode {
@@ -58,7 +40,11 @@ impl Node for CascadeNode {
         }
         let mut refused = None;
         while let Some(estimate) = ports.estimate.recv()? {
-            match self.answer(&estimate) {
+            let answer =
+                self.following.answer(estimate.time, &mut self.cascade, Cascade::reset, |cascade, dt, command| {
+                    cascade.step(&estimate, &command, dt)
+                });
+            match answer {
                 Ok(Some(wrench)) => _ = ports.wrench.send(wrench)?,
                 Ok(None) => {}
                 Err(problem) => refused = Some(problem),

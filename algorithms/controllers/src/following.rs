@@ -52,13 +52,12 @@ struct Newest<T> {
 }
 
 /// What a node is to do with an estimate.
-pub(crate) enum Moment<T> {
+enum Moment<T> {
     /// It is of the same moment as the last: nothing.
     Again,
     /// Its loops start again from it, and it is not answered.
     Start,
-    /// Answer it, following `told`, `dt` seconds after the last estimate answered. Once it is
-    /// answered, the node says so with [`Following::answered`].
+    /// Answer it, following `told`, `dt` seconds after the last estimate answered.
     Step { dt: f64, told: T },
 }
 
@@ -76,9 +75,33 @@ impl<T: Told> Following<T> {
         self.told = Some(Newest { told, since: None });
     }
 
-    /// What to do with an estimate of `time`. A start is taken here; a step only when the node
-    /// says it [`answered`](Self::answered), so that a step it refuses changes nothing.
-    pub(crate) fn moment(&mut self, time: f64) -> Result<Moment<T>, String> {
+    /// The answer to an estimate of `time`, from `arithmetic`: started again with `reset` where
+    /// there is nothing to answer with, or stepped with `step`, given `dt` and what to follow.
+    /// A step `step` refuses changes nothing here; it is for `step` to change nothing in
+    /// `arithmetic` either.
+    pub(crate) fn answer<A, O>(
+        &mut self,
+        time: f64,
+        arithmetic: &mut A,
+        reset: impl FnOnce(&mut A),
+        step: impl FnOnce(&mut A, f64, T) -> Result<O, String>,
+    ) -> Result<Option<O>, String> {
+        match self.moment(time)? {
+            Moment::Again => Ok(None),
+            Moment::Start => {
+                reset(arithmetic);
+                Ok(None)
+            }
+            Moment::Step { dt, told } => {
+                let answer = step(arithmetic, dt, told)?;
+                self.last = Some(time);
+                Ok(Some(answer))
+            }
+        }
+    }
+
+    /// What to do with an estimate of `time`. A start is taken here; a step when it is answered.
+    fn moment(&mut self, time: f64) -> Result<Moment<T>, String> {
         if !time.is_finite() {
             return Err(format!("an estimate's time is {time}: it must be a number"));
         }
@@ -93,11 +116,6 @@ impl<T: Told> Following<T> {
                 Ok(Moment::Start)
             }
         }
-    }
-
-    /// The estimate of `time` was answered.
-    pub(crate) fn answered(&mut self, time: f64) {
-        self.last = Some(time);
     }
 
     /// What to follow at `time`: the newest, if it is valid and not stale. What is not is let

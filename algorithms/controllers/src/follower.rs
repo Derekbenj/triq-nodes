@@ -14,14 +14,13 @@
 //! is to turn, which becomes a yaw rate about the body's own down. It sends the cascade the mode
 //! `ATTITUDE_YAW_RATE_THRUST`.
 mod node;
-pub(crate) mod position;
 
 pub use node::{FollowerNode, FollowerPorts};
 
 use crate::cascade::nearest;
+use crate::position::{self, Body, Position, check_trajectory};
 use crate::{Pid, PidGains};
 use glam::{DMat3, DQuat, DVec3};
-use position::{Body, Position, check_trajectory};
 use serde::{Deserialize, Serialize};
 use triq_message_types::{ControlCommand, Motion, Trajectory, modes};
 
@@ -128,33 +127,37 @@ impl Follower {
         // The heading, and how fast it turns: the front turns at ω_z·right − ω_y·down, and of that
         // the part across its level direction, over how long that is.
         let heading = front.y.atan2(front.x);
-        let turning = (body.rates.y * right.z + body.rates.z * down.z) / (level * level);
+        let heading_rate = (body.rates.y * right.z + body.rates.z * down.z) / (level * level);
 
         let mut next = self.clone();
         let acceleration = next.position.step(body.position, body.velocity, trajectory, dt)?;
-        let rate_error = Some(turning - trajectory.yaw_rate);
-        let turn = next.yaw.step(nearest(trajectory.yaw, heading), heading, rate_error, dt)? + trajectory.yaw_rate;
+        let rate_error = Some(heading_rate - trajectory.yaw_rate);
+        let heading_rate_asked =
+            next.yaw.step(nearest(trajectory.yaw, heading), heading, rate_error, dt)? + trajectory.yaw_rate;
 
         // What the thrust is to make per unit of mass, with at least `min_lift` of it upward, and
         // how fast that changes: as the trajectory's acceleration does, but not upward while it is
         // held there.
         let FollowerSettings { mass, gravity, min_lift, .. } = self.settings;
         let mut force = acceleration - gravity * DVec3::Z;
-        let mut changing = DVec3::from_array(trajectory.jerk);
+        let mut force_rate = DVec3::from_array(trajectory.jerk);
         if force.z > -min_lift * gravity {
-            (force.z, changing.z) = (-min_lift * gravity, 0.0);
+            (force.z, force_rate.z) = (-min_lift * gravity, 0.0);
         }
         // Along the level front and right of the heading, and down, the body's down axis is to be
         // along −force. Yawed, then pitched and rolled, it is (sin θ cos φ, −sin φ, cos θ cos φ).
-        let facing = DQuat::from_rotation_z(-heading);
-        let along = facing * -force;
-        let roll = (-along.y).atan2(along.x.hypot(along.z));
-        let pitch = along.x.atan2(along.z);
+        let into_heading = DQuat::from_rotation_z(-heading);
+        let down_asked = into_heading * -force;
+        let roll = (-down_asked.y).atan2(down_asked.x.hypot(down_asked.z));
+        let pitch = down_asked.x.atan2(down_asked.z);
         // How fast that pitch changes: as the force does, and as the heading turns under it.
-        let along_rate = facing * -changing + turn * DVec3::new(along.y, -along.x, 0.0);
-        let pitching = (along.z * along_rate.x - along.x * along_rate.z) / (along.x * along.x + along.z * along.z);
+        let down_asked_rate =
+            into_heading * -force_rate + heading_rate_asked * DVec3::new(down_asked.y, -down_asked.x, 0.0);
+        let (forward, upward) = (down_asked.x, down_asked.z);
+        let pitch_rate =
+            (upward * down_asked_rate.x - forward * down_asked_rate.z) / (forward * forward + upward * upward);
         // Of the rates of yaw, then pitch, then roll, the part about the body's own down.
-        let yaw_rate = turn * pitch.cos() * roll.cos() - pitching * roll.sin();
+        let yaw_rate = heading_rate_asked * pitch.cos() * roll.cos() - pitch_rate * roll.sin();
         // The thrust that makes the upward part at the tilt the body has now: all of it once the
         // body has the tilt asked for. Upside down, none.
         let thrust = (mass * -force.z / down.z).max(0.0);

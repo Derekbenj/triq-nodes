@@ -26,6 +26,7 @@ mod flatness;
 mod follower;
 mod following;
 mod pid;
+mod position;
 mod quaternion;
 
 pub use cascade::{Cascade, CascadeNode, CascadePorts, CascadeSettings};
