@@ -14,6 +14,7 @@ pub use trim::{GRAVITY, Trim, trim};
 use crate::{Actuation, Blueprint, FRICTION, Freedom, Motion, Shape, Wrench, not_negative, positive};
 use glam::{DMat3, DVec3};
 use serde::{Deserialize, Serialize};
+use std::f64::consts::FRAC_PI_2;
 
 /// A fixed wing's settings. The default is ROSflight's Anaconda, `anaconda_dynamics.yaml`; what
 /// is not from it says so.
@@ -34,9 +35,13 @@ pub struct Settings {
     pub wing_span: f64,
     /// Metres from front to back: c.
     pub wing_chord: f64,
-    /// Radians: the angle of attack α₀ either way past which the flow leaves the wing, and its
-    /// lift gives way to a flat plate's.
+    /// Radians, more than 0: the angle of attack α₊ past which the flow leaves the top of the wing,
+    /// and its lift gives way to a flat plate's.
     pub stall_angle: f64,
+    /// Radians, less than 0: the angle of attack α₋ below which the flow leaves its underside. The
+    /// book has −α₀ here, the other's negative; a cambered wing holds on further below its angle of
+    /// no lift.
+    pub negative_stall_angle: f64,
     /// Per radian: the book's M, how sharply it stalls.
     pub stall_sharpness: f64,
     pub lift: Longitudinal,
@@ -94,10 +99,13 @@ impl Default for Settings {
             wing_area: 0.52,
             wing_span: 2.08,
             wing_chord: 0.235,
-            // Chosen here: the yaml's 3° is no stall angle, and the reference blends nothing.
-            // Its most lift is then 1.29, at 8.5°: what a cambered wing of this size makes at
-            // its Reynolds number of about 3 · 10⁵. See the crate's README.
+            // Chosen here, all three: the yaml's 3° is no stall angle, and the reference blends
+            // nothing. The most lift is then 1.29 at 8.5°, what a cambered wing of this size makes
+            // at its Reynolds number of about 3 · 10⁵, and the least −0.97 at −15.7°, 10.5° below
+            // its angle of no lift. The sharpness is twice the yaml's 50, so that the lift is the
+            // linear lift to 10⁻⁴ at every speed it cruises at. See the crate's README.
             stall_angle: 0.18,
+            negative_stall_angle: -0.30,
             stall_sharpness: 100.0,
             lift: Longitudinal { zero: 0.506, alpha: 5.61, pitch_rate: 7.95, elevator: 0.13 },
             // The yaml's C_D_p, which the reference reads as its parasitic drag, and the 0.9 that
@@ -159,24 +167,42 @@ pub fn blueprint(settings: &Settings) -> Result<Blueprint, String> {
         ("wing_area", settings.wing_area),
         ("wing_span", settings.wing_span),
         ("wing_chord", settings.wing_chord),
-        ("stall_angle", settings.stall_angle),
         ("stall_sharpness", settings.stall_sharpness),
-        ("the drag's oswald_efficiency", settings.drag.oswald_efficiency),
         ("propeller_diameter", settings.propeller_diameter),
         // The motor's speed is a root of a quadratic whose first coefficient goes with this.
         ("the first of the torque_coefficients", settings.torque_coefficients[0]),
         ("battery_voltage", settings.battery_voltage),
         ("motor_resistance", settings.motor_resistance),
         ("motor_constant", settings.motor_constant),
-        ("max_aileron", settings.max_aileron),
-        ("max_elevator", settings.max_elevator),
-        ("max_rudder", settings.max_rudder),
         ("servo_time_constant", settings.servo_time_constant),
         ("radius", settings.radius),
     ] {
         positive(name, value)?;
     }
     not_negative("no_load_current", settings.no_load_current)?;
+    not_negative("the drag's parasitic", settings.drag.parasitic)?;
+    // An Oswald factor is how near the wing comes to the least drag of making lift, which an
+    // elliptic wing makes: 1.
+    let oswald = settings.drag.oswald_efficiency;
+    if !(oswald > 0.0 && oswald <= 1.0) {
+        return Err(format!("the drag's oswald_efficiency is {oswald}: it must be more than 0 and no more than 1"));
+    }
+    // A stall at a right angle or more is no stall: the air is then coming from behind. Nor is a
+    // surface turned that far a surface.
+    for (name, angle) in [
+        ("stall_angle", settings.stall_angle),
+        ("max_aileron", settings.max_aileron),
+        ("max_elevator", settings.max_elevator),
+        ("max_rudder", settings.max_rudder),
+    ] {
+        if !(angle > 0.0 && angle < FRAC_PI_2) {
+            return Err(format!("{name} is {angle} rad: it must be more than 0 and less than π/2"));
+        }
+    }
+    let below = settings.negative_stall_angle;
+    if !(below < 0.0 && below > -FRAC_PI_2) {
+        return Err(format!("negative_stall_angle is {below} rad: it must be less than 0 and more than −π/2"));
+    }
     for (name, parts) in [
         ("lift", &settings.lift.parts()[..]),
         ("drag", &settings.drag.parts()),

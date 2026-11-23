@@ -166,21 +166,22 @@ fn linear_lift(settings: &Settings, alpha: f64) -> f64 {
 }
 
 /// How much of the flow over the wing is attached at the angle of attack α: all of it well
-/// short of the stall angle α₀ either way, none of it well past.
+/// between the stall angles α₋ and α₊, none of it well past either.
 ///
-/// It is 1 − σ(α), the book's eq. 4.10 with M the stall sharpness:
+/// It is 1 − σ(α), the book's eq. 4.10 with M the stall sharpness, and with its own angle on each
+/// side where the book has α₀ and −α₀:
 ///
 /// ```text
-/// σ(α) = (1 + e^(−M(α − α₀)) + e^(M(α + α₀))) / ((1 + e^(−M(α − α₀))) (1 + e^(M(α + α₀))))
+/// σ(α) = (1 + e^(−M(α − α₊)) + e^(M(α − α₋))) / ((1 + e^(−M(α − α₊))) (1 + e^(M(α − α₋))))
 /// ```
 ///
-/// With A and B its two exponentials, 1 − σ = A B / ((1 + A)(1 + B)) = s(M(α₀ − α)) s(M(α₀ + α)),
-/// where s(x) = 1 / (1 + e^(−x)): two steps, down past α₀ and up past −α₀, whose exponentials
+/// With A and B its two exponentials, 1 − σ = A B / ((1 + A)(1 + B)) = s(M(α₊ − α)) s(M(α − α₋)),
+/// where s(x) = 1 / (1 + e^(−x)): two steps, down past α₊ and up past α₋, whose exponentials
 /// only overflow to infinity, where s is 0.
 fn attached(settings: &Settings, alpha: f64) -> f64 {
     let step = |x: f64| 1.0 / (1.0 + (-x).exp());
-    let (stall, sharpness) = (settings.stall_angle, settings.stall_sharpness);
-    step(sharpness * (stall - alpha)) * step(sharpness * (stall + alpha))
+    let (above, below, sharpness) = (settings.stall_angle, settings.negative_stall_angle, settings.stall_sharpness);
+    step(sharpness * (above - alpha)) * step(sharpness * (alpha - below))
 }
 
 impl Longitudinal {
