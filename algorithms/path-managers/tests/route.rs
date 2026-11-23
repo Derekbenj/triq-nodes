@@ -347,6 +347,35 @@ fn landing_ends_on_the_ground_landed_and_then_nothing_is_sent() {
     assert_eq!(route.step(&still(101.0, [0.0, 0.0, -0.1])), Ok(None));
 }
 
+#[test]
+fn landed_past_a_half_turn_it_takes_off_again_facing_as_it_landed() {
+    // Its second waypoint faces -3 rad, which from 3 rad is 2π - 3 the short way: there it lands,
+    // 3.75 s each way. An estimate says the vehicle faces -3 rad, as a heading is; the takeoff
+    // goes on from the yaw it landed with.
+    let facing = |position, yaw| Waypoint { yaw, ..waypoint(position, 1.0, 0.0) };
+    let mut route = route();
+    route.hear(&[facing([2.0, 0.0, -2.0], 3.0), facing([4.0, 0.0, -2.0], -3.0)], mission(0)).unwrap();
+    sent(&mut route, 0.0, [0.0, 0.0, -2.0]);
+    let (held, _) = sent(&mut route, 8.0, [4.0, 0.0, -2.0]);
+    let landed_yaw = std::f64::consts::TAU - 3.0;
+    near(held.yaw, landed_yaw);
+    route.set(RouteSettings { action: Action::Land, ..settings() }).unwrap();
+    let (down, landed) = sent(&mut route, 12.0, [4.0, 0.0, -0.1]);
+    assert_eq!((landed.phase, down.position), (phases::LANDED, [4.0, 0.0, 0.0]));
+    near(down.yaw, landed_yaw);
+    route.set(settings()).unwrap();
+    let half = -1.5f64;
+    let turned = Motion {
+        time: 13.0,
+        position: [4.0, 0.0, -0.1],
+        attitude: [0.0, 0.0, half.sin(), half.cos()],
+        ..Motion::ORIGIN
+    };
+    let (again, navigation) = route.step(&turned).unwrap().unwrap();
+    assert_eq!(navigation.phase, phases::TAKING_OFF);
+    near(again.yaw, landed_yaw);
+}
+
 /// A route flying the first of `three()` from the air, stepped to 2 s: halfway there.
 fn mid_leg() -> Route {
     let mut route = route();
