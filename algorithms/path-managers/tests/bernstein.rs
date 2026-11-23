@@ -126,10 +126,65 @@ fn within_proves_a_limit_the_hull_alone_cannot_and_finds_a_breach_its_ends_do_no
     assert!(hump.within(1.0));
     // Both ends are zero, but it peaks at 1.
     assert!(!hump.within(0.99));
-    // (1, 0), (1, 1), (0, 1) is (1 - u², 2u - u²), whose length² 1 + 4u²(1 - u)² peaks halfway at 1.125.
-    let bend = Bernstein::new(vec![DVec3::X, DVec3::new(1.0, 1.0, 0.0), DVec3::Y], 3.0);
+    // (1, 0), (1, 1), (0, 1) is (1 - u², 2u - u²), whose length² 1 + 2u²(1 - u)² peaks halfway at 9/8.
+    let bend = bend();
     assert!(bend.within(1.0607));
     assert!(!bend.within(1.0606));
+}
+
+/// (1, 0), (1, 1), (0, 1): (1 - u², 2u - u²), whose length² 1 + 2u²(1 - u)² peaks halfway at 9/8.
+fn bend() -> Bernstein<DVec3> {
+    Bernstein::new(vec![DVec3::X, DVec3::new(1.0, 1.0, 0.0), DVec3::Y], 3.0)
+}
+
+/// The largest control point of the bend's pieces after it is halved `times` times, worked out by
+/// hand. The largest is that of a piece [1/2 - h, 1/2], h = 2⁻ᵗⁱᵐᵉˢ, beside the peak. Its middle
+/// control point is B(1/2 - h) + (h/2) B'(1/2 - h) = (3/4 + h/2, 3/4 - h/2), of length² 9/8 + h²/2.
+fn halved_hull(times: i32) -> f64 {
+    (9.0 / 8.0 + 0.25f64.powi(times) / 2.0).sqrt()
+}
+
+#[test]
+fn a_bound_is_as_tight_as_ten_halvings_make_it() {
+    close(bend().bound(), halved_hull(10));
+}
+
+#[test]
+fn within_halves_ten_times_and_no_more_to_prove_a_limit() {
+    // Ten halvings bring the hull within 9/8 + 4⁻¹⁰/2 of its peak's 9/8: a limit between that and
+    // nine halvings' 9/8 + 4⁻⁹/2 is proven, and one below it is not, though the curve keeps it.
+    assert!(bend().within((9.0 / 8.0 + 0.25f64.powi(10)).sqrt()));
+    assert!(halved_hull(9) > (9.0 / 8.0 + 0.25f64.powi(10)).sqrt());
+    assert!(!bend().within((9.0 / 8.0 + 0.25f64.powi(10) / 4.0).sqrt()));
+}
+
+#[test]
+fn integrating_undoes_the_derivative_from_the_value_it_starts_at() {
+    // 3u + 3u² - 4u³ over 2 s, rate (1.5, 3, -1.5): integrated from 0 it is the cubic again.
+    let rate = Bernstein::new(vec![1.5, 3.0, -1.5], 2.0);
+    let cubic = rate.integral(0.0);
+    assert_eq!((cubic.points(), cubic.duration()), (&[0.0, 1.0, 3.0, 2.0][..], 2.0));
+    let mut random = Random(15);
+    for _ in 0..200 {
+        let curve = random.curve();
+        let from = DVec3::new(1.0, -2.0, 0.5);
+        let again = curve.integral(from).derivative();
+        assert_eq!(curve.integral(from).at(0.0), from);
+        for (point, original) in again.points().iter().zip(curve.points()) {
+            assert!((*point - *original).length() < 1e-12 * (1.0 + original.length()));
+        }
+    }
+}
+
+#[test]
+fn a_polynomial_with_no_control_points_is_zero_throughout() {
+    let nothing = Bernstein::<DVec3>::new(Vec::new(), 2.0);
+    assert_eq!((nothing.at(0.0), nothing.at(1.5)), (DVec3::ZERO, DVec3::ZERO));
+    assert_eq!(nothing.derivative().at(1.0), DVec3::ZERO);
+    let (first, second) = nothing.halves();
+    assert_eq!((first.at(0.5), second.at(0.5)), (DVec3::ZERO, DVec3::ZERO));
+    assert_eq!(nothing.bound(), 0.0);
+    assert!(nothing.within(0.0));
 }
 
 #[test]
