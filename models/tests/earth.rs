@@ -244,12 +244,12 @@ fn a_place_that_is_not_on_the_earth_is_refused() {
 fn the_flat_map_strays_from_the_exact_ellipsoid_as_its_doc_says() -> Result<(), String> {
     // A flat map cannot follow a round earth. Its error grows as the square of the distance,
     // mostly because meridians meet at the poles and the map draws them parallel: about
-    // 1.1·d²·tan(latitude)/2R at worst (R the parallel's normal radius, 6 387 km here). Worked out
-    // for the default origin: 7.4 cm at 1 km, 7.43 m at 10 km and 746 m at 100 km, the worst of
-    // sixteen bearings each, measured level (along the origin's north and east).
+    // 1.1·d²·tan(latitude)/2R at worst (R the prime-vertical radius, 6 387 km here). Worked out
+    // for the default origin: 7.4 cm at 1 km, 0.67 m at 3 km, 7.43 m at 10 km and 746 m at 100 km,
+    // the worst of sixteen bearings each, measured level (along the origin's north and east).
     let origin = Origin::default();
     let at_origin = origin.place(DVec3::ZERO)?;
-    for (distance, bound) in [(1e3, 0.08), (10e3, 7.5), (100e3, 750.0)] {
+    for (distance, bound) in [(1e3, 0.08), (3e3, 0.7), (10e3, 7.5), (100e3, 750.0)] {
         for step in 0..16 {
             let bearing = TAU * f64::from(step) / 16.0;
             let flat = DVec3::new(distance * bearing.cos(), distance * bearing.sin(), 0.0);
