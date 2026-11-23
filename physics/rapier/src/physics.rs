@@ -14,7 +14,14 @@ use triq_message_types as wire;
 /// How far behind the wall clock the world may fall and still catch up, by stepping without
 /// waiting. Further behind, it lets the rest go: a world that cannot keep up would otherwise
 /// fall further behind with every step it races to catch up.
-const CATCH_UP: Duration = Duration::from_millis(100);
+pub const CATCH_UP: Duration = Duration::from_millis(100);
+
+/// When the step after one due at `due`, and taken at `now`, is due: a step after `due`, so that a
+/// late wake is caught up, unless `now` is more than [`CATCH_UP`] late. Then a step after `now`,
+/// and the time it was late is let go.
+pub fn next_step(due: Instant, step: Duration, now: Instant) -> Instant {
+    if now.saturating_duration_since(due) > CATCH_UP { now + step } else { due + step }
+}
 
 /// A world whose bodies are nodes of the program's runtime, which the program steps.
 pub struct Physics<'r> {
@@ -59,11 +66,8 @@ impl<'r> Physics<'r> {
                 std::thread::sleep(due - now);
                 continue;
             }
-            if now - due > CATCH_UP {
-                due = now;
-            }
             self.step()?;
-            due += step;
+            due = next_step(due, step, now);
         }
         Ok(())
     }

@@ -38,6 +38,12 @@ pub struct Start {
     pub yaw: f64,
 }
 
+impl Start {
+    fn is_finite(&self) -> bool {
+        self.position.is_finite() && self.yaw.is_finite()
+    }
+}
+
 /// What the world keeps of a body beside what rapier keeps.
 struct Body {
     rapier: RigidBodyHandle,
@@ -90,7 +96,8 @@ impl World {
     }
 
     /// Put a body of `blueprint`, which passes its check, in the world, at rest at `start`, or as
-    /// near it as it may be (see [`World::place`]).
+    /// near it as it may be (see [`World::place`]). A start that is not a number is the default
+    /// one, at the origin.
     pub fn add(&mut self, blueprint: &Blueprint, start: Start) -> Handle {
         let (rapier, collider) = self.insert(blueprint, Pose::IDENTITY, DVec3::ZERO, DVec3::ZERO, true);
         let handle = Handle(self.next);
@@ -107,7 +114,7 @@ impl World {
             angular_acceleration: DVec3::ZERO,
         };
         self.bodies.insert(handle, body);
-        self.place(handle, start);
+        self.place(handle, if start.is_finite() { start } else { Start::default() });
         handle
     }
 
@@ -118,9 +125,9 @@ impl World {
     /// collides with it does not start in it: asked to, it starts resting on it. One whose
     /// velocity is imposed goes through the ground, and starts wherever it is asked. Then, if it
     /// would start inside another body, it moves east by its own width, as many times as it
-    /// takes to touch none.
+    /// takes to touch none. A start that is not a number is not taken: the body stays as it is.
     pub fn place(&mut self, body: Handle, start: Start) {
-        let Some(kept) = self.bodies.get(&body) else { return };
+        let Some(kept) = self.bodies.get(&body).filter(|_| start.is_finite()) else { return };
         let mut pose = Pose::from_parts(start.position, DQuat::from_rotation_z(start.yaw));
         let shape = self.rapier.colliders[kept.collider].shape();
         if kept.freedom != Freedom::Imposed {
@@ -130,12 +137,16 @@ impl World {
                 pose.translation.z = resting;
             }
         }
-        // Each move is its width, and there are only so many bodies in the way: it comes to a
-        // place that touches none. A blueprint that passes its check is more than nothing wide;
-        // one that is not stays where it is.
+        // Each move is its width east, and only so many bodies are in the way, so it comes to a
+        // place that touches none, unless a move stops moving it: so far east that its width is
+        // lost to rounding, or a width of nothing, which no checked blueprint has. Then it stays.
         let width = kept.width;
-        while width > 0.0 && self.inside_another(body, &pose) {
-            pose.translation.y += width;
+        while self.inside_another(body, &pose) {
+            let east = pose.translation.y + width;
+            if east <= pose.translation.y {
+                break;
+            }
+            pose.translation.y = east;
         }
         let Some(kept) = self.bodies.get_mut(&body) else { return };
         let rigid = &mut self.rapier.bodies[kept.rapier];

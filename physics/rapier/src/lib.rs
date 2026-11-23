@@ -25,9 +25,10 @@ mod kinds;
 mod physics;
 pub mod world;
 
-pub use physics::Physics;
+pub use physics::{CATCH_UP, Physics, next_step};
 
 use serde::{Deserialize, Serialize};
+use std::ops::RangeInclusive;
 use triq_message_types::MOUNTS;
 use triq_models::mount::Mount;
 use world::Start;
@@ -52,9 +53,17 @@ pub fn offer(runtime: &triq::Runtime, settings: WorldSettings) -> triq::Result<P
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct WorldSettings {
-    /// How many steps it takes a second.
+    /// How many steps it takes a second: from 1 to 10,000.
     pub rate_hz: f64,
 }
+
+/// The steps a second a world may take: slower is not a simulation, and faster is a step of
+/// 100 µs, which nothing here needs and the wall clock barely times.
+const RATES: RangeInclusive<f64> = 1.0..=10_000.0;
+
+/// How far from the world's origin a body may be asked to start, along any axis, in metres: a
+/// thousand kilometres, where a number still holds a place to a ten-billionth of a metre.
+const FARTHEST: f64 = 1e6;
 
 impl Default for WorldSettings {
     fn default() -> Self {
@@ -66,10 +75,10 @@ impl WorldSettings {
     /// Why these cannot be a world's settings, if they cannot.
     pub fn check(&self) -> Result<(), String> {
         let rate_hz = self.rate_hz;
-        if rate_hz > 0.0 && rate_hz.is_finite() {
+        if RATES.contains(&rate_hz) {
             Ok(())
         } else {
-            Err(format!("rate_hz is {rate_hz}: it must be more than 0"))
+            Err(format!("rate_hz is {rate_hz}: it must be from {} to {}", RATES.start(), RATES.end()))
         }
     }
 }
@@ -107,8 +116,14 @@ impl<M: Default> Default for Settings<M> {
 
 impl<M> Settings<M> {
     /// Why these cannot be a body's settings, if they cannot. The model's own are checked by its
-    /// blueprint. A number that is not finite cannot arrive as JSON, so none is looked for here.
+    /// blueprint.
     pub fn check(&self) -> Result<(), String> {
+        if !self.position.iter().all(|along| along.abs() <= FARTHEST) {
+            return Err(format!("position {:?} must be within {FARTHEST} m of the origin each way", self.position));
+        }
+        if !self.yaw.is_finite() {
+            return Err(format!("yaw is {}: it must be a number", self.yaw));
+        }
         let waits = self.timeout > 0.0;
         if !waits {
             return Err(format!("timeout is {}: it must be more than 0", self.timeout));
