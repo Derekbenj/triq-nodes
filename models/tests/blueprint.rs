@@ -52,6 +52,17 @@ fn an_inertia_that_is_not_positive_definite_is_refused_though_its_diagonal_is_po
 }
 
 #[test]
+fn an_inertia_is_refused_when_any_one_of_its_leading_minors_is_not_positive() {
+    // Minors 1, 1 − 4 = -3 and 3: only the second says no. Minors -1, 1 and 1: only the first.
+    let second = rows([[1.0, 2.0, 0.0], [2.0, 1.0, 0.0], [0.0, 0.0, -1.0]]);
+    let first = DMat3::from_diagonal(DVec3::new(-1.0, -1.0, 1.0));
+    for inertia in [second, first] {
+        let reason = Blueprint { inertia, ..ball() }.check().expect_err("refused");
+        assert!(reason.contains("positive definite"), "{inertia}: {reason}");
+    }
+}
+
+#[test]
 fn an_inertia_that_is_not_symmetric_is_refused() {
     let inertia = rows([[1.0, 0.1, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]);
     let reason = Blueprint { inertia, ..ball() }.check().expect_err("refused");
