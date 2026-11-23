@@ -49,5 +49,9 @@ name = "shared"
 required-features = ["engine"]
 
 [[test]]
+name = "bodies"
+required-features = ["engine"]
+
+[[test]]
 name = "views"
 required-features = ["views"]
