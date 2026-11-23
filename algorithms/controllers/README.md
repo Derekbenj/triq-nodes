@@ -13,7 +13,10 @@ The first is ROScopter's: its trajectory follower and its cascade of PID loops, 
 ported and corrected them, with what this port found besides put right. Inside it the attitude is
 roll, pitch and yaw. The second has no Euler angles in it: the flatness follower builds the
 attitude a trajectory asks for directly, with its rates and angular acceleration, and the
-quaternion controller holds an attitude from the error quaternion. It cannot gimbal lock.
+quaternion controller holds an attitude from the error quaternion. The controller cannot gimbal
+lock: no attitude, of the body or of what it is told, is singular to it. The track can still meet
+a singular point, in the follower: where the thrust lies along the heading the follower's frame has
+no front, so a loop is flown with its heading square to it, a roll loop, not along it.
 
 ```sh
 cargo run --release -p triq-algorithm-controllers    # runtime "controllers": offers all four kinds
@@ -139,14 +142,28 @@ derivatives, ω̇_x = ÿ·z + ẏ·ż and so on round.
 
 That, of the trajectory alone, is `reference`. `attitude` and `thrust` are the same construction of
 the acceleration the position loops correct (the trajectory follower's loops), with nothing of how
-the correction changes: it is not smooth, and nothing is fed forward from it.
+the correction changes: it is not smooth, and nothing is fed forward from it. Before it is built,
+that corrected force is held two ways:
+
+- Where the trajectory's own thrust points up, at least `min_lift` g of the corrected force is
+  kept upward, as flightstack's geometric follower keeps it. A body that has fallen behind a dive
+  it cannot keep up with would otherwise be told to turn over and push itself down to catch up.
+  Only a trajectory whose own thrust points down turns the body over.
+- With `max_tilt`, a corrected force that leans further from upright keeps its upward part, and
+  its level part is shortened to the upward part times tan `max_tilt`, the same way. The frame is
+  built from that force and the trajectory's yaw, so the heading is the one asked for. With a
+  limit set, a trajectory whose own thrust does not point up is refused, by name: it needs
+  `max_tilt: null`.
 
 The construction is singular in free fall, where the thrust has no direction, and where the thrust
 lies along the heading, a body pitched a quarter turn along it, where no front square to the
-thrust is nearer the heading than any other. It refuses within 10⁻⁶ g and 10⁻⁶ rad of them and
-sends nothing. Near them the rates grow as one over the thrust, and as one over the sine of the
-angle between the down axis and the heading. Upside down is not singular: 2 g down is a body rolled
-a half turn, still facing the heading.
+thrust is nearer the heading than any other. The follower refuses a trajectory that asks for less
+thrust than `min_thrust`, which the vehicle makes no less than anyway, and so keeps well away from
+free fall (the function alone refuses within 10⁻⁶ g of it); it refuses within 10⁻⁶ rad of the
+thrust along the heading. It sends nothing then. Near the second the rates grow as one over the
+sine of the angle between the down axis and the heading, and a loop along the heading turns the
+attitude a half turn about down as it passes. Upside down is not singular: 2 g down is a body
+rolled a half turn, still facing the heading.
 
 ## `controller_quaternion`
 
@@ -158,21 +175,31 @@ wrench:   Output<Wrench>          force [0, 0, −thrust] and torque, body axes,
 
 Nothing between the attitude it is given and the torque it sends is an Euler angle.
 
-- **Error.** q_e = q_target⁻¹ ⊗ q is the turn from the target to the body; its vector part is along
-  the turn's axis, which is the same in the body's axes and the target's. The error is
-  2·sign(w)·(x, y, z): 2 sin(φ/2) about the axis of a turn φ, taken the short way round. At exactly
-  a half turn both ways are as short, and it turns about (x, y, z) as the quaternion has it.
-- **Torque.** Per axis a PID on the error, damped by the rate error ω − ω_r, where
-  ω_r = RᵀR_d ω_d is the reference's rates in the body's axes. To it is added ω × Jω, which keeps
-  the body turning as it does, and J(RᵀR_d α_d − ω × ω_r), which is J times how fast ω_r changes:
-  Ṙ = R[ω]× and Ṙ_d ω_d = R_d(ω_d × ω_d) = 0. On the reference the body turns exactly as it does.
-  The torque is limited by `max_torque`, and the loops are held within it, as the cascade's are.
+- **Error.** p = q⁻¹ ⊗ q_target is the turn from the body to the target, in the body's axes, and
+  d = p·ẑ the target's down axis in them. The error is split, the tilt first: p_tilt, the shortest
+  arc from ẑ to d, is (−d_y, d_x, 0, 1 + d_z) made unit length, whose w = cos(α/2) is never less
+  than 0; what is left, p_yaw = p_tilt⁻¹ ⊗ p, takes ẑ to ẑ and so is a turn about down alone. The
+  error is −2·(p_tilt.x, p_tilt.y, sign(p_yaw.w)·p_yaw.z): 2 sin(α/2) of tilt and 2 sin(β/2) about
+  down, each the short way round, and to first order −2 times p's vector part, the whole turn.
+  Only the turn about down changes sign, at a half turn of heading. At a tilt of exactly a half
+  turn every level axis is as short, and the tilt is taken about the body's own front.
+- **Torque.** What the body needs anyway is fed forward: ω × Jω, which keeps it turning as it does,
+  and J(RᵀR_d α_d − ω × ω_r), which is J times how fast ω_r = RᵀR_d ω_d, the reference's rates in
+  the body's axes, changes: Ṙ = R[ω]× and Ṙ_d ω_d = R_d(ω_d × ω_d) = 0. On the reference the body
+  turns exactly as it does. That is held to `max_torque` first, and per axis a PID on the error,
+  damped by the rate error ω − ω_r, gives the rest, stepped within the room left,
+  [−L − feed-forward, L − feed-forward] within its own limits, so it learns nothing past the limit.
 - **Tilt limit.** With `max_tilt` set, a target whose down axis is further than that from the
   world's is turned back about the level axis square to its tilt until it is within it. That keeps
-  its heading, the turn about down, and the way it tilts. Upside down, every level axis is square
-  to its tilt, and it turns back about its own front. The thrust is then what makes the same upward
-  force at the limit, T cos(tilt)/cos(max_tilt), or none if the force asked pushes down. `null` is
-  no limit, for a vehicle meant to flip.
+  the way it tilts, and the turn about down that is left once its tilt is taken off the shortest
+  way. That is not the heading a flatness follower builds its target for, where the target leans
+  both along that heading and across it: a target leaning 45° off its heading and clipped from
+  30°, 45° and 60° to 25° comes out 1.3°, 7.0° and 16.1° off that heading. So the flatness follower
+  holds the tilt itself, on the force where the heading is known, and this is a backstop for
+  whoever else sends attitudes. Upside down, every level axis is square to its tilt, and it turns
+  back about its own front. The thrust is then what makes the same upward force at the limit,
+  T cos(tilt)/cos(max_tilt), or none if the force asked pushes down. `null` is no limit, for a
+  vehicle meant to flip.
 - **Thrust.** The force asked, the target's thrust along its up, made along the up the body has:
   T·(b_target · b), held between `min_thrust` and `max_thrust`.
 
@@ -227,10 +254,11 @@ loop whose own limits leave nothing of that is refused, by its name.
 | `timeout` | 0.5 s | how long a trajectory is followed; 0 follows it until a newer one comes |
 
 The gains are flightstack's `FollowerConfig` defaults. The limits are not the reference's, which
-has none: they are what the cascade's default limits make level, as the cascade holds its own
-velocity loops. Across, g·tan 25° = 4.57 m/s² either way; down, from g(1 − 0.85/0.65) = 3.02 m/s²
-up to g(1 − 0.4/0.65) = 3.77 m/s² down; the heading's rate, the cascade's 60°/s. A vehicle with
-other limits gives its loops other limits.
+has none: they are what the cascade's default limits make level under 9.81 m/s², as the cascade
+holds its own velocity loops. Across, 9.81·tan 25° = 4.57 m/s² either way; down, from
+9.81·(1 − 0.85/0.65), 3.02 m/s² up, to 9.81·(1 − 0.4/0.65), 3.77 m/s² down; the heading's rate,
+the cascade's 60°/s. They are plain numbers: a follower told another gravity keeps them, and a
+vehicle with other limits gives its loops its own.
 
 ### `flatness_follower`
 
@@ -239,24 +267,40 @@ other limits gives its loops other limits.
 | `mass`, `gravity` | 3.5 kg, 9.81 m/s² | as the trajectory follower's |
 | `position` | as the trajectory follower's | north, east, down |
 | `descent_window` | 3 m | as the trajectory follower's |
+| `min_lift` | 0.4 g, more than 0 and no more than 1 | the least of the corrected force kept upward, where the trajectory's own thrust points up |
+| `max_tilt` | 25° in radians, more than 0 and less than π/2; `null` for none | the most the corrected force leans from upright |
+| `min_thrust` | 21.13 N | the least thrust the vehicle makes: a trajectory asking for less is refused |
 | `timeout` | 0.5 s | as the trajectory follower's |
 
 It has no heading loop: the heading is in the attitude, and the quaternion controller holds it.
+`max_tilt` and `min_thrust` are the quaternion controller's defaults; a vehicle meant to turn over
+gives both followers and controller none of either.
 
 ### `controller_quaternion`
 
 | Setting | Default | What it is |
 | --- | --- | --- |
 | `inertia` | diag(0.08, 0.08, 0.12) kg m², row by row | finite, symmetric and positive definite |
-| `attitude` | kp 5, 5, 2; ki 0, 0, 0.002; kd 0.8, 0.8, 1; ±10 | about front, right, down: N m per unit of error, damped per rad/s of rate error |
-| `max_torque` | 10 N m | about each of the body's axes |
-| `min_thrust`, `max_thrust` | 21.13 N, 44.90 N | the least and the most thrust |
+| `attitude` | kp 5, 5, 2; ki 0, 0, 0.002; kd 0.8, 0.8, 1; ±10, ±10, ±0.39 | about front, right, down: N m per unit of error, damped per rad/s of rate error |
+| `max_torque` | 10, 10 and 0.39 N m | about the body's front, right and down |
+| `min_thrust`, `max_thrust` | 21.13 N, 44.90 N | the least and the most thrust, in newtons, for the 3.5 kg vehicle |
 | `max_tilt` | 25° in radians, more than 0 and less than π/2; `null` for none | the most a target's down axis is from the world's |
 | `timeout` | 0.5 s | how long a command is followed; 0 follows it until a newer one comes |
 
 The loops are the cascade's attitude loops, flightstack's `ControllerConfig`, which its geometric
-controller uses too; the thrust limits are what the cascade's throttle limits make, 0.4 and 0.85 of
-the weight over 0.65, and the tilt limit is its 25°.
+controller uses too, but for the torque about down; the thrust limits are what the cascade's
+throttle limits make, 0.4 and 0.85 of the weight over 0.65, and the tilt limit is its 25°. The
+thrust limits are newtons for the 3.5 kg vehicle, not shares of a weight: a lighter vehicle on these
+defaults cannot come down (a 2 kg one weighs 19.6 N, less than the least thrust), and is given its
+own.
+
+About down the reference has 10 N m. A quad's rotors turn it about down only by their reaction,
+κ = k_Q/k_T = 0.0187 m of torque per newton of thrust: at most κ·T without raising the thrust T
+they make. Asked for more, the allocation raises their thrust to make it, which lifts the body: a
+half turn in place on 10 N m climbs 1.9 m. At the least thrust sent, 21.13 N, κ·T is 0.395 N m,
+so the default is 0.39 N m, and no torque about down asked of the reference quad, at any thrust
+this sends, raises its thrust. (0.6 N m, a little under κ·T at hovering's 34.3 N, holds a half turn
+in place too, but a tumble, in which the follower asks for the least thrust, climbs 4.3 m on it.)
 
 ## Files
 
@@ -267,7 +311,7 @@ src/pid.rs               Pid: one loop
 src/cascade.rs           Cascade and CascadeSettings: the modes, as a plain struct
 src/cascade/node.rs      its node
 src/follower.rs          Follower and FollowerSettings: ROScopter's trajectory follower
-src/follower/position.rs the position loops both followers share
+src/position.rs          the position loops both followers share, and what they need of a motion
 src/follower/node.rs     its node
 src/flatness.rs          attitude_reference(), FlatnessFollower and FlatnessSettings
 src/flatness/node.rs     its node
@@ -297,14 +341,19 @@ across at 0.5 rad/s, 0.31 at 1 rad/s.
 
 | Flight | Cascade track | Quaternion track | Bound, and why |
 | --- | --- | --- | --- |
-| hover after a shove of 0.5 m/s north and west | 0.33 m at most | 0.34 m | 0.4 m: linear, 0.29 m; then within 2 cm after 8 s |
+| hover after a shove of 0.5 m/s north and west | 0.33 m at most | 0.33 m | 0.4 m: linear, 0.29 m; then within 2 cm after 8 s |
 | 2 m step north | peak 2.26 m, within 5 cm after 4.6 s | 2.26 m, 4.6 s | 2.35 m and 7 s: linear, 2.20 m and 4.9 s |
 | circle, 2 m at 0.5 rad/s, heading turning at 0.3 rad/s | 0.34 m off | 0.35 m | 0.4 m: linear, 0.34 m |
 | figure of eight, 2 m at 0.5 rad/s and 1 m at 1 rad/s, heading through ±π | 0.41 m | 0.50 m | 0.6 m: linear, up to 0.46 m |
 | the same eight with no air | 0.18 m | 0.0004 m | see below |
-| upside down, 20 m up | | falls 4.1 m, level in 0.9 s | 7 m, 2 s |
-| tumbling at 720°/s | | 2.7 m away, level in 1.9 s | 4 m; still within 2.5 s; level within 5 s |
-| a flip through 90° of pitch | refused at 90° | within 0.065 rad of the flip, falls 5.6 m | 0.1 rad, 7 m |
+| a half turn in place | 4 mm off | 3 mm | 1 cm: no torque about down asked is more than the rotors make |
+| 20 m north-east while turning to face south | tilts 35.5° at most | 27.3° | 40° and 30°: a box of 25° by 25° is 33.4° diagonally, a cone 25° |
+| a dive at 7 m/s² it cannot keep up with, the follower told no least thrust | | level, 1.14 m behind at most | 1° and 1.5 m; with no floor and no limits it turns over, 179.6° |
+| upside down, 20 m up | | falls 5.4 m, level in 1.3 s | 7 m, 2 s |
+| tumbling at 720°/s about (1, 2, −2)/3 | | tilts 35.2° at most, climbs 0.54 m, 1.04 m away | 40°, 1 m, 1.5 m; still within 4 s |
+| the same about (1, 0, 1)/√2 | | 33.0°, 0.04 m, 0.81 m | the same |
+| a loop of 3 m at 3 rad/s across the heading, in still air | | within 0.23 m, through upside down | 0.3 m |
+| a flip through 90° of pitch, the controller alone | refused at 90° | within 0.065 rad of the flip, falls 5.6 m | 0.1 rad, 7 m |
 
 On the same smooth trajectory the quaternion track follows more closely than the cascade track, but
 only where the air does not swamp both. The cascade is told roll and pitch and nothing of how they
@@ -313,8 +362,13 @@ which misses the path's jerk times 0.18 s of acceleration: up to 0.19 m on the e
 0.18 m flown. The quaternion track is fed the rates and angular acceleration and misses 0.0004 m.
 In the reference vehicle's air, both are some 0.4 m off from the drag alone, and the cascade's lag
 is of the other sign to the drag (its error is driven by (c − 0.18·ω²)·v rather than c·v), so it
-is the closer, 0.41 m against 0.50 m. Neither follower feeds the drag forward; that would need its
-model, which flightstack's notes leave to later work, and this crate does too.
+is the closer, 0.41 m against 0.50 m. On a fast path in air the quaternion track can be much the
+further off: round a 2 m circle at 1.5 rad/s, 0.81 m against the cascade track's 0.30 m (in still
+air 0.004 m against 1.12 m). The path asks for 4.5 m/s², a tilt of 24.6°, and the drag for more;
+the quaternion track's limit is a cone of 25°, which binds at once, where the cascade's box of 25° of
+roll and 25° of pitch leaves up to 33° diagonally. Neither follower feeds the drag forward; that
+would need its model, which flightstack's notes leave to later work, and this crate does too. The
+roll loop above, at 9 m/s, is 6.1 m off in the reference vehicle's air.
 
 With the thrust, or the torque about any one axis, the wrong way round, every flight fails.
 
@@ -512,7 +566,10 @@ to 25° and the thrust to its throttle range, and the yaw rate to 60°/s. Here t
 held, by default, to what those make level, as the cascade holds its velocity loops, and the yaw
 loop to 60°/s: held 50 m short for twenty seconds, the north loop learns 0.0025 m/s² where it would
 have learned 10. The trajectory's acceleration is added after the loops, so these limits are the
-loops' own only where it is small.
+loops' own only where it is small: where a trajectory uses part of the tilt and the error the
+rest, a loop can still learn past what is left. The loops are not given a limit for each step, as
+the quaternion controller's are, because what limits them is the tilt of their sum, a cone or a
+box across two loops at once, not a box per loop. That is a recorded limit of this crate.
 
 ### The flatness follower
 
@@ -536,9 +593,26 @@ its modes say.
 
 **The corrected target** (`follower.rs:378`, through the floor at `:456`). flightstack's geometric
 follower puts the trajectory follower's 0.4 g floor on the corrected force, so its target can never
-be upside down while its reference can. Here there is no floor: the loops are held to the throttle
-range level, which keeps the correction upright on its own, and a flip's own acceleration turns the
-target over with its reference.
+be upside down while its reference can. Here the floor holds only where the trajectory's own thrust
+points up, so a flip's own acceleration still turns the target over with its reference, and a body
+that has fallen behind is never told to turn over to catch up. Without it, a dive the vehicle
+cannot follow, its least thrust 21.1 N against the dive's 9.8 N, leaves the body above, the down
+loop asks for all it may, and the corrected force points down: with no tilt limit the vehicle turns
+right over (179.6°), and with the controller's it is pushed one way and the other at the limit.
+
+**The tilt limit, here.** The controller's limit keeps the turn about down, not the heading the
+follower built the target for; this follower knows the heading, and holds the tilt on the force,
+keeping the upward part and building the frame from what is left and the trajectory's yaw.
+
+**The least thrust.** The function refuses only within 10⁻⁶ g of free fall, where a millimetre a
+second squared away with 0.5 m/s³ of jerk would ask for 500 rad/s. The follower refuses what asks
+for less thrust than the vehicle's least, `min_thrust`. A trajectory the vehicle can fly is never
+near free fall. The two meet on the dive above: a follower that knows the vehicle's least thrust
+refuses it, and the floor is for whatever else leaves the body behind.
+
+**The heading's second derivative.** ψ̈·aside − ψ̇²·ahead. Crossed with down, the second part lies
+along down × heading itself, and making that unit length takes away exactly what is along it, so it
+is left out. The first part, the yaw acceleration, is not: it is how ω_z changes at hover.
 
 ### The quaternion controller
 
@@ -548,11 +622,16 @@ eq. (10).
 **The error** (`geometric.rs:148-151`). Lee's ½(R_tᵀR − RᵀR_t)∨ is ½(R_e − R_eᵀ)∨ with R_e = R_tᵀR.
 For a turn φ about n, R_e − R_eᵀ = 2 sin φ [n]×, so it is sin φ·n, which for q_e = (cos φ/2,
 sin φ/2·n) is 2w·(x, y, z). It is φ to first order, and nothing at a half turn: a body upside down
-is not turned back at all, and near it hardly. Here it is 2·sign(w)·(x, y, z), 2 sin(φ/2)·n: φ to
-first order, and largest at a half turn. Tested: within 2·10⁻⁵ of Lee's at 0.01 rad, and 1.99992
-against 0.0175 at 179°. q_e = q_t⁻¹ ⊗ q takes the body's axes into the target's, and leaves its
-axis where it is, so the error is in the body's axes; the other order turns every torque the
-wrong way, which the tests catch.
+is not turned back at all, and near it hardly. Taken whole, 2·sign(w)·(x, y, z) of the error
+quaternion is 2 sin(φ/2)·n, largest at a half turn, but it couples the tilt to the heading: where
+the error about down passes a half turn, sign(w) turns the whole error over, the tilt with it.
+Tumbling at 720°/s, while the rotors' reaction slowly stops the turn about down, the body was
+tilted 107° before it levelled. Here the error is split, the tilt first (as Brescianini, Hehn and
+D'Andrea, 2013, split it), so the tilt part never changes sign: the same tumble tilts 35°, one
+about (1, 0, 1) 33° against 125°. Tested: within a few φ² of Lee's for a small turn about any axis,
+2 sin 89.5° against sin 179° at 179° of tilt or of heading, and the roll turned back the same way
+whether the heading is 170° or 190° off. p = q⁻¹ ⊗ q_t takes the target's axes into the body's;
+the other order turns every torque the wrong way, which the tests catch.
 
 **What is fed forward** (`geometric.rs:152-162`) agrees with the derivation above. On the reference,
 Euler's equations of the torque give the reference's angular acceleration, with an inertia that has
@@ -560,8 +639,9 @@ products; off it, it matches central differences of RᵀR_d ω_d.
 
 **The tilt limit** (`geometric.rs:134-147`). The reference clips the target's roll and pitch each to
 its limit and rebuilds it with its yaw: a box in two Euler angles, singular at ±90° of pitch. Here
-the angle between the target's down axis and the world's is limited, keeping its heading and the
-way it tilts, and the limit may be none.
+the angle between the target's down axis and the world's is limited, keeping the way it tilts and
+the turn about down left once the tilt is taken off; the limit may be none. For targets from the
+flatness follower the follower holds the tilt itself, keeping the heading it built for.
 
 **A reference past the limits** (`geometric.rs:123-133`) is refused by the reference. Refused here,
 the node would send nothing and the body would stop its rotors. So the reference is fed forward as
@@ -577,9 +657,15 @@ limit takes away force across and keeps the upward force: the target's thrust be
 T·cos(tilt)/cos(limit), and that one force is both aimed at and projected. Once at the limit it
 makes the upward force asked, as the cascade's thrust does.
 
-**Windup** (`geometric.rs:202-204`). The reference undoes an integral step after the clip; here the
-loops are held within `max_torque` by the cascade's rule. What is fed forward is added after them,
-so the limit is theirs only where it is small.
+**Windup** (`geometric.rs:202-204`). The reference undoes an integral step after the clip. Here what
+is fed forward is held to `max_torque` first, and each loop is stepped with `Pid::step_within` in
+the room it leaves, so no loop learns past the limit: given 0.4 of 1 N m by what is fed forward, a
+loop that only integrates stops at the 0.6 left. The loops are also held within `max_torque` by the
+cascade's rule.
+
+**The torque about down** (`ControllerConfig`, 10 N m about each axis). 0.39 N m here, what the
+reference quad's rotors make about down at the least thrust sent without raising it, as the
+settings say.
 
 **What is refused** (`geometric.rs:37-41`, `:118`). The reference refuses a `dt` under 10 µs and an
 inertia more than 10⁻¹² from symmetric; here any `dt` more than 0, and an inertia that is exactly
@@ -587,15 +673,11 @@ symmetric and positive definite by Sylvester's criterion, as `triq-models` check
 
 #### Noted and left
 
-- The error, as the brief prescribes it, couples the tilt and the turn about down. Tumbling at
-  720°/s, the rotors stop the turn about down only slowly (at most 1.3 N m on 0.12 kg m²), so the
-  error about down passes a half turn; there sign(w) turns the whole error over, the tilt with it,
-  and the body tilts to 107° before it levels (`tests/tracks.rs`). An error split into a tilt and a
-  turn about down, the tilt first (Brescianini, Hehn and D'Andrea, 2013), would not.
 - Neither follower feeds the drag of the air forward, and on the reference vehicle it leaves either
   track some 0.35 m off a circle at 1 m/s.
+- Roll and pitch keep their 10 N m: asked for more than the rotors make at the least thrust, the
+  allocation raises the thrust for them, as it should for the attitude, and a tumble at 720°/s
+  climbs half a metre on it.
+- A loop along the heading cannot be flown by the flatness follower, as the follower's section says.
 - A follower follows the trajectory as it was at its own time, not carried on to the estimate's.
 - While the window holds, the down loop's integral learns the window's 3 m, not the error.
-- Of a heading's second derivative, the part along the heading, −ψ̇²·heading, is along the right
-  axis once crossed with down, and so falls out when that is made unit length. It is kept, as the
-  heading's true derivative, though no test can tell it is there.
