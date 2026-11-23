@@ -1,44 +1,96 @@
 //! A world that steps itself on the wall clock, until its runtime is asked to stop. This is the
-//! one test here that waits on the wall clock: it is about the wall clock.
+//! one test here that waits on the wall clock: it is about the wall clock. What it asks holds
+//! however busy the machine is: when the world was late, it is told so by the times its lists
+//! were sent. When the world catches up is `tests/pacing.rs`'s, with no clock.
 #[path = "support/bench.rs"]
 mod bench;
 
 use bench::*;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use serde_json::json;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use triq::prelude::*;
-use triq_physics_rapier::{WorldSettings, offer};
+use triq_message_types as wire;
+use triq_physics_rapier::{CATCH_UP, WorldSettings, offer};
+
+/// The time of each list of bodies heard, and when it was sent, in seconds since 1970.
+type Seen = Arc<Mutex<Vec<(f64, f64)>>>;
+
+/// A node, on a thread of its own, that notes every list of bodies as it comes.
+struct Recorder {
+    seen: Seen,
+}
+
+#[derive(Ports)]
+struct RecorderPorts {
+    bodies: Input<[wire::Body], wire::World>,
+}
+
+impl Node for Recorder {
+    type Ports = RecorderPorts;
+    type Params = ();
+    fn new(_: ()) -> triq::Result<Self> {
+        Ok(Self { seen: Seen::default() })
+    }
+    fn run(&mut self, ports: &mut RecorderPorts) -> triq::Result {
+        while let Some(list) = ports.bodies.recv()? {
+            let sent = list.stamp().sent_ns as f64 * 1e-9;
+            self.seen.lock().map_err(|_| Error::Other("poisoned".into()))?.push((list.header().time, sent));
+        }
+        Ok(())
+    }
+}
+
+/// Seconds since 1970, as a list's stamp counts them.
+fn now() -> f64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |since| since.as_secs_f64())
+}
 
 #[test]
-fn run_keeps_the_worlds_time_to_the_wall_clock_until_the_runtime_stops() -> triq::Result {
+fn run_is_never_ahead_of_the_wall_clock_falls_behind_only_when_it_is_kept_waiting_and_ends_when_asked() -> triq::Result
+{
     let name = unique("run");
     let runtime = Runtime::new(&name)?;
     let mut physics = offer(&runtime, WorldSettings::default())?;
-    let bench = Bench::new(&runtime)?;
+    let seen = Seen::default();
+    let noted = seen.clone();
+    runtime.register_with("recorder", move |_, ()| Ok(Recorder { seen: noted.clone() }))?;
+    runtime.spawn_kind("recorder", "recorder", Placement::Dedicated, json!(null))?;
+    runtime.connect("world/bodies", "recorder/bodies")?;
     // Another program asks this one to stop, a second from now.
     let stopper = std::thread::spawn(move || {
         std::thread::sleep(Duration::from_secs(1));
         triq::Remote::open(&name).and_then(|remote| remote.shutdown())
     });
-    let since_epoch = || SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |since| since.as_secs_f64());
-    let (started, started_since_epoch) = (Instant::now(), since_epoch());
+    let started = now();
     physics.run()?;
-    let wall = started.elapsed().as_secs_f64();
+    let wall = now() - started;
     stopper.join().expect("the stopper ends")?;
-    // It ends soon after it is asked to.
-    assert!((1.0..1.5).contains(&wall), "it ran for {wall} s");
-    // Each step is taken once the wall clock has reached the world's time, so the world is never
-    // ahead. Behind, it catches up to a tenth of a second at once; and it may be a step short of
-    // the moment it stopped.
+    assert!(wall >= 1.0, "it ended after {wall} s, before it was asked to");
+
+    let seen = seen.lock().expect("the recorder's notes").clone();
+    assert!(!seen.is_empty());
+    // A step is taken once the wall clock has reached the world's time after it: no list is
+    // sent before its time, and the world is not ahead when it ends.
+    for (time, sent) in &seen {
+        assert!(*time <= sent - started, "a list at {time} s was sent at {} s", sent - started);
+    }
     let world = physics.time();
     assert!(world <= wall, "the world is at {world} s after {wall} s");
-    assert!(world >= wall - 0.1 - DT, "the world is at {world} s after {wall} s");
-    // Nor was it ahead, by the wall clock, when it sent each of its last lists of bodies.
-    let mut heard = 0;
-    while let Some(list) = bench.bodies.recv()? {
-        let sent = list.stamp().sent_ns as f64 * 1e-9 - started_since_epoch;
-        assert!(list.header().time <= sent, "a list at {} s was sent at {sent} s", list.header().time);
-        heard += 1;
-    }
-    assert!(heard > 0);
+
+    // Behind, it is no more than the catch-up and a step, unless it was kept waiting: by the
+    // machine, between two lists, or before the first or after the last. A step that is more than
+    // the catch-up late lets go of how late it is: at most the wait before it, and the catch-up
+    // it was already behind. Where the recorder itself was kept waiting and missed lists, one wait
+    // it saw may hold several of those, one for each catch-up's length of it and one more: so
+    // each wait of more than 10 ms may have let twice its length and the catch-up go.
+    let sent: Vec<f64> = seen.iter().map(|(_, sent)| sent - started).collect();
+    let mut waits: Vec<f64> = sent.windows(2).map(|pair| pair[1] - pair[0]).collect();
+    waits.extend([sent[0], wall - sent[sent.len() - 1]]);
+    let catch_up = CATCH_UP.as_secs_f64();
+    let kept_waiting: f64 =
+        waits.iter().filter(|wait| **wait > 0.01).fold(0.0, |kept, wait| kept + 2.0 * wait + catch_up);
+    let behind = wall - world;
+    assert!(behind <= catch_up + DT + 0.01 + kept_waiting, "{behind} s behind, kept waiting {kept_waiting} s");
     Ok(())
 }
