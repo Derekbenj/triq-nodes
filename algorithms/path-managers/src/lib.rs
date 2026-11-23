@@ -14,8 +14,8 @@
 //! | `pose.rs` | [`Pose`], [`nearest_heading`] | where a leg starts and ends, the short way to a heading, and the way between |
 //! | `quintic.rs` | [`QuinticLeg`] | rest to rest by ROScopter's smoothstep, along a line and round a turn |
 //! | `trapezoidal.rs` | [`TrapezoidalLeg`] | rest to rest at its limits: speed up, cruise, slow down |
-//! | `bernstein.rs` | [`bernstein::Bernstein`] | polynomials in Bernstein form, and bounds that hold over their whole time |
-//! | `spline.rs` | [`SplineLeg`], [`SplineLimits`], [`MotionBounds`] | rest to rest through snap, admitted only when its whole curve keeps its limits |
+//! | `bernstein.rs` | [`bernstein::Bernstein`] | polynomials in Bernstein form: where they are, and how they change |
+//! | `spline.rs` | [`SplineLeg`], [`SplineLimits`], [`MotionBounds`] | rest to rest through snap, timed from its exact peaks |
 //! | `brake.rs` | [`Brake`] | a moving start brought to rest where it naturally stops |
 //! | `profile.rs` | [`Profile`], [`Leg`] | which kind of leg a mission flies, as a setting, and one type that is any kind of leg |
 pub mod bernstein;
