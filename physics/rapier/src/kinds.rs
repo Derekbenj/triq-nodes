@@ -1,0 +1,234 @@
+//! What a kind of body is, and the bodies of one kind.
+//!
+//! A kind is a model, and the ports of a body of it: what it hears, and `state` and `mounts`,
+//! which every body sends. Each kind's file says how what it hears becomes what its model is
+//! told. The bodies of a kind are nodes the program runs itself: [`Bodies`] does what is asked
+//! of them, drives each as its model asks, and sends how each moves.
+pub mod double_integrator;
+pub mod multirotor;
+pub mod single_integrator;
+pub mod unicycle;
+
+use crate::Settings;
+use crate::held::Now;
+use crate::world::{Handle, World};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use std::collections::BTreeMap;
+use triq::{Local, LocalFactory, Output, Ports, Runtime};
+use triq_message_types::{self as wire, Mounts};
+use triq_models::mount::{self, Mount};
+use triq_models::{Actuation, Blueprint, Motion};
+
+/// A kind of body: its model, and how what it hears drives the model.
+pub trait Kind: 'static {
+    /// What a program asks for one by.
+    const NAME: &'static str;
+    /// What it is drawn as: one of `shapes`.
+    const SHAPE: u32;
+    /// What it hears, and its `state` and `mounts`.
+    type Ports: Ports;
+    /// Its model's settings.
+    type Model: Clone + PartialEq + Serialize + DeserializeOwned + Default + Send + 'static;
+    /// What it last heard on each input.
+    type Heard: Default;
+    /// What its model remembers from one step to the next.
+    type Memory;
+
+    /// What a body of these settings is, and what its model remembers at the start, or why
+    /// they cannot be a body.
+    fn model(model: &Self::Model) -> Result<(Blueprint, Self::Memory), String>;
+    /// Take what came on its inputs since the last step, as heard at `step`.
+    fn hear(ports: &Self::Ports, heard: &mut Self::Heard, step: u64) -> triq::Result;
+    /// What its model asks of the world for the next step of `dt`, moving as `motion` says,
+    /// told what it heard lately.
+    fn drive(
+        model: &Self::Model,
+        memory: &mut Self::Memory,
+        heard: &Self::Heard,
+        now: Now,
+        motion: &Motion,
+        dt: f64,
+    ) -> Actuation;
+    /// Where it sends how it moves, and how its mounts do.
+    fn outputs(ports: &Self::Ports) -> (&Output<wire::Motion>, &Output<Mounts>);
+}
+
+/// The bodies of one kind: the nodes asked for, each with its body in the world if it has one.
+pub struct Bodies<K: Kind> {
+    requests: LocalFactory<K::Ports, Settings<K::Model>>,
+    nodes: BTreeMap<String, Body<K>>,
+}
+
+/// One node of a kind.
+struct Body<K: Kind> {
+    ports: K::Ports,
+    settings: Settings<K::Model>,
+    heard: K::Heard,
+    /// Its body in the world, and what its model remembers. None while its settings cannot be a
+    /// body, and once its motion stopped being a number.
+    made: Option<(Handle, K::Memory)>,
+    paused: bool,
+}
+
+/// The bodies of one kind, as the world's step goes through them.
+pub trait Served {
+    /// Do what was asked of the nodes since the last step.
+    fn serve(&mut self, world: &mut World, runtime: &Runtime);
+    /// Take what each node heard, and push each running body as its model asks.
+    fn drive(&mut self, world: &mut World, runtime: &Runtime);
+    /// Send how each running body moves, and add every body to `listed`. A body whose motion,
+    /// or a mount's, stopped being a number is taken out of the world instead.
+    fn send(&mut self, world: &mut World, runtime: &Runtime, listed: &mut Vec<wire::Body>);
+}
+
+impl<K: Kind> Bodies<K> {
+    /// Offer the kind on `runtime`.
+    pub fn offer(runtime: &Runtime) -> triq::Result<Self> {
+        Ok(Self { requests: runtime.local_factory(K::NAME)?, nodes: BTreeMap::new() })
+    }
+}
+
+impl<K: Kind> Served for Bodies<K> {
+    fn serve(&mut self, world: &mut World, runtime: &Runtime) {
+        while let Some(request) = self.requests.try_next() {
+            match request {
+                Local::Spawn { name, params, ports } => {
+                    let settings = params.clone();
+                    let mut body = Body { ports, settings, heard: K::Heard::default(), made: None, paused: false };
+                    if let Err(problem) = body.settle(params, world) {
+                        let _ = runtime.report(&name, &problem);
+                    }
+                    self.nodes.insert(name, body);
+                }
+                Local::Params { name, params } => {
+                    let Some(body) = self.nodes.get_mut(&name) else { continue };
+                    if let Err(problem) = body.settle(params, world) {
+                        let _ = runtime.report(&name, &format!("{problem}: the settings before are kept"));
+                    }
+                }
+                Local::Pause { name } => {
+                    if let Some(body) = self.nodes.get_mut(&name) {
+                        body.pause(true, world);
+                    }
+                }
+                Local::Resume { name } => {
+                    if let Some(body) = self.nodes.get_mut(&name) {
+                        body.pause(false, world);
+                    }
+                }
+                // Dropping the node's ports is what ends it.
+                Local::Remove { name } => {
+                    if let Some((handle, _)) = self.nodes.remove(&name).and_then(|body| body.made) {
+                        world.remove(handle);
+                    }
+                }
+            }
+        }
+    }
+
+    fn drive(&mut self, world: &mut World, runtime: &Runtime) {
+        let step = world.steps();
+        for (name, body) in &mut self.nodes {
+            // A paused body still listens, so that what it hears is as old as it is when it resumes.
+            if let Err(error) = K::hear(&body.ports, &mut body.heard, step) {
+                let _ = runtime.report(name, &error.to_string());
+            }
+            let Some((handle, memory)) = body.made.as_mut().filter(|_| !body.paused) else { continue };
+            let Some(motion) = world.motion(*handle) else { continue };
+            let now = Now::new(step, body.settings.timeout, world.dt());
+            let actuation = K::drive(&body.settings.model, memory, &body.heard, now, &motion, world.dt());
+            world.actuate(*handle, &actuation);
+        }
+    }
+
+    fn send(&mut self, world: &mut World, runtime: &Runtime, listed: &mut Vec<wire::Body>) {
+        for (name, body) in &mut self.nodes {
+            let Some((handle, _)) = &body.made else { continue };
+            let handle = *handle;
+            let Some((state, mounts, size)) = read(world, handle, &body.settings.mounts()) else {
+                world.remove(handle);
+                body.made = None;
+                let _ = runtime.report(name, "its motion stopped being a number, and it was taken out of the world");
+                continue;
+            };
+            listed.push(wire::Body::new(name, K::SHAPE, size as f32, state.position, state.attitude));
+            if body.paused {
+                continue;
+            }
+            let (state_output, mounts_output) = K::outputs(&body.ports);
+            let sent = state_output.send(state).and_then(|_| mounts_output.send(Mounts::new(&mounts)));
+            if let Err(error) = sent {
+                let _ = runtime.report(name, &error.to_string());
+            }
+        }
+    }
+}
+
+impl<K: Kind> Body<K> {
+    /// Take `settings`, or say why they cannot be taken and keep those it has.
+    ///
+    /// A body with none is made at its start. A new start puts it there at rest, with its
+    /// model's memory as it starts. New settings for the model make it again where it is,
+    /// moving as it is, with its model's memory as it starts.
+    fn settle(&mut self, settings: Settings<K::Model>, world: &mut World) -> Result<(), String> {
+        settings.check()?;
+        let (blueprint, memory) = K::model(&settings.model)?;
+        match &mut self.made {
+            None => {
+                let handle = world.add(&blueprint, settings.start());
+                world.pause(handle, self.paused);
+                self.made = Some((handle, memory));
+            }
+            Some((handle, remembered)) => {
+                let moved = settings.start() != self.settings.start();
+                let remodelled = settings.model != self.settings.model;
+                if remodelled {
+                    world.remake(*handle, &blueprint);
+                }
+                if moved {
+                    world.place(*handle, settings.start());
+                }
+                if moved || remodelled {
+                    *remembered = memory;
+                }
+            }
+        }
+        self.settings = settings;
+        Ok(())
+    }
+
+    fn pause(&mut self, paused: bool, world: &mut World) {
+        self.paused = paused;
+        if let Some((handle, _)) = &self.made {
+            world.pause(*handle, paused);
+        }
+    }
+}
+
+/// How a body moves and how each of its `mounts` does, as messages at the world's time, and how
+/// large it is. None if it is not in the world, or any of that is not a number.
+fn read(world: &World, body: Handle, mounts: &[Mount]) -> Option<(wire::Motion, Vec<wire::Motion>, f64)> {
+    let (motion, spin_up, size) = (world.motion(body)?, world.angular_acceleration(body)?, world.size(body)?);
+    let time = world.time();
+    let state = on_the_wire(&motion, time);
+    let mounts: Vec<wire::Motion> =
+        mounts.iter().map(|place| on_the_wire(&mount::at(place, &motion, spin_up), time)).collect();
+    let numbers = |sent: &wire::Motion| {
+        let parts = [sent.position, sent.velocity, sent.rates, sent.specific_force];
+        parts.iter().flatten().chain(&sent.attitude).all(|part| part.is_finite())
+    };
+    (numbers(&state) && mounts.iter().all(numbers)).then_some((state, mounts, size))
+}
+
+/// `motion` as a message, at `time`.
+fn on_the_wire(motion: &Motion, time: f64) -> wire::Motion {
+    wire::Motion {
+        time,
+        position: motion.position.to_array(),
+        velocity: motion.velocity.to_array(),
+        attitude: motion.attitude.to_array(),
+        rates: motion.rates.to_array(),
+        specific_force: motion.specific_force.to_array(),
+    }
+}

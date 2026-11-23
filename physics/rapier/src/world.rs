@@ -259,6 +259,11 @@ impl World {
         self.bodies.get(&body).map(|kept| kept.angular_acceleration)
     }
 
+    /// How large a body is: see [`size`].
+    pub fn size(&self, body: Handle) -> Option<f64> {
+        self.bodies.get(&body).map(|kept| kept.width)
+    }
+
     /// Put a body made from `blueprint` into rapier, with its collider.
     fn insert(
         &mut self,
