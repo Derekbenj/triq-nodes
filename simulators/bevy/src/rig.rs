@@ -8,6 +8,9 @@ use triq_message_types::{MOUNTS, Motion, Mounts, Pose, XboxState};
 
 const MAX_PITCH: f32 = FRAC_PI_2 - 0.01;
 
+/// What an accelerometer on something that is still feels: one g, upward.
+const STILL: [f32; 3] = [0.0, 0.0, -9.81];
+
 /// Where the rig is and which way it faces.
 #[derive(Debug, Clone)]
 pub struct RigState {
@@ -58,20 +61,28 @@ impl RigState {
     /// The rig's mounts at `time`: a row of points across it, evenly spaced along its own
     /// right and centred on it, each facing the way the rig does. Mount 0 is the leftmost.
     ///
-    /// A rig is moved by hand, not by forces. Its mounts say where they are and which way
-    /// they face, and nothing of how fast they move.
+    /// A rig is moved by hand, not by forces, and how it speeds up is not known. Its mounts
+    /// say where they are and which way they face, and that they are still: no velocity, no
+    /// turning, and what an accelerometer feels at rest. They are for cameras to ride.
     pub fn mounts(&self, params: &RigParams, time: f64) -> Mounts {
         let pose = self.pose();
+        // The world's up, along the rig's own axes: the rig's turn, undone.
+        let [x, y, z, w] = pose.rotation;
+        let specific_force = Pose { rotation: [-x, -y, -z, w], ..Pose::IDENTITY }.offset(STILL).translation;
         let count = (params.mounts as usize).min(MOUNTS);
-        let row: Vec<Motion> = (0..count)
-            .map(|index| {
-                let along = (index as f32 - (count as f32 - 1.0) / 2.0) * params.spacing;
-                let at = pose.offset([0.0, along, 0.0]);
-                let (position, attitude) = (at.translation.map(f64::from), at.rotation.map(f64::from));
-                Motion { time, position, attitude, ..Motion::ORIGIN }
-            })
-            .collect();
-        Mounts::new(&row)
+        let mut mounts = Mounts { count: count as u32, ..Default::default() };
+        for (index, mount) in mounts.mount[..count].iter_mut().enumerate() {
+            let along = (index as f32 - (count as f32 - 1.0) / 2.0) * params.spacing;
+            let at = pose.offset([0.0, along, 0.0]);
+            *mount = Motion {
+                time,
+                position: at.translation.map(f64::from),
+                attitude: at.rotation.map(f64::from),
+                specific_force: specific_force.map(f64::from),
+                ..Motion::ORIGIN
+            };
+        }
+        mounts
     }
 }
 

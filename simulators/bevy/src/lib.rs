@@ -159,31 +159,46 @@ impl Pacing {
     }
 }
 
-/// The newest mounts heard from each rig or body, whichever camera heard them.
+/// What the cameras heard of what they ride on in one frame, and which of it each is placed by.
 ///
-/// Each camera hears what it rides on for itself. Two cameras on one body are placed one after
-/// the other, and the body may send in between: they would then be placed a step apart, which
-/// for a pair of cameras is a wrong distance between them. So every camera puts what it hears
-/// here first, and each is then placed by the newest there is from what it rides on.
+/// Each camera hears what it rides on for itself. Two cameras on one body are asked one after
+/// the other, and the body may send in between: placed each by its own newest, they would be
+/// a step apart, which for a pair of cameras is a wrong distance between them. So every camera
+/// first puts what it heard here, and each is then placed by the newest any of them heard from
+/// the same output.
+///
+/// A camera is only placed by what another heard while it hears that output itself. An output
+/// numbers what it sends, so a camera that was unwired falls behind the others' numbers, and
+/// is left where it is: nothing here follows an output by its name.
 #[derive(Default)]
 pub struct Heard {
-    /// By the output they came from: when they were sent, and the mounts.
+    /// By the output they came from: the number they were sent with, and the mounts.
     newest: HashMap<String, (u64, Mounts)>,
 }
 
 impl Heard {
-    /// Keep `mounts` from `source` unless newer ones from it are here. `sent_ns` is when they were sent.
-    pub fn hear(&mut self, source: &str, sent_ns: u64, mounts: Mounts) {
-        match self.newest.get_mut(source) {
-            Some(newest) if newest.0 >= sent_ns => {}
-            Some(newest) => *newest = (sent_ns, mounts),
-            None => drop(self.newest.insert(source.to_owned(), (sent_ns, mounts))),
+    /// How far past a camera's own newest the newest from the same output may be. Two cameras
+    /// that both hear an output are never further apart than what it sent between asking one
+    /// and asking the other.
+    const AHEAD: u64 = 2;
+
+    /// Forget what was heard. It is asked afresh at every frame.
+    pub fn clear(&mut self) {
+        self.newest.clear();
+    }
+
+    /// A camera heard `mounts` from `source`, which numbered them `number`.
+    pub fn hear(&mut self, source: &str, number: u64, mounts: Mounts) {
+        if self.newest.get(source).is_none_or(|newest| newest.0 < number) {
+            self.newest.insert(source.to_owned(), (number, mounts));
         }
     }
 
-    /// The newest mounts heard from `source`.
-    pub fn from(&self, source: &str) -> Option<&Mounts> {
-        self.newest.get(source).map(|(_, mounts)| mounts)
+    /// The mounts to place a camera by, whose own newest from `source` was numbered `own`:
+    /// the newest heard from it this frame, unless the camera is not keeping up with them.
+    pub fn newest(&self, source: &str, own: u64) -> Option<&Mounts> {
+        let (number, mounts) = self.newest.get(source)?;
+        (own..=own + Self::AHEAD).contains(number).then_some(mounts)
     }
 }
 

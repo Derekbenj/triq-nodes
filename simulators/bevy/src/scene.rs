@@ -21,7 +21,7 @@ use bevy::window::ExitCondition;
 use bevy::winit::{UpdateMode, WinitPlugin, WinitSettings};
 use std::time::{Duration, Instant};
 use triq::{LocalFactory, Runtime};
-use triq_message_types::{Frame, Pose, XboxState};
+use triq_message_types::{Frame, MOUNTS, Pose, XboxState};
 
 /// The kinds of node this program offers.
 pub const RIG: &str = "rig";
@@ -57,8 +57,8 @@ struct CameraNode {
     ports: CameraPorts,
     params: CameraParams,
     paused: bool,
-    /// The output it last heard mounts from: what it rides on.
-    rides: Option<String>,
+    /// What it rides on: the output it last heard mounts from, and the number of the newest it heard.
+    rides: Option<(String, u64)>,
     sent: u64,
     /// Which frames it sends.
     pacing: Pacing,
@@ -154,13 +154,16 @@ fn serve_requests(world: &mut World) {
         match request {
             triq::Local::Spawn { name, params, ports } => spawn_rig(world, name, params, ports),
             // A new starting pose puts the rig there. The other settings are read at every step.
-            triq::Local::Params { name, params } => with_rig(world, &name, |rig| {
-                let start = |params: &RigParams| (params.translation, params.yaw, params.pitch);
-                if start(&params) != start(&rig.params) {
-                    rig.state = RigState::new(&params);
-                }
-                rig.params = params;
-            }),
+            triq::Local::Params { name, params } => {
+                crowded(world, &name, &params);
+                with_rig(world, &name, |rig| {
+                    let start = |params: &RigParams| (params.translation, params.yaw, params.pitch);
+                    if start(&params) != start(&rig.params) {
+                        rig.state = RigState::new(&params);
+                    }
+                    rig.params = params;
+                })
+            }
             triq::Local::Pause { name } => with_rig(world, &name, |rig| rig.paused = true),
             triq::Local::Resume { name } => with_rig(world, &name, |rig| rig.paused = false),
             // Despawning the entity drops the node's ports, which is what ends the node.
@@ -206,9 +209,18 @@ fn with_camera(world: &mut World, name: &str, change: impl FnOnce(&mut CameraNod
     }
 }
 
+/// Say so on the node when a rig is asked for more mounts than it has room for.
+fn crowded(world: &World, name: &str, params: &RigParams) {
+    if params.mounts as usize > MOUNTS {
+        let problem = format!("asked for {} mounts, and a rig has room for {MOUNTS}", params.mounts);
+        let _ = world.non_send::<Requests>().runtime.report(name, &problem);
+    }
+}
+
 /// A rig is drawn as an orange slab, so it can be seen moving.
 fn spawn_rig(world: &mut World, name: String, params: RigParams, ports: RigPorts) {
     let state = RigState::new(&params);
+    crowded(world, &name, &params);
     let mesh = world.resource_mut::<Assets<Mesh>>().add(Cuboid::new(0.7, 0.12, 0.3));
     let material = world.resource_mut::<Assets<StandardMaterial>>().add(Color::srgb(0.98, 0.5, 0.1));
     let place = posed(state.pose());
@@ -355,18 +367,19 @@ fn move_rigs(time: Res<Time>, requests: NonSend<Requests>, mut rigs: Query<(&mut
 
 /// Put every camera on its mount of what it rides on: a rig here, or a body of a physics world.
 fn place_cameras(mut heard: Local<Heard>, mut cameras: Query<(&mut CameraNode, &mut Transform)>) {
-    // Every camera first says what it has heard...
+    // Every camera first says what it has heard since the last frame...
+    heard.clear();
     for (mut camera, _) in &mut cameras {
         let camera = &mut *camera;
         while let Ok(Some(mounts)) = camera.ports.mounts.recv() {
-            heard.hear(mounts.source(), mounts.stamp().sent_ns, *mounts);
-            camera.rides = Some(mounts.source().to_owned());
+            heard.hear(mounts.source(), mounts.stamp().seq, *mounts);
+            camera.rides = Some((mounts.source().to_owned(), mounts.stamp().seq));
         }
     }
     // ...and then each is placed by the newest from what it rides on, so that two cameras on
-    // one body are never a step apart.
+    // one body are never a step apart. A camera that nothing new was heard for stays put.
     for (camera, mut transform) in &mut cameras {
-        let mounts = camera.rides.as_deref().and_then(|source| heard.from(source));
+        let mounts = camera.rides.as_ref().and_then(|(source, own)| heard.newest(source, *own));
         if let Some(mount) = mounts.and_then(|mounts| mounts.get(camera.params.mount)) {
             *transform = placed(mount.position, mount.attitude);
         }

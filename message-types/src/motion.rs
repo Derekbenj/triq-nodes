@@ -8,9 +8,10 @@ use triq::prelude::*;
 /// Lengths are metres, times seconds and angles radians.
 ///
 /// A body sends one as the truth about itself, and one for each of its mounts. An estimator
-/// sends its estimate as one, measured from the same origin, which it is told. So whatever
-/// hears how a body moves can hear an estimate of it instead, and the other way round. An
-/// estimator that has no estimate worth flying on yet sends none.
+/// sends its estimate as one, measured from the same origin: its settings say where on the
+/// earth the world's origin is. So whatever hears how a body moves can hear an estimate of it
+/// instead, and the other way round. An estimator that has no estimate worth flying on yet
+/// sends none.
 #[derive(Debug, Clone, Copy, PartialEq, ZeroCopySend, Fields)]
 #[repr(C)]
 #[type_name("Motion")]

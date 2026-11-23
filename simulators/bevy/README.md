@@ -41,10 +41,10 @@ The workbench creates and wires them like any other node.
 
 | File | Lines | What to read it for |
 | --- | ---: | --- |
-| `lib.rs` | 216 | `views`; the settings of a rig and a camera; when a camera sends, and which mounts it is placed by, as plain functions |
-| `rig.rs` | 93 | how a rig moves, and where its mounts are |
+| `lib.rs` | 231 | `views`; the settings of a rig and a camera; when a camera sends, and which mounts it is placed by, as plain functions |
+| `rig.rs` | 104 | how a rig moves, and where its mounts are |
 | `frames.rs` | 21 | north, east and down, as Bevy has them |
-| `scene.rs` | 467 | `app`: nodes inside an engine's own loop |
+| `scene.rs` | 480 | `app`: nodes inside an engine's own loop |
 
 The messages (`XboxState`, `Pose`, `Mounts`, `Frame`) are in
 `triq-message-types`.

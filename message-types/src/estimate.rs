@@ -10,10 +10,9 @@ pub struct EstimatorStatus {
     pub time: f64,
     /// What it takes the gyroscope to read when nothing turns, in radians per second.
     pub gyro_bias: [f64; 3],
-    /// Where on the earth its position is measured from: latitude and longitude in degrees,
-    /// and metres above mean sea level. An estimator that is told where the world's origin
-    /// is measures from there, as the world does. One that is not takes its first fix.
-    /// Means nothing until `located`.
+    /// Where on the earth its position is measured from, as its settings say: latitude and
+    /// longitude in degrees, and metres above mean sea level. It is where the world's origin
+    /// is, so that the estimate and the truth are measured from the same place.
     pub origin: [f64; 3],
     /// How unsure it is of each thing it estimates, as the filter holds them: the variance of
     /// its north, east and down, of its velocity along the body's own front, right and down,
@@ -23,6 +22,6 @@ pub struct EstimatorStatus {
     pub rejected_gnss: u64,
     pub rejected_barometer: u64,
     pub rejected_magnetometer: u64,
-    /// Whether it has an origin yet.
+    /// Whether it has found where it is yet. Until it has, it sends no estimate.
     pub located: bool,
 }

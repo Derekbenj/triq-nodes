@@ -1,8 +1,9 @@
 //! A spoofed stereo rig: what two of triq-simulator-bevy's cameras would see, and the true answer beside it.
 //!
-//! A small ray tracer that follows triq-simulator-bevy's conventions: cameras look down -z with +x to the
-//! right, the field of view is vertical, mount 0 is the left camera and mount 1 the right one,
-//! `baseline_m` apart along the rig's own x axis. `Scene::bevy` is triq-simulator-bevy's world: the checkered
+//! A small ray tracer in the axes triq-simulator-bevy draws in, which are Bevy's: cameras look down -z
+//! with +x to the right, the field of view is vertical, mount 0 is the left camera and mount 1 the
+//! right one, `baseline_m` apart along the rig's own x axis. (What that simulator hears and sends is
+//! in north, east and down. Nothing here is on the wire.) `Scene::bevy` is triq-simulator-bevy's world: the checkered
 //! floor, the eight coloured blocks, the sun and the sky colour. Pixels are not smoothed, as triq-simulator-bevy
 //! renders them without MSAA. For every left pixel it knows the true disparity, and whether the
 //! right camera sees that point at all.
@@ -17,7 +18,7 @@ pub struct Rig {
     pub baseline_m: f32,
     /// The middle of the rig.
     pub position: [f32; 3],
-    /// Turned to the left by this many radians, as triq-simulator-bevy's rig turns.
+    /// Turned to the left by this many radians. (triq-simulator-bevy's rig counts its yaw to the right.)
     pub yaw: f32,
 }
 
@@ -29,7 +30,8 @@ impl Rig {
 
     /// triq-simulator-bevy's cameras on its rig, where the rig starts.
     pub fn bevy(width: u32, height: u32) -> Self {
-        // As that rig and its cameras come: they see 60 degrees from top to bottom, and are 24 cm apart.
+        // As that rig and its cameras come: they see 60 degrees from top to bottom, are 24 cm apart, and
+        // start a metre and a half up, six metres south of the middle of the scene.
         Self { width, height, fov_degrees: 60.0, baseline_m: 0.24, position: [0.0, 1.5, 6.0], yaw: 0.0 }
     }
 

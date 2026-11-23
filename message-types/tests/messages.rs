@@ -168,7 +168,9 @@ fn a_satellite_fix_is_none_flat_or_full() {
 fn no_message_changes_size() {
     // Two programs agree on a message by its name and its size. A field added to one changes its
     // size, and programs built before and after no longer hear each other: so that is a new
-    // message with a new name, and never a change to one that is in use.
+    // message with a new name, and never a change to one that is in use. Mounts is the one that
+    // was changed: it was a rig's pose and a row of points, until bodies came with mounts of
+    // their own, and a program built before that does not hear one built after.
     let sizes = [
         ("XboxState", size_of::<XboxState>(), 20),
         ("Pose", size_of::<Pose>(), 28),

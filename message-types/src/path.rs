@@ -26,7 +26,8 @@ pub struct Waypoint {
 #[repr(C)]
 #[type_name("Mission")]
 pub struct Mission {
-    /// Counts the changes to the mission. One with the revision of the last heard is that mission again.
+    /// Counts the changes to the mission. One with the revision of the last heard is that
+    /// mission again; any other revision, higher or lower, is a new mission.
     pub revision: u64,
     /// After the last waypoint, go to the first again.
     pub repeat: bool,
@@ -38,8 +39,9 @@ pub struct Mission {
 /// snap; yaw rate and yaw acceleration are the same for yaw. A path that is not smooth enough
 /// to have a jerk or a snap leaves them zero.
 ///
-/// A path manager sends one for every motion it hears, while it has somewhere to fly or to
-/// stay. With nothing to fly it sends none, and whoever follows it stops when they stop coming.
+/// A path manager sends one for every motion it hears, while there is something to hold: on
+/// its way, or staying where a mission left it. It sends none before its first mission, and
+/// none once it has landed, and whoever follows it stops when they stop coming.
 #[derive(Debug, Clone, Copy, Default, PartialEq, ZeroCopySend, Fields)]
 #[repr(C)]
 #[type_name("Trajectory")]

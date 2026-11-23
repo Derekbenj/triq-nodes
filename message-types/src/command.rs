@@ -5,7 +5,8 @@
 //!
 //! Each has a `time`: that of the motion it was worked out from. So how long a loop takes to
 //! answer a motion can be read off what it sends back. What is not worked out from a motion,
-//! as when a hand on a controller drives a body, leaves it zero.
+//! as when a hand on a controller drives a body, leaves it zero. Nothing measures a step of
+//! time by it: a body steps by its world's clock, and a controller by the motions it hears.
 use crate::Motion;
 use triq::prelude::*;
 
@@ -67,7 +68,8 @@ pub struct Surfaces {
 /// It is what the body's rotors are to do, and nothing of what else acts on it: gravity and
 /// drag are not counted. A multirotor pushes upward, against its own down axis, so one that
 /// hovers level is asked for the force `[0, 0, -weight]`. That is all the force it can make:
-/// what is asked along its front and its right is not made. It makes all of the torque.
+/// what is asked along its front and its right is not made. It makes the torque, as far as
+/// its rotors can.
 #[derive(Debug, Clone, Copy, Default, PartialEq, ZeroCopySend, Fields)]
 #[repr(C)]
 #[type_name("Wrench")]
@@ -113,7 +115,7 @@ pub mod modes {
     pub const VELOCITY_ALTITUDE_YAW_RATE: u32 = 1;
     /// Acceleration to the front, to the right and down, and yaw rate. The front and the right
     /// are level, along the body's heading. The accelerations are in g, and gravity is not
-    /// counted: all zero holds height, and a down of 1 is free fall.
+    /// counted: all zero asks for the thrust that hovers, and a down of 1 for free fall.
     pub const ACCELERATION_YAW_RATE: u32 = 2;
     /// North, east and down velocity, and yaw rate.
     pub const VELOCITY_YAW_RATE: u32 = 3;
