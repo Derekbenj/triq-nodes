@@ -8,7 +8,7 @@ pub mod rotor;
 
 pub use rotor::Rotor;
 
-use crate::{Actuation, Blueprint, Freedom, Motion, Shape, Wrench, not_negative, positive};
+use crate::{Actuation, Blueprint, FRICTION, Freedom, Motion, Shape, Wrench, not_negative, positive};
 use allocation::Allocation;
 use glam::{DMat3, DVec3};
 use serde::{Deserialize, Serialize};
@@ -24,9 +24,9 @@ pub struct Settings {
     /// About the centre of mass along the body's axes, in kilogram square metres, row by row.
     pub inertia: [[f64; 3]; 3],
     pub rotors: Vec<Rotor>,
-    /// A rotor's thrust is this times its speed squared, in newtons: N s² / rad².
+    /// A rotor's thrust in newtons is this times its speed squared: N s² / rad².
     pub thrust_constant: f64,
-    /// The torque it turns the body with is this times its speed squared: N m s² / rad².
+    /// The torque in newton metres it turns the body with is this times its speed squared.
     pub torque_constant: f64,
     /// Radians a second: how fast a rotor turns at a throttle of 1. A throttle u asks for u
     /// times this.
@@ -121,7 +121,7 @@ pub fn blueprint(settings: &Settings) -> Result<Blueprint, String> {
         // The settings list it row by row.
         inertia: DMat3::from_cols_array_2d(&settings.inertia).transpose(),
         shape: Shape::Box { half: DVec3::from_array(settings.size) / 2.0 },
-        friction: crate::FRICTION,
+        friction: FRICTION,
         freedom: Freedom::Free,
         weightless: false,
     }

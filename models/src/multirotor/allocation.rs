@@ -60,12 +60,15 @@ impl Allocation {
             }
         }
         // With each row of B scaled to length 1, BBᵀ has determinant 1 when the rows are at
-        // right angles, and 0 when one is made of the others.
+        // right angles, and 0 when one is made of the others. Short of 1e-6 the shares would be
+        // as large as they are meaningless.
         let independence = gram.determinant() / lengths.element_product();
         if independence.is_nan() || independence <= 1e-6 {
             return Err("these rotors cannot make thrust, roll, pitch and yaw torque each on its own".to_owned());
         }
-        let shares: Vec<DVec4> = columns.iter().map(|&column| gram.inverse() * column).collect();
+        // Rotor i's row of B⁺ = Bᵀ(BBᵀ)⁻¹ is (BBᵀ)⁻¹ times its column of B, as BBᵀ is symmetric.
+        let inverse = gram.inverse();
+        let shares: Vec<DVec4> = columns.iter().map(|&column| inverse * column).collect();
         Ok(Self {
             collective: shares.iter().map(|share| share.x).collect(),
             roll: shares.iter().map(|share| share.y).collect(),
