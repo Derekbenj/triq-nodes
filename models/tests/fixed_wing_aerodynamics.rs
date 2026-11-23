@@ -184,16 +184,66 @@ fn twice_as_fast_its_wrench_is_four_times_as_much_and_the_rates_add_twice_as_muc
 fn a_sideslip_pushes_it_back_rolls_it_away_and_turns_its_nose_into_the_air() {
     // Going 20 m/s with β = 0.1 rad, its own right a little ahead: the air comes from the right.
     // C_Yβ = −0.98 pushes it left, C_lβ = −0.13 rolls it left, away from the air, and
-    // C_nβ = 0.1301 turns its nose right, into it.
+    // C_nβ = 0.1301 turns its nose right, into it. The pitching moment is that of the air in its
+    // plane of symmetry, which goes at 20 cos β.
     let beta: f64 = 0.1;
     let air = 20.0 * DVec3::new(beta.cos(), beta.sin(), 0.0);
     let made = pushed(air, DVec3::ZERO, CENTRED);
     let pressure = per_coefficient(20.0);
+    let in_plane = per_coefficient(20.0 * beta.cos());
     assert!((made.force.y - pressure * -0.98 * beta).abs() < 1e-9, "{}", made.force);
     let expected =
-        DVec3::new(pressure * 2.08 * -0.13 * beta, pressure * 0.235 * 0.135, pressure * 2.08 * 0.1301 * beta);
+        DVec3::new(pressure * 2.08 * -0.13 * beta, in_plane * 0.235 * 0.135, pressure * 2.08 * 0.1301 * beta);
     assert!(close(made.torque, expected, 1e-9), "{} against {expected}", made.torque);
     assert!(made.force.y < 0.0 && made.torque.x < 0.0 && made.torque.z > 0.0);
+}
+
+#[test]
+fn with_sideslip_lift_drag_and_the_pitching_moment_are_those_of_the_air_in_the_plane_of_symmetry() {
+    // The air along the span slides past the wing's sections and presses on none of them: its
+    // lift, drag and pitching moment are made by the air in its plane of symmetry, (u, 0, w), at
+    // the angle of attack α and the speed √(u² + w²) = V cos β. That is the book's ½ρV²S times
+    // cos²β, and its pitch rate is made dimensionless by V cos β. At β = 0.3 that is 8.7% less.
+    let settings = Settings::default();
+    let (speed, alpha, beta): (f64, f64, f64) = (20.0, 0.05, 0.3);
+    let air = speed * DVec3::new(alpha.cos() * beta.cos(), beta.sin(), alpha.sin() * beta.cos());
+    let in_plane = per_coefficient(speed * beta.cos());
+    assert!((in_plane / per_coefficient(speed) - 0.3_f64.cos().powi(2)).abs() < 1e-15);
+    let made = pushed(air, DVec3::ZERO, CENTRED);
+    let (along, up) = (DVec3::new(alpha.cos(), 0.0, alpha.sin()), DVec3::new(alpha.sin(), 0.0, -alpha.cos()));
+    let (lift, drag) = (in_plane * lift_coefficient(&settings, alpha), in_plane * drag_coefficient(&settings, alpha));
+    assert!((made.force.dot(up) - lift).abs() < 1e-9, "{} against {lift}", made.force.dot(up));
+    assert!((made.force.dot(along) + drag).abs() < 1e-9, "{} against −{drag}", made.force.dot(along));
+    let pitch = in_plane * 0.235 * pitch_coefficient(&settings, alpha);
+    assert!((made.torque.y - pitch).abs() < 1e-9, "{} against {pitch}", made.torque.y);
+    // Pitching at 0.5 rad/s adds C_mq c q / (2 V cos β) of that; rolling at 0.5 rad/s adds
+    // C_lp b p / (2V) of the whole ½ρV²S b, as the lateral terms go with all of the air.
+    let made = from_rates(air, DVec3::new(0.0, 0.5, 0.0));
+    let pitched = in_plane * 0.235 * -38.21 * 0.235 * 0.5 / (2.0 * speed * beta.cos());
+    assert!((made.torque.y - pitched).abs() < 1e-9, "{} against {pitched}", made.torque.y);
+    let made = from_rates(air, DVec3::new(0.5, 0.0, 0.0));
+    let rolled = per_coefficient(speed) * 2.08 * -0.51 * 2.08 * 0.5 / (2.0 * speed);
+    assert!((made.torque.x - rolled).abs() < 1e-9, "{} against {rolled}", made.torque.x);
+}
+
+#[test]
+fn moving_sideways_its_wrench_does_not_jump_however_little_air_comes_along_its_plane_of_symmetry() {
+    // Going 10 m/s along its own right, u = w = 0 and α has no value: a hair of air ahead, behind,
+    // above or below gives α = 0, π, π/2 or −π/2. What α makes goes with u² + w², and is nothing.
+    let surfaces = Deflections { aileron: 0.1, elevator: 0.2, rudder: -0.1 };
+    let rates = DVec3::new(0.3, -0.4, 0.2);
+    let exactly = pushed(DVec3::new(0.0, 10.0, 0.0), rates, surfaces);
+    for hair in [DVec3::X, -DVec3::X, DVec3::Z, -DVec3::Z].map(|way| 1e-9 * way) {
+        let made = pushed(DVec3::new(0.0, 10.0, 0.0) + hair, rates, surfaces);
+        assert!(close(made.force, exactly.force, 1e-6) && close(made.torque, exactly.torque, 1e-6), "{hair}: {made:?}");
+    }
+    // Straight sideways and turning not at all, with its surfaces centred, it is pushed back by
+    // C_Yβ β, rolled by C_lβ β and turned by C_nβ β at β = π/2, and nothing else.
+    let made = pushed(DVec3::new(0.0, 10.0, 0.0), DVec3::ZERO, CENTRED);
+    let (pressure, beta) = (per_coefficient(10.0), FRAC_PI_2);
+    assert!(close(made.force, DVec3::new(0.0, pressure * -0.98 * beta, 0.0), 1e-9), "{}", made.force);
+    let expected = DVec3::new(pressure * 2.08 * -0.13 * beta, 0.0, pressure * 2.08 * 0.1301 * beta);
+    assert!(close(made.torque, expected, 1e-9), "{} against {expected}", made.torque);
 }
 
 #[test]
