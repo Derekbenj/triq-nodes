@@ -10,7 +10,9 @@ use triq::prelude::*;
 use triq_message_types::{self as wire, shapes};
 use triq_models::mount::{self, Mount};
 use triq_models::{Motion, multirotor};
-use triq_physics_rapier::{DOUBLE_INTEGRATOR, MULTIROTOR, Physics, Settings, UNICYCLE, WorldSettings, offer};
+use triq_physics_rapier::{
+    DOUBLE_INTEGRATOR, MULTIROTOR, Physics, SINGLE_INTEGRATOR, Settings, UNICYCLE, WorldSettings, offer,
+};
 
 /// How a body that moves as `state` says moves, as a model's motion.
 fn motion(state: &wire::Motion) -> Motion {
@@ -357,5 +359,64 @@ fn the_mounts_given_are_the_mounts_sent_in_order() -> triq::Result {
         let felt = place.attitude().inverse() * DVec3::new(0.0, 0.0, -9.81);
         assert!((DVec3::from_array(sent.specific_force) - felt).length() < 1e-9, "mount {index}");
     }
+    Ok(())
+}
+
+#[test]
+fn a_body_given_a_speed_starts_going_at_it_the_way_it_faces_and_a_new_speed_is_a_new_start() -> triq::Result {
+    let runtime = Runtime::new(&unique("speed"))?;
+    let mut physics = offer(&runtime, WorldSettings::default())?;
+    let bench = Bench::new(&runtime)?;
+    let settings = json!({ "position": [0.0, 0.0, -10.0], "yaw": 0.5, "speed": 3.0 });
+    runtime.spawn_kind(DOUBLE_INTEGRATOR, "ball", Placement::Dedicated, settings)?;
+    listen(&runtime, "ball")?;
+    // Told nothing, a double integrator coasts, level, and feels what holds it up: not 3 m/s
+    // gained in a step, 1200 m/s².
+    let forward = DQuat::from_rotation_z(0.5) * DVec3::X;
+    let start = DVec3::new(0.0, 0.0, -10.0);
+    for step in 1..=20 {
+        let state = next_state(&mut physics, &bench);
+        let went = start + 3.0 * forward * f64::from(step) * DT;
+        assert!((DVec3::from_array(state.position) - went).length() < 1e-12, "{state:?} at step {step}");
+        assert!((DVec3::from_array(state.velocity) - 3.0 * forward).length() < 1e-12, "{state:?}");
+        assert!(DQuat::from_array(state.attitude).abs_diff_eq(DQuat::from_rotation_z(0.5), 1e-12), "{state:?}");
+        assert!((DVec3::from_array(state.specific_force) - DVec3::new(0.0, 0.0, -9.81)).length() < 1e-9, "{state:?}");
+    }
+    // Only its speed is new: it is put back where it started, going at that, with no spike.
+    runtime.set_params("ball", json!({ "position": [0.0, 0.0, -10.0], "yaw": 0.5, "speed": 1.0 }))?;
+    let state = next_state(&mut physics, &bench);
+    assert!((DVec3::from_array(state.position) - (start + forward * DT)).length() < 1e-12, "{state:?}");
+    assert!((DVec3::from_array(state.velocity) - forward).length() < 1e-12, "{state:?}");
+    assert!((DVec3::from_array(state.specific_force) - DVec3::new(0.0, 0.0, -9.81)).length() < 1e-9, "{state:?}");
+    Ok(())
+}
+
+#[test]
+fn a_single_integrator_goes_at_the_velocity_it_hears_and_is_given_no_speed() -> triq::Result {
+    let runtime = Runtime::new(&unique("imposed"))?;
+    let mut physics = offer(&runtime, WorldSettings::default())?;
+    let bench = Bench::new(&runtime)?;
+    let given = json!({ "position": [0.0, 0.0, -1.0], "speed": 1.0 });
+    runtime.spawn_kind(SINGLE_INTEGRATOR, "ball", Placement::Dedicated, given)?;
+    let (_, list) = next_list(&mut physics, &bench);
+    assert!(listed(&list, "ball").is_none());
+    let why = problem(&runtime, "ball").unwrap_or_default();
+    assert!(why.contains("speed") && why.contains("single integrator"), "{why}");
+    runtime.set_params("ball", json!({ "position": [0.0, 0.0, -1.0], "speed": 0.0 }))?;
+    let (_, list) = next_list(&mut physics, &bench);
+    assert_eq!(listed(&list, "ball").map(|ball| ball.position), Some([0.0, 0.0, -1.0]));
+    Ok(())
+}
+
+#[test]
+fn a_speed_less_than_nothing_is_refused() -> triq::Result {
+    let runtime = Runtime::new(&unique("backward"))?;
+    let mut physics = offer(&runtime, WorldSettings::default())?;
+    let bench = Bench::new(&runtime)?;
+    runtime.spawn_kind(UNICYCLE, "rover", Placement::Dedicated, json!({ "speed": -1.0 }))?;
+    let (_, list) = next_list(&mut physics, &bench);
+    assert!(listed(&list, "rover").is_none());
+    let why = problem(&runtime, "rover").unwrap_or_default();
+    assert!(why.contains("speed is -1"), "{why}");
     Ok(())
 }

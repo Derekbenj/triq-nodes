@@ -7,7 +7,9 @@ use bench::*;
 use serde_json::json;
 use triq::prelude::*;
 use triq_message_types::{Mounts, shapes};
-use triq_physics_rapier::{DOUBLE_INTEGRATOR, MULTIROTOR, SINGLE_INTEGRATOR, UNICYCLE, WORLD, WorldSettings, offer};
+use triq_physics_rapier::{
+    DOUBLE_INTEGRATOR, FIXED_WING, MULTIROTOR, SINGLE_INTEGRATOR, UNICYCLE, WORLD, WorldSettings, offer,
+};
 
 /// A kind of node of some other crate, which the same program offers.
 struct Other;
@@ -35,9 +37,10 @@ fn a_world_offers_a_kind_for_each_model_beside_other_kinds_and_has_a_node_of_its
     runtime.register::<Other>("other")?;
     let _physics = offer(&runtime, WorldSettings::default())?;
     let inventory = runtime.inventory();
-    let names = ["double_integrator", "multirotor", "other", "single_integrator", "unicycle"];
+    let names = ["double_integrator", "fixed_wing", "multirotor", "other", "single_integrator", "unicycle"];
     assert_eq!(kinds(&inventory), names);
-    assert_eq!([SINGLE_INTEGRATOR, DOUBLE_INTEGRATOR, UNICYCLE, MULTIROTOR], [names[3], names[0], names[4], names[1]]);
+    let ours = [SINGLE_INTEGRATOR, DOUBLE_INTEGRATOR, UNICYCLE, MULTIROTOR, FIXED_WING];
+    assert_eq!(ours, [names[4], names[0], names[5], names[2], names[1]]);
     // The program runs the bodies itself, in its world.
     assert!(inventory.factories.iter().filter(|factory| factory.kind != "other").all(|factory| factory.local));
     let world = node(&runtime, WORLD).expect("the world's own node");
