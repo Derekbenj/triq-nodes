@@ -11,6 +11,7 @@
 //! The arithmetic is in plain structs: [`Pid`] is one loop, and [`Cascade`] ROScopter's chain
 //! of them.
 mod cascade;
+mod following;
 mod pid;
 
 pub use cascade::{Cascade, CascadeNode, CascadePorts, CascadeSettings};
