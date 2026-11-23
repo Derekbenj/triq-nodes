@@ -7,8 +7,8 @@
 //! Bevy keeps the main thread, as it must. The rig and the cameras are nodes
 //! that this program runs itself: it offers two factories, takes the ports of
 //! each node that is asked for, and uses them from ordinary Bevy systems.
-use crate::{CameraParams, CameraPorts, Pacing, RigParams, RigPorts, RigState};
-use crate::{next_frame, unpad};
+use crate::{CameraParams, CameraPorts, Heard, Pacing, RigParams, RigPorts, RigState};
+use crate::{frames, next_frame, unpad};
 use bevy::app::{AppExit, PluginsState};
 use bevy::camera::RenderTarget;
 use bevy::camera_controller::free_camera::{FreeCamera, FreeCameraPlugin};
@@ -21,7 +21,7 @@ use bevy::window::ExitCondition;
 use bevy::winit::{UpdateMode, WinitPlugin, WinitSettings};
 use std::time::{Duration, Instant};
 use triq::{LocalFactory, Runtime};
-use triq_message_types::{Frame, Mounts, Pose, XboxState};
+use triq_message_types::{Frame, Pose, XboxState};
 
 /// The kinds of node this program offers.
 pub const RIG: &str = "rig";
@@ -57,6 +57,8 @@ struct CameraNode {
     ports: CameraPorts,
     params: CameraParams,
     paused: bool,
+    /// The output it last heard mounts from: what it rides on.
+    rides: Option<String>,
     sent: u64,
     /// Which frames it sends.
     pacing: Pacing,
@@ -209,7 +211,7 @@ fn spawn_rig(world: &mut World, name: String, params: RigParams, ports: RigPorts
     let state = RigState::new(&params);
     let mesh = world.resource_mut::<Assets<Mesh>>().add(Cuboid::new(0.7, 0.12, 0.3));
     let material = world.resource_mut::<Assets<StandardMaterial>>().add(Color::srgb(0.98, 0.5, 0.1));
-    let place = placed(state.pose());
+    let place = posed(state.pose());
     println!("rig {name} created");
     world.spawn((
         Rig { name, ports, params, state, paused: false, heard: None },
@@ -233,6 +235,7 @@ fn spawn_camera(world: &mut World, name: String, params: CameraParams, ports: Ca
         ports,
         params,
         paused: false,
+        rides: None,
         sent: 0,
         pacing: Pacing::new(Instant::now()),
         waiting: Vec::new(),
@@ -247,7 +250,7 @@ fn spawn_camera(world: &mut World, name: String, params: CameraParams, ports: Ca
             Tonemapping::None,
             DebandDither::Disabled,
             Msaa::Off,
-            placed(RigState::new(&RigParams::default()).pose()),
+            posed(RigState::new(&RigParams::default()).pose()),
         ))
         .observe(take_frame)
         .id();
@@ -342,21 +345,30 @@ fn move_rigs(time: Res<Time>, requests: NonSend<Requests>, mut rigs: Query<(&mut
         let controller = rig.heard.filter(|(_, at)| at.elapsed() <= patience).map(|(state, _)| state);
         rig.state.step(controller.as_ref(), &rig.params, time.delta());
         let pose = rig.state.pose();
-        *transform = placed(pose);
-        let mounts = Mounts { rig: pose, count: rig.params.mounts, spacing: rig.params.spacing };
+        *transform = posed(pose);
+        let mounts = rig.state.mounts(&rig.params, time.elapsed_secs_f64());
         if let Err(error) = rig.ports.pose.send(pose).and(rig.ports.mounts.send(mounts)) {
             let _ = requests.runtime.report(&rig.name, &error.to_string());
         }
     }
 }
 
-/// Put every camera on the mount point of the rig it is connected to.
-fn place_cameras(mut cameras: Query<(&CameraNode, &mut Transform)>) {
+/// Put every camera on its mount of what it rides on: a rig here, or a body of a physics world.
+fn place_cameras(mut heard: Local<Heard>, mut cameras: Query<(&mut CameraNode, &mut Transform)>) {
+    // Every camera first says what it has heard...
+    for (mut camera, _) in &mut cameras {
+        let camera = &mut *camera;
+        while let Ok(Some(mounts)) = camera.ports.mounts.recv() {
+            heard.hear(mounts.source(), mounts.stamp().sent_ns, *mounts);
+            camera.rides = Some(mounts.source().to_owned());
+        }
+    }
+    // ...and then each is placed by the newest from what it rides on, so that two cameras on
+    // one body are never a step apart.
     for (camera, mut transform) in &mut cameras {
-        if let Ok(Some(mounts)) = camera.ports.mounts.latest()
-            && let Some(point) = mounts.point(camera.params.mount)
-        {
-            *transform = placed(point);
+        let mounts = camera.rides.as_deref().and_then(|source| heard.from(source));
+        if let Some(mount) = mounts.and_then(|mounts| mounts.get(camera.params.mount)) {
+            *transform = placed(mount.position, mount.attitude);
         }
     }
 }
@@ -377,12 +389,17 @@ fn stop_when_asked(requests: NonSend<Requests>, mut exit: MessageWriter<AppExit>
     }
 }
 
-fn placed(pose: Pose) -> Transform {
+/// Where Bevy puts something that is at `position`, north, east and down, with `attitude`.
+fn placed(position: [f64; 3], attitude: [f64; 4]) -> Transform {
     Transform {
-        translation: Vec3::from_array(pose.translation),
-        rotation: Quat::from_array(pose.rotation),
+        translation: Vec3::from_array(frames::position(position)),
+        rotation: Quat::from_array(frames::rotation(attitude)),
         ..default()
     }
+}
+
+fn posed(pose: Pose) -> Transform {
+    placed(pose.translation.map(f64::from), pose.rotation.map(f64::from))
 }
 
 /// A checkered floor and a few coloured landmarks, so that moving, turning

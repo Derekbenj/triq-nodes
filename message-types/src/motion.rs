@@ -1,4 +1,4 @@
-//! How something moves.
+//! How something moves, and how the places on it where sensors and cameras sit move with it.
 use triq::prelude::*;
 
 /// How a point on a body moves at one moment: where it is, how fast it goes and turns, which
@@ -46,5 +46,37 @@ impl Motion {
 impl Default for Motion {
     fn default() -> Self {
         Self::ORIGIN
+    }
+}
+
+/// The most mounts a [`Mounts`] has room for.
+pub const MOUNTS: usize = 8;
+
+/// How each of a body's mounts moves.
+///
+/// A mount is a place on a body where sensors and cameras sit: where it is on the body, and
+/// which way it faces there, are settings of the body. A sensor or a camera hears a body's
+/// mounts and takes the one it was told to ride. Any number of them may ride the same mount.
+#[derive(Debug, Clone, Copy, Default, PartialEq, ZeroCopySend, Fields)]
+#[repr(C)]
+#[type_name("Mounts")]
+pub struct Mounts {
+    /// How many of `mount` the body has.
+    pub count: u32,
+    pub mount: [Motion; MOUNTS],
+}
+
+impl Mounts {
+    /// The mounts of a body, in order. One has room for [`MOUNTS`], and takes no more.
+    pub fn new(mounts: &[Motion]) -> Self {
+        let count = mounts.len().min(MOUNTS);
+        let mut mount = [Motion::ORIGIN; MOUNTS];
+        mount[..count].copy_from_slice(&mounts[..count]);
+        Self { count: count as u32, mount }
+    }
+
+    /// How mount `index` moves; `None` if the body has no such mount.
+    pub fn get(&self, index: u32) -> Option<&Motion> {
+        self.mount.get(index as usize).filter(|_| index < self.count)
     }
 }

@@ -1,4 +1,4 @@
-//! Where something is, and where cameras sit on a rig.
+//! Where something is.
 #[cfg(feature = "views")]
 mod view;
 
@@ -39,24 +39,5 @@ impl Pose {
 impl Default for Pose {
     fn default() -> Self {
         Self::IDENTITY
-    }
-}
-
-/// A rig's pose, and the row of points on it that cameras can be mounted on.
-/// The points are evenly spaced along the rig's own x axis, centred on the rig.
-#[derive(Debug, Clone, Copy, Default, PartialEq, ZeroCopySend, Fields)]
-#[repr(C)]
-#[type_name("Mounts")]
-pub struct Mounts {
-    pub rig: Pose,
-    pub count: u32,
-    pub spacing: f32,
-}
-
-impl Mounts {
-    /// Where mount point `index` is in the world; `None` if the rig has no such point.
-    pub fn point(&self, index: u32) -> Option<Pose> {
-        let along = (index as f32 - (self.count.checked_sub(1)? as f32) / 2.0) * self.spacing;
-        (index < self.count).then(|| self.rig.offset([along, 0.0, 0.0]))
     }
 }

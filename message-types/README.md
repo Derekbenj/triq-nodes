@@ -5,15 +5,22 @@ simulators and algorithms send each other, and how each is looked at.
 
 A message is kept here, and not with the crate that sends it, so that the
 crate that hears it needs nothing of the sender's. A depth node takes a
-camera's pictures whether the camera is a simulator's or a real one, and a
-rig is driven by whatever sends a controller's state.
+camera's pictures whether the camera is a simulator's or a real one, a rig is
+driven by whatever sends a controller's state, and a controller flies a body
+by the truth the body sends or by an estimator's estimate of it.
 
 | File | Lines | The message | Its view, in the folder beside it | Lines |
 | --- | ---: | --- | --- | ---: |
 | `gamepad.rs` | 77 | `XboxState`: what a game controller is doing | `controller_view`: its sticks, triggers and buttons | 76 |
-| `pose.rs` | 62 | `Pose`, and `Mounts`: where a rig is, and where cameras sit on it | `pose_view`: where it is, as three numbers | 54 |
+| `pose.rs` | 43 | `Pose`: where something is | `pose_view`: where it is, as three numbers | 54 |
 | `image.rs` | 20 | `Frame`: what a camera's picture is, beside its pixels | `frame_view`: the picture | 228 |
 | `depth.rs` | 33 | `Depth`: what a depth map is, beside its metres | `depth_view`: the map, coloured warm near and cool far | 315 |
+| `motion.rs` | 82 | `Motion`, and `Mounts`: how a body moves, and how each place on it where sensors and cameras sit moves with it | | |
+| `body.rs` | 52 | `Body`: one of the bodies a physics world lists, for whatever draws them | | |
+| `command.rs` | 196 | `Velocity`, `Acceleration`, `Drive`, `Surfaces`, `Wrench`, `Rotors`: what each kind of body is driven by. `ControlCommand`, `AttitudeCommand`: what a controller is to hold | | |
+| `sensor.rs` | 58 | `Imu`, `Gnss`, `Barometer`, `Magnetometer`: what a vehicle's sensors read | | |
+| `estimate.rs` | 23 | `EstimatorStatus`: how an estimator is doing, beside its estimate | | |
+| `path.rs` | 100 | `Waypoint`, `Mission`, `Trajectory`, `Navigation`: where a vehicle is to fly | | |
 
 ```toml
 # The messages alone: plain data, and nothing but triq is built.
@@ -21,6 +28,23 @@ triq-message-types = { git = "ssh://git@github-derekbenj/Derekbenj/triq-nodes.gi
 # With their views. This brings `triq-views`, without a window of its own.
 triq-message-types = { git = "ssh://git@github-derekbenj/Derekbenj/triq-nodes.git", features = ["views"] }
 ```
+
+## Axes, units and time
+
+Everything that moves is said the same way, so that any two nodes agree:
+
+- The world's axes are north, east and down. A body's own are front, right
+  and down. A height of two metres is a down of -2.
+- Lengths are metres, times seconds, angles radians, forces newtons.
+- An attitude is an x, y, z, w quaternion that turns a body's own axes into
+  the world's. A yaw is positive to the right, seen from above.
+- What a physics world sends has a `time`: seconds since that world started.
+  What is worked out from it is given the same `time`, on through sensors,
+  estimators and controllers. So the time between two messages is the time
+  between the two motions they came from, however late either arrived.
+
+`Pose` is older than this and says nothing of axes: whoever sends one says
+which it means. The rig of `triq-simulator-bevy` sends north, east and down.
 
 ## Why the views are here
 
@@ -59,7 +83,8 @@ pub fn views(views: &mut Views) -> triq::Result {
 A program asks every crate it uses, in any order. Where two of them want the
 same view, the first to ask adds it and the other finds it there.
 `triq_message_types::views` adds all four, for a program that wants to look
-at whatever comes.
+at whatever comes. The messages of bodies and flight stacks have no views
+yet: the workbench charts any number in them.
 
 ## Two sorts of view
 
@@ -97,10 +122,11 @@ and that is what two programs agree on, so it never changes once it is in use:
 ```rust
 #[derive(Debug, Clone, Copy, Default, PartialEq, ZeroCopySend, Fields)]
 #[repr(C)]
-#[type_name("Imu")]
-pub struct Imu {
-    pub acceleration: [f32; 3],
-    pub turning: [f32; 3],
+#[type_name("Range")]
+pub struct Range {
+    pub time: f64,
+    /// Metres to whatever is in front of the sensor.
+    pub distance: f64,
 }
 ```
 

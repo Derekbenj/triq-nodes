@@ -10,10 +10,13 @@
 //!
 //! The two programs that come with the crate do one each.
 //!
-//! This file holds the settings of the nodes and when a camera sends.
-//! `rig.rs` is how a controller moves the rig, and `scene.rs` the Bevy
-//! program. The messages and their views are in `triq-message-types`, where
-//! whoever hears a camera or a rig finds them.
+//! This file holds the settings of the nodes, when a camera sends, and which
+//! of the mounts it has heard a camera is placed by. `rig.rs` is how a
+//! controller moves the rig, `frames.rs` is where north, east and down become
+//! Bevy's axes, and `scene.rs` is the Bevy program. The messages and their
+//! views are in `triq-message-types`, where whoever hears a camera or a rig
+//! finds them.
+pub mod frames;
 mod rig;
 #[cfg(feature = "engine")]
 mod scene;
@@ -23,6 +26,7 @@ pub use rig::RigState;
 pub use scene::{CAMERA, RIG, app, overview};
 
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 use triq::prelude::*;
 use triq_message_types::{Frame, Mounts, Pose, XboxState};
@@ -38,6 +42,8 @@ pub fn views(views: &mut triq_views::Views) -> triq::Result {
     triq_message_types::pose_view(views)
 }
 
+/// What a rig sends has the world's axes north, east and down, and the rig's own front,
+/// right and down, as everything that moves here has.
 #[derive(Ports)]
 pub struct RigPorts {
     pub controller: Input<XboxState>,
@@ -49,6 +55,7 @@ pub struct RigPorts {
 
 #[derive(Ports)]
 pub struct CameraPorts {
+    /// The mounts of whatever the camera rides on: a rig, or a body of a physics world.
     pub mounts: Input<Mounts>,
     /// Frames are large: each listener keeps only the newest two.
     #[port(queue = 2)]
@@ -60,8 +67,11 @@ pub struct CameraPorts {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RigParams {
+    /// Where it starts: metres north, east and down. Up is a negative down.
     pub translation: [f32; 3],
+    /// Which way it starts facing, in radians from north. Positive is to the right, seen from above.
     pub yaw: f32,
+    /// How far its front starts tilted up, in radians.
     pub pitch: f32,
     /// Metres per second with a stick or trigger fully pressed.
     pub move_speed: f32,
@@ -71,7 +81,8 @@ pub struct RigParams {
     pub deadzone: f32,
     /// The rig stops if it has heard nothing from its controller for this long.
     pub timeout_ms: u64,
-    /// How many camera mount points the rig has, and how far apart they are.
+    /// How many mounts the rig has for cameras, in a row across it, and how far apart they
+    /// are. A rig has room for eight.
     pub mounts: u32,
     pub spacing: f32,
 }
@@ -79,7 +90,7 @@ pub struct RigParams {
 impl Default for RigParams {
     fn default() -> Self {
         Self {
-            translation: [0.0, 1.5, 6.0],
+            translation: [-6.0, 0.0, -1.5],
             yaw: 0.0,
             pitch: 0.0,
             move_speed: 4.0,
@@ -98,7 +109,7 @@ impl Default for RigParams {
 pub struct CameraParams {
     pub width: u32,
     pub height: u32,
-    /// Which of the rig's mount points the camera sits on.
+    /// Which mount the camera rides, of those it hears.
     pub mount: u32,
     pub fov_degrees: f32,
     /// Frames sent per second, at most.
@@ -145,6 +156,34 @@ impl Pacing {
         // sooner than a frame short of a period from now: nothing is made up for.
         self.next = (self.next + period).max(now + period - frame);
         true
+    }
+}
+
+/// The newest mounts heard from each rig or body, whichever camera heard them.
+///
+/// Each camera hears what it rides on for itself. Two cameras on one body are placed one after
+/// the other, and the body may send in between: they would then be placed a step apart, which
+/// for a pair of cameras is a wrong distance between them. So every camera puts what it hears
+/// here first, and each is then placed by the newest there is from what it rides on.
+#[derive(Default)]
+pub struct Heard {
+    /// By the output they came from: when they were sent, and the mounts.
+    newest: HashMap<String, (u64, Mounts)>,
+}
+
+impl Heard {
+    /// Keep `mounts` from `source` unless newer ones from it are here. `sent_ns` is when they were sent.
+    pub fn hear(&mut self, source: &str, sent_ns: u64, mounts: Mounts) {
+        match self.newest.get_mut(source) {
+            Some(newest) if newest.0 >= sent_ns => {}
+            Some(newest) => *newest = (sent_ns, mounts),
+            None => drop(self.newest.insert(source.to_owned(), (sent_ns, mounts))),
+        }
+    }
+
+    /// The newest mounts heard from `source`.
+    pub fn from(&self, source: &str) -> Option<&Mounts> {
+        self.newest.get(source).map(|(_, mounts)| mounts)
     }
 }
 

@@ -9,10 +9,10 @@
 //! | File | The messages |
 //! | --- | --- |
 //! | `gamepad.rs` | [`XboxState`]: what a game controller is doing |
-//! | `pose.rs` | [`Pose`], and [`Mounts`]: where a rig is, and where cameras sit on it |
+//! | `pose.rs` | [`Pose`]: where something is |
 //! | `image.rs` | [`Frame`]: what a camera's picture is, beside its pixels |
 //! | `depth.rs` | [`Depth`]: what a depth map is, beside its metres |
-//! | `motion.rs` | [`Motion`]: how a body, or a point on it, moves |
+//! | `motion.rs` | [`Motion`], and [`Mounts`]: how a body moves, and how each place on it where sensors and cameras sit moves with it |
 //! | `body.rs` | [`Body`]: one of the bodies a physics world lists |
 //! | `command.rs` | [`Velocity`], [`Acceleration`], [`Drive`], [`Surfaces`], [`Wrench`], [`Rotors`]: what a body is driven by. [`ControlCommand`], [`AttitudeCommand`]: what a controller is to hold |
 //! | `sensor.rs` | [`Imu`], [`Gnss`], [`Barometer`], [`Magnetometer`]: what a vehicle's sensors read |
@@ -50,9 +50,9 @@ pub use gamepad::{XboxState, buttons};
 pub use image::Frame;
 #[cfg(feature = "views")]
 pub use image::{FRAME_VIEW, FrameViewPorts, FrameViews, frame_view, scaled};
-pub use motion::Motion;
+pub use motion::{MOUNTS, Motion, Mounts};
 pub use path::{Mission, Navigation, Trajectory, Waypoint, phases};
-pub use pose::{Mounts, Pose};
+pub use pose::Pose;
 #[cfg(feature = "views")]
 pub use pose::{POSE_VIEW, PoseViews, pose_view};
 pub use sensor::{Barometer, Gnss, Imu, Magnetometer};

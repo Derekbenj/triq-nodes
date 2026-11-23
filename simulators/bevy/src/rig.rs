@@ -1,8 +1,10 @@
 //! How a controller moves the rig. Plain arithmetic; no engine, no transport.
+//!
+//! The world's axes are north, east and down, and the rig's own are front, right and down.
 use crate::RigParams;
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 use std::time::Duration;
-use triq_message_types::{Pose, XboxState};
+use triq_message_types::{MOUNTS, Motion, Mounts, Pose, XboxState};
 
 const MAX_PITCH: f32 = FRAC_PI_2 - 0.01;
 
@@ -10,7 +12,9 @@ const MAX_PITCH: f32 = FRAC_PI_2 - 0.01;
 #[derive(Debug, Clone)]
 pub struct RigState {
     translation: [f32; 3],
+    /// Positive is turned to the right, seen from above.
     yaw: f32,
+    /// Positive is tilted front up.
     pitch: f32,
 }
 
@@ -31,11 +35,13 @@ impl RigState {
         let lift =
             trigger(controller.right_trigger, params.deadzone) - trigger(controller.left_trigger, params.deadzone);
         let (moved, turned) = (params.move_speed * dt, params.turn_speed * dt);
+        // Up on a stick is a negative value, and means forward.
+        let (forward, right) = (-left_y, left_x);
         let (sin, cos) = self.yaw.sin_cos();
-        self.translation[0] += (cos * left_x + sin * left_y) * moved;
-        self.translation[1] += lift * moved;
-        self.translation[2] += (-sin * left_x + cos * left_y) * moved;
-        self.yaw = (self.yaw - right_x * turned + PI).rem_euclid(TAU) - PI;
+        self.translation[0] += (cos * forward - sin * right) * moved;
+        self.translation[1] += (sin * forward + cos * right) * moved;
+        self.translation[2] -= lift * moved;
+        self.yaw = (self.yaw + right_x * turned + PI).rem_euclid(TAU) - PI;
         self.pitch = (self.pitch - right_y * turned).clamp(-MAX_PITCH, MAX_PITCH);
     }
 
@@ -44,8 +50,28 @@ impl RigState {
         let (sin_pitch, cos_pitch) = (self.pitch * 0.5).sin_cos();
         Pose {
             translation: self.translation,
-            rotation: [cos_yaw * sin_pitch, sin_yaw * cos_pitch, -sin_yaw * sin_pitch, cos_yaw * cos_pitch],
+            // A turn of yaw about down, and then one of pitch about the rig's own right.
+            rotation: [-sin_yaw * sin_pitch, cos_yaw * sin_pitch, sin_yaw * cos_pitch, cos_yaw * cos_pitch],
         }
+    }
+
+    /// The rig's mounts at `time`: a row of points across it, evenly spaced along its own
+    /// right and centred on it, each facing the way the rig does. Mount 0 is the leftmost.
+    ///
+    /// A rig is moved by hand, not by forces. Its mounts say where they are and which way
+    /// they face, and nothing of how fast they move.
+    pub fn mounts(&self, params: &RigParams, time: f64) -> Mounts {
+        let pose = self.pose();
+        let count = (params.mounts as usize).min(MOUNTS);
+        let row: Vec<Motion> = (0..count)
+            .map(|index| {
+                let along = (index as f32 - (count as f32 - 1.0) / 2.0) * params.spacing;
+                let at = pose.offset([0.0, along, 0.0]);
+                let (position, attitude) = (at.translation.map(f64::from), at.rotation.map(f64::from));
+                Motion { time, position, attitude, ..Motion::ORIGIN }
+            })
+            .collect();
+        Mounts::new(&row)
     }
 }
 

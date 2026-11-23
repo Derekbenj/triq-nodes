@@ -16,12 +16,18 @@ The first program offers two kinds of node:
 
 - `rig`: something that moves through the scene. Wire a controller's `state`
   to its `controller`: the left stick moves it, the right stick turns it, the
-  triggers lower and raise it. It sends where it is as `pose`, and where its
-  mounts are as `mounts`.
-- `camera`: rides on a rig, `{"mount": 0}`, when the rig's `mounts` is wired
-  to its own. It sends its pictures as `image: u8[] + Frame`, the pixels with
-  their width, height and number beside them. With nothing wired to `image`,
-  it copies and sends nothing.
+  triggers lower and raise it. It sends where it is as `pose`, and its mounts,
+  a row of places for cameras across it, as `mounts`.
+- `camera`: rides on a mount, `{"mount": 0}`, of whatever sends the `mounts`
+  wired to its own: a rig here, or a body of a physics world. It sends its
+  pictures as `image: u8[] + Frame`, the pixels with their width, height and
+  number beside them. With nothing wired to `image`, it copies and sends
+  nothing.
+
+What the nodes hear and send has the world's axes north, east and down, in
+metres, as everything that moves in triq-nodes has: a rig a metre and a half
+up is at a down of -1.5. Bevy's own axes are x to the east, y up and z to the
+south, and `frames.rs` is the one place the two meet.
 
 The window shows the scene from a view of its own, which starts above it. Hold
 the left mouse button and move the mouse to look around; W, A, S and D move
@@ -35,12 +41,13 @@ The workbench creates and wires them like any other node.
 
 | File | Lines | What to read it for |
 | --- | ---: | --- |
-| `lib.rs` | 177 | `views`; the settings of a rig and a camera; when a camera sends, as plain functions |
-| `rig.rs` | 67 | how a rig moves |
-| `scene.rs` | 450 | `app`: nodes inside an engine's own loop |
+| `lib.rs` | 216 | `views`; the settings of a rig and a camera; when a camera sends, and which mounts it is placed by, as plain functions |
+| `rig.rs` | 93 | how a rig moves, and where its mounts are |
+| `frames.rs` | 21 | north, east and down, as Bevy has them |
+| `scene.rs` | 467 | `app`: nodes inside an engine's own loop |
 
 The messages (`XboxState`, `Pose`, `Mounts`, `Frame`) are in
-`triq-message-types`, each with its view beside it.
+`triq-message-types`.
 
 ## Frame rates
 
