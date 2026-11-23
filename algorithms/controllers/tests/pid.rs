@@ -1,15 +1,16 @@
 //! One PID loop: what each of its terms does, and how it keeps within its limits.
 //!
 //! Steps are a quarter or half a second where the numbers allow, so that every sum is exact.
+use serde_json::json;
 use triq_algorithm_controllers::{Pid, PidGains};
 
 /// A loop with the gains a test asks for, a derivative filter of 0.05 s, and no limits.
 fn gains(kp: f64, ki: f64, kd: f64) -> PidGains {
-    PidGains { kp, ki, kd, tau: 0.05, min: f64::MIN, max: f64::MAX }
+    PidGains { kp, ki, kd, tau: 0.05, min: None, max: None }
 }
 
 fn limited(kp: f64, ki: f64, kd: f64, min: f64, max: f64) -> PidGains {
-    PidGains { min, max, ..gains(kp, ki, kd) }
+    PidGains { min: Some(min), max: Some(max), ..gains(kp, ki, kd) }
 }
 
 #[test]
@@ -35,24 +36,50 @@ fn the_integral_is_the_trapezoid_rule_over_the_errors_since_the_first_sample() {
 }
 
 #[test]
-fn the_derivative_is_of_the_measurement_filtered_by_tustins_rule() {
-    // The filter is s / (τs + 1). Tustin's rule, s = (2/T)(z − 1)/(z + 1), makes it
-    // d[n] = a·d[n−1] + 2/(2τ + T)·(x[n] − x[n−1]) with a = (2τ − T)/(2τ + T). A step of 1 in the
-    // measurement is answered with 2/(2τ + T), and then that times a every step after.
+fn the_derivative_is_the_measurements_rate_through_a_lag_worked_out_exactly() {
+    // The filter is the lag 1/(τs + 1) on how fast the measurement changes. Over a step of T that
+    // rate is the difference quotient u = (x[n] − x[n−1])/T, held, which the lag answers exactly:
+    // d[n] = a·d[n−1] + (1 − a)·u with a = e^(−T/τ). A step of 1 in the measurement, after one
+    // sample at 0, is answered with (1 − a)/T and then that times a each step after: never of the
+    // other sign, whether T is far below τ, near it, or far above it. Tustin's rule would have
+    // a = (2τ − T)/(2τ + T), which is −2/3 at T = 10τ, and ring.
+    let tau = 0.05;
+    for dt in [tau / 20.0, tau, 10.0 * tau] {
+        let mut pid = Pid::new(PidGains { tau, ..gains(0.0, 0.0, 1.0) }).unwrap();
+        assert_eq!(pid.step(0.0, 0.0, None, dt), Ok(0.0));
+        let (a, first) = ((-dt / tau).exp(), (1.0 - (-dt / tau).exp()) / dt);
+        let mut area = 0.0;
+        for n in 0..2000 {
+            let output = pid.step(0.0, 1.0, None, dt).unwrap();
+            // The derivative term opposes a rising measurement.
+            let expected = -first * a.powi(n);
+            assert!((output - expected).abs() <= 1e-12 * first, "T = {dt}, step {n}: {output}, not {expected}");
+            area += -output * dt;
+        }
+        // A filter that passes slow changes unchanged gives, over time, the step itself.
+        assert!((area - 1.0).abs() < 1e-9, "T = {dt}: {area}");
+    }
+}
+
+#[test]
+fn the_derivative_of_a_steady_climb_rises_to_its_rate() {
+    // x = 3t: the difference quotient is 3 every step, and the lag rises to it as 3·(1 − aⁿ).
     let (tau, dt) = (0.05, 0.01);
     let mut pid = Pid::new(PidGains { tau, ..gains(0.0, 0.0, 1.0) }).unwrap();
-    assert_eq!(pid.step(0.0, 0.0, None, dt), Ok(0.0));
-    let (first, a) = (2.0 / (2.0 * tau + dt), (2.0 * tau - dt) / (2.0 * tau + dt));
-    let mut area = 0.0;
-    for n in 0..400 {
-        let output = pid.step(0.0, 1.0, None, dt).unwrap();
-        // The derivative term opposes a rising measurement.
-        let expected = -first * a.powi(n);
+    let a = (-dt / tau).exp();
+    for n in 0..100 {
+        let output = pid.step(0.0, 3.0 * dt * f64::from(n), None, dt).unwrap();
+        let expected = -3.0 * (1.0 - a.powi(n));
         assert!((output - expected).abs() < 1e-12, "step {n}: {output}, not {expected}");
-        area += -output * dt;
     }
-    // A filter that passes slow changes unchanged gives, over time, the step itself.
-    assert!((area - 1.0).abs() < 1e-9, "{area}");
+}
+
+#[test]
+fn a_filter_of_no_time_is_the_difference_quotient() {
+    let mut pid = Pid::new(PidGains { tau: 0.0, ..gains(0.0, 0.0, 1.0) }).unwrap();
+    assert_eq!(pid.step(0.0, 0.0, None, 0.5), Ok(0.0));
+    assert_eq!(pid.step(0.0, 2.0, None, 0.5), Ok(-4.0));
+    assert_eq!(pid.step(0.0, 2.0, None, 0.5), Ok(0.0));
 }
 
 #[test]
@@ -74,7 +101,7 @@ fn a_measured_rate_takes_the_place_of_the_filtered_derivative() {
 #[test]
 fn the_first_sample_after_a_reset_starts_the_history_without_a_kick() {
     // Far from zero, where a derivative or an integral taken from a zero that was never measured
-    // would be large: 8 m in 0.01 s through the filter is 8 · 2/0.11, about 145.
+    // would be large: 8 in 0.01 s through the filter is 8·(1 − e^(−0.2))/0.01, about 145.
     let mut pid = Pid::new(gains(1.0, 1.0, 1.0)).unwrap();
     assert_eq!(pid.step(10.0, 8.0, None, 0.01), Ok(2.0));
     for _ in 0..10 {
@@ -104,38 +131,47 @@ fn the_output_is_kept_within_its_limits() {
 }
 
 #[test]
-fn the_integral_stops_growing_when_the_output_reaches_its_limit() {
-    // An integral alone and an error of 1, a quarter of a second apart: 0.25 a step, up to 1.
-    let mut pid = Pid::new(limited(0.0, 1.0, 0.0, -1.0, 1.0)).unwrap();
-    let outputs: Vec<f64> = (0..8).map(|_| pid.step(1.0, 0.0, None, 0.25).unwrap()).collect();
-    assert_eq!(outputs, [0.0, 0.25, 0.5, 0.75, 1.0, 1.0, 1.0, 1.0]);
-    // An error the other way: the trapezoid of 1 and −1 adds nothing, and then each step takes
-    // 0.25 off at once. Had the integral kept growing, it would still be above the limit.
-    assert_eq!(pid.step(-1.0, 0.0, None, 0.25), Ok(1.0));
-    assert_eq!(pid.step(-1.0, 0.0, None, 0.25), Ok(0.75));
+fn the_integral_stops_growing_when_the_output_reaches_a_limit() {
+    // An integral alone and an error of 1, a quarter of a second apart: 0.25 a step, up to the top
+    // limit of 1; and the same the other way, down to the bottom one of −1.
+    for sign in [1.0, -1.0] {
+        let mut pid = Pid::new(limited(0.0, 1.0, 0.0, -1.0, 1.0)).unwrap();
+        let outputs: Vec<f64> = (0..8).map(|_| pid.step(sign, 0.0, None, 0.25).unwrap()).collect();
+        assert_eq!(outputs, [0.0, 0.25, 0.5, 0.75, 1.0, 1.0, 1.0, 1.0].map(|output| sign * output));
+        // An error the other way: the trapezoid of 1 and −1 adds nothing, and then each step takes
+        // 0.25 off at once. Had the integral kept growing, it would still be past the limit.
+        assert_eq!(pid.step(-sign, 0.0, None, 0.25), Ok(sign));
+        assert_eq!(pid.step(-sign, 0.0, None, 0.25), Ok(sign * 0.75));
+    }
 }
 
 #[test]
 fn an_error_too_large_for_the_limits_teaches_the_integral_nothing() {
-    let mut pid = Pid::new(limited(2.0, 1.0, 0.0, -10.0, 10.0)).unwrap();
-    for _ in 0..1000 {
-        assert_eq!(pid.step(100.0, 0.0, None, 0.01), Ok(10.0));
+    for sign in [1.0, -1.0] {
+        let mut pid = Pid::new(limited(2.0, 1.0, 0.0, -10.0, 10.0)).unwrap();
+        for _ in 0..1000 {
+            assert_eq!(pid.step(sign * 100.0, 0.0, None, 0.01), Ok(sign * 10.0));
+        }
+        // A small error the other way gives 2 from the proportional term, against the half
+        // trapezoid back from the last large error, 0.005 · (100 − 1). Ten seconds of 100 learned
+        // would be 1000.
+        let output = pid.step(-sign, 0.0, None, 0.01).unwrap();
+        assert!((output - sign * (-2.0 + 0.005 * 99.0)).abs() < 1e-12, "{output}");
     }
-    // A small error the other way gives −2 from the proportional term, and the half trapezoid
-    // back from the last large error, 0.005 · (−1 + 100). Ten seconds of 100 learned would be 1000.
-    let output = pid.step(-1.0, 0.0, None, 0.01).unwrap();
-    assert!((output - (-2.0 + 0.005 * 99.0)).abs() < 1e-12, "{output}");
 }
 
 #[test]
 fn an_integral_step_back_from_a_limit_is_taken_while_the_output_is_still_there() {
-    // The measurement falls fast toward its target: the derivative term, −kd times −10, holds
-    // the output at its top limit, while the error, −0.5, takes 0.125 a step off the integral.
-    let mut pid = Pid::new(limited(1.0, 1.0, 1.0, -1.0, 1.0)).unwrap();
-    assert_eq!(pid.step(0.0, 0.5, Some(-10.0), 0.25), Ok(1.0));
-    assert_eq!(pid.step(0.0, 0.5, Some(-10.0), 0.25), Ok(1.0));
-    // Stopped: −0.5 from the proportional term and −0.25 from the integral.
-    assert_eq!(pid.step(0.0, 0.5, Some(0.0), 0.25), Ok(-0.75));
+    // The measurement moves fast toward its target: the derivative term, −kd times the rate,
+    // holds the output at a limit, while the error, of the other sign, takes 0.125 a step off
+    // the integral. From above to the top limit, and from below to the bottom one.
+    for sign in [1.0, -1.0] {
+        let mut pid = Pid::new(limited(1.0, 1.0, 1.0, -1.0, 1.0)).unwrap();
+        assert_eq!(pid.step(0.0, sign * 0.5, Some(sign * -10.0), 0.25), Ok(sign));
+        assert_eq!(pid.step(0.0, sign * 0.5, Some(sign * -10.0), 0.25), Ok(sign));
+        // Stopped: 0.5 from the proportional term and 0.25 from the integral, both against.
+        assert_eq!(pid.step(0.0, sign * 0.5, Some(0.0), 0.25), Ok(sign * -0.75));
+    }
 }
 
 #[test]
@@ -217,14 +253,28 @@ fn gains_that_make_no_loop_are_refused_with_a_reason() {
         PidGains { kp: -1.0, ..fine },
         PidGains { ki: f64::NAN, ..fine },
         PidGains { kd: f64::INFINITY, ..fine },
-        // Tustin's rule with no filter at all rings at every step.
-        PidGains { tau: 0.0, ..fine },
         PidGains { tau: -0.05, ..fine },
-        PidGains { min: 2.0, ..fine },
-        PidGains { max: f64::NAN, ..fine },
+        PidGains { tau: f64::NAN, ..fine },
+        PidGains { min: Some(2.0), ..fine },
+        PidGains { max: Some(f64::NAN), ..fine },
     ];
     for gains in bad {
         let reason = Pid::new(gains).expect_err(&format!("{gains:?} should be refused"));
         assert!(!reason.is_empty());
     }
+}
+
+#[test]
+fn a_loop_in_json_has_no_limit_where_one_is_left_out_or_null() {
+    let free: PidGains = serde_json::from_value(json!({ "kp": 1.0, "ki": 0.5, "kd": 0.0, "tau": 0.05 })).unwrap();
+    assert_eq!(free, PidGains { kp: 1.0, ki: 0.5, kd: 0.0, tau: 0.05, min: None, max: None });
+    let above: PidGains =
+        serde_json::from_value(json!({ "kp": 1.0, "ki": 0.5, "kd": 0.0, "tau": 0.05, "min": null, "max": 2.0 }))
+            .unwrap();
+    assert_eq!((above.min, above.max), (None, Some(2.0)));
+    // Without a limit, nothing holds the output.
+    let mut pid = Pid::new(free).unwrap();
+    assert_eq!(pid.step(1e300, 0.0, None, 0.25), Ok(1e300));
+    // The gains and the filter are given whole.
+    assert!(serde_json::from_value::<PidGains>(json!({ "kp": 1.0 })).is_err());
 }

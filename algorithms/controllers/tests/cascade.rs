@@ -11,7 +11,7 @@ use triq_algorithm_controllers::{Cascade, CascadeSettings, PidGains};
 use triq_message_types::{ControlCommand, Motion, Wrench, modes};
 
 const DT: f64 = 0.01;
-const OFF: PidGains = PidGains { kp: 0.0, ki: 0.0, kd: 0.0, tau: 0.05, min: f64::MIN, max: f64::MAX };
+const OFF: PidGains = PidGains { kp: 0.0, ki: 0.0, kd: 0.0, tau: 0.05, min: None, max: None };
 const DAMPING: PidGains = PidGains { kd: 1.0, ..OFF };
 
 fn kp(kp: f64) -> PidGains {
@@ -325,7 +325,7 @@ fn the_thrust_is_kept_between_the_least_and_the_most_throttle_in_newtons() {
 fn a_torque_past_the_limit_is_not_learned_by_the_loop_that_asks_for_it() {
     // A loop that may ask for 10 N m, on a body that is given 0.1. Held level and asked for
     // 0.2 rad, or 0.2 rad/s, for twenty seconds, it asks for more than 0.1 all along.
-    let learning = PidGains { kp: 1.0, ki: 1.0, kd: 0.0, tau: 0.05, min: -10.0, max: 10.0 };
+    let learning = PidGains { kp: 1.0, ki: 1.0, kd: 0.0, tau: 0.05, min: Some(-10.0), max: Some(10.0) };
     let attitude = CascadeSettings { attitude: [learning, OFF, OFF], max_torque: [0.1; 3], ..settings() };
     let rates = CascadeSettings { rates: [learning, OFF, OFF], max_torque: [0.1; 3], ..settings() };
     for (settings, mode) in [(attitude, modes::ATTITUDE_YAW_RATE_THRUST), (rates, modes::BODY_RATES_THRUST)] {
@@ -593,7 +593,7 @@ fn settings_arrive_as_json_and_what_is_left_out_keeps_its_default() {
     // A loop is given whole.
     let gains = json!({ "kp": 1.0, "ki": 0.0, "kd": 0.5, "tau": 0.05, "min": -2.0, "max": 2.0 });
     let settings: CascadeSettings = serde_json::from_value(json!({ "yaw": gains })).unwrap();
-    assert_eq!(settings.yaw, PidGains { kp: 1.0, ki: 0.0, kd: 0.5, tau: 0.05, min: -2.0, max: 2.0 });
+    assert_eq!(settings.yaw, PidGains { kp: 1.0, ki: 0.0, kd: 0.5, tau: 0.05, min: Some(-2.0), max: Some(2.0) });
     assert!(serde_json::from_value::<CascadeSettings>(json!({ "yaw": { "kp": 1.0 } })).is_err());
     // A name that is no setting is refused, not passed over.
     assert!(serde_json::from_value::<CascadeSettings>(json!({ "mas": 2.0 })).is_err());
@@ -629,8 +629,8 @@ fn settings_that_make_no_controller_are_refused_with_a_reason() {
     ];
     let mut loops = [fine(), fine(), fine()];
     loops[0].attitude[1].kp = -1.0;
-    loops[1].velocity[0].tau = 0.0;
-    loops[2].rates[2].min = 20.0;
+    loops[1].velocity[0].tau = -1.0;
+    loops[2].rates[2].min = Some(20.0);
     bad.extend(loops);
     for settings in bad {
         let reason = settings.check().expect_err(&format!("{settings:?} should be refused"));
