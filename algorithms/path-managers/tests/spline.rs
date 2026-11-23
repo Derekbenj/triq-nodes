@@ -97,54 +97,79 @@ fn it_is_the_degree_9_smoothstep_along_its_line_and_round_its_turn_through_snap(
     assert_eq!(leg.finish(), finish);
 }
 
+/// Where the smoothstep's rates peak, as fractions u of the way through: S' and S''' halfway, S''
+/// where x = 1 - 2u is 1/√7, and S'''' where x² = (30 - √480)/70, the smaller root of
+/// 35x⁴ - 30x² + 3 = 0.
+fn peak_points() -> [f64; 3] {
+    let x = ((30.0 - 480f64.sqrt()) / 70.0).sqrt();
+    [0.5, (1.0 - 1.0 / 7f64.sqrt()) / 2.0, (1.0 - x) / 2.0]
+}
+
+/// Each rate where it peaks: speed, acceleration, jerk, snap, yaw rate and yaw acceleration.
+fn peaks(leg: &SplineLeg) -> [f64; 6] {
+    let [half, accelerating, snapping] = peak_points().map(|u| leg.sample(u * leg.duration()).unwrap());
+    [
+        length(half.velocity),
+        length(accelerating.acceleration),
+        length(half.jerk),
+        length(snapping.snap),
+        half.yaw_rate.abs(),
+        accelerating.yaw_acceleration.abs(),
+    ]
+}
+
 #[test]
-fn its_duration_grows_by_quarters_from_the_time_its_tightest_limit_needs() {
+fn its_duration_is_exactly_what_its_tightest_limit_needs() {
     // The smoothstep's rates peak at S' = 315/128 and S''' = 315/4 halfway; S'' = (315/8) x(1 - x²)³
     // and S'''' = (315/2) x(1 - x²)(42x² - 18), with x = 1 - 2u, peak at x² = 1/7 and where
     // 35x⁴ - 30x² + 3 = 0. A rate of order k over a way w, against a limit l, needs
-    // T = (S⁽ᵏ⁾ w / l)^(1/k): each case below makes a different one the longest.
+    // T = (S⁽ᵏ⁾ w / l)^(1/k): each case below makes a different one the longest, and that rate
+    // reaches its limit exactly where it peaks.
     let s2 = 315.0 / 8.0 * 216.0 / 343.0 / 7f64.sqrt();
     let x2 = (30.0 - 480f64.sqrt()) / 70.0;
     let s4 = 315.0 / 2.0 * x2.sqrt() * (1.0 - x2) * (18.0 - 42.0 * x2);
     let free = SplineLimits::default();
     let cases = [
         // 10 m at 2 m/s: 315/128 × 10 / 2 = 12.3 s, longer than the others.
-        (at([6.0, 8.0, 0.0], 0.0), limits(), free, 315.0 / 128.0 * 10.0 / 2.0),
+        (at([6.0, 8.0, 0.0], 0.0), limits(), free, 315.0 / 128.0 * 10.0 / 2.0, 0),
         // At 0.1 m/s²: √(S'' × 10 / 0.1) = 30.6 s.
-        (at([6.0, 8.0, 0.0], 0.0), Limits { max_acceleration: 0.1, ..limits() }, free, (s2 * 10.0 / 0.1).sqrt()),
+        (at([6.0, 8.0, 0.0], 0.0), Limits { max_acceleration: 0.1, ..limits() }, free, (s2 * 10.0 / 0.1).sqrt(), 1),
         // At a jerk of 0.01 m/s³: ∛(315/4 × 10 / 0.01) = 42.8 s.
-        (at([6.0, 8.0, 0.0], 0.0), limits(), SplineLimits { max_jerk: 0.01, ..free }, (78.75 * 10.0 / 0.01f64).cbrt()),
+        (
+            at([6.0, 8.0, 0.0], 0.0),
+            limits(),
+            SplineLimits { max_jerk: 0.01, ..free },
+            (78.75 * 10.0 / 0.01f64).cbrt(),
+            2,
+        ),
         // At a snap of 1e-4 m/s⁴: ∜(S'''' × 10 / 1e-4) = 88.8 s.
-        (at([6.0, 8.0, 0.0], 0.0), limits(), SplineLimits { max_snap: 1e-4, ..free }, (s4 * 10.0 / 1e-4).powf(0.25)),
+        (at([6.0, 8.0, 0.0], 0.0), limits(), SplineLimits { max_snap: 1e-4, ..free }, (s4 * 10.0 / 1e-4).powf(0.25), 3),
         // A turn of 3 rad where it stands at 0.3 rad/s: 315/128 × 3 / 0.3 = 24.6 s.
-        (at([0.0; 3], 3.0), limits(), free, 315.0 / 128.0 * 3.0 / 0.3),
+        (at([0.0; 3], 3.0), limits(), free, 315.0 / 128.0 * 3.0 / 0.3, 4),
         // At 0.01 rad/s²: √(S'' × 3 / 0.01) = 53.0 s.
-        (at([0.0; 3], 3.0), Limits { max_yaw_acceleration: 0.01, ..limits() }, free, (s2 * 3.0 / 0.01).sqrt()),
+        (at([0.0; 3], 3.0), Limits { max_yaw_acceleration: 0.01, ..limits() }, free, (s2 * 3.0 / 0.01).sqrt(), 5),
     ];
-    for (finish, limits, spline, estimate) in cases {
+    for (finish, limits, spline, duration, binding) in cases {
         let leg = SplineLeg::new(Pose::default(), finish, limits, spline).unwrap();
-        growths(leg.duration(), estimate);
-        let (most, allowed) = (sampled(&leg), limits_array(limits, spline));
-        for (most, allowed) in most.into_iter().zip(allowed) {
+        close(leg.duration(), duration, 1e-12 * duration);
+        let allowed = limits_array(limits, spline);
+        close(peaks(&leg)[binding] / allowed[binding], 1.0, 1e-9);
+        for (most, allowed) in sampled(&leg).into_iter().zip(allowed) {
             assert!(most <= allowed * (1.0 + 1e-12), "{most} over {allowed}");
         }
     }
 }
 
 #[test]
-fn its_bounds_are_no_less_than_it_reaches_and_hardly_more() {
-    // Ten halvings bring a bound within about a millionth of the peak of these smooth curves. The
-    // first leg's turn decides its time, so its speed is well inside its limit, and the second's
-    // line does, so its yaw rate is: a bound that said its limit would be far from its peak.
+fn its_bounds_are_its_peaks_exactly() {
+    // The first leg's turn decides its time, so its speed is well inside its limit, and the
+    // second's line does, so its yaw rate is: a bound that said its limit would be far from its peak.
     for finish in [at([4.0, 1.0, -2.0], 1.2), at([8.0, 6.0, -2.0], 0.2)] {
         let leg = SplineLeg::new(Pose::default(), finish, limits(), SplineLimits::default()).unwrap();
-        let (bounds, most) = (as_array(leg.bounds()), sampled(&leg));
-        for (bound, most) in bounds.into_iter().zip(most) {
-            assert!(bound >= most * (1.0 - 1e-12) && bound <= most * (1.0 + 1e-4), "{bound} beside {most}");
-        }
-        // A bound of the fraction of the way times its length can round a few ulps past its limit.
-        for (bound, limit) in bounds.into_iter().zip(limits_array(limits(), SplineLimits::default())) {
-            assert!(bound <= limit * (1.0 + 1e-12), "{bound} over {limit}");
+        let (bounds, peaks, most) = (as_array(leg.bounds()), peaks(&leg), sampled(&leg));
+        for ((bound, peak), most) in bounds.into_iter().zip(peaks).zip(most) {
+            close(bound, peak, 1e-12 * peak);
+            assert!(most <= bound * (1.0 + 1e-12), "{most} past {bound}");
         }
     }
 }
@@ -266,7 +291,8 @@ fn an_admission_test_lengthens_the_leg_until_it_passes() {
         bounds.jerk <= 0.05
     })
     .unwrap();
-    assert!(gentle.duration() > quick.duration());
+    // Each duration it is asked about is a quarter longer than the last.
+    assert!(growths(gentle.duration(), quick.duration()) >= 1.0);
     assert!(asked.len() > 1);
     assert_eq!(asked.last(), Some(&gentle.bounds()));
     for step in 0..=1000 {

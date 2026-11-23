@@ -220,6 +220,23 @@ fn spline_legs_rest_to_rest_are_always_found() {
         // Rest to rest, every rate falls as the duration grows, so that one is always found.
         let leg = SplineLeg::new(start, finish, limits, spline).unwrap();
         let sample = |time: f64| leg.sample(time).unwrap();
+        // Its tightest limit is reached exactly where its rate peaks: S' and S''' halfway, S'' where
+        // 1 - 2u = 1/√7, and S'''' where (1 - 2u)² = (30 - √480)/70.
+        if leg.duration() > 0.0 {
+            let x = ((30.0 - 480f64.sqrt()) / 70.0).sqrt();
+            let [half, accelerating, snapping] =
+                [0.5, (1.0 - 1.0 / 7f64.sqrt()) / 2.0, (1.0 - x) / 2.0].map(|u| sample(u * leg.duration()));
+            let reached = [
+                length(half.velocity) / limits.max_speed,
+                length(accelerating.acceleration) / limits.max_acceleration,
+                length(half.jerk) / spline.max_jerk,
+                length(snapping.snap) / spline.max_snap,
+                half.yaw_rate.abs() / limits.max_yaw_rate,
+                accelerating.yaw_acceleration.abs() / limits.max_yaw_acceleration,
+            ];
+            let tightest = reached.into_iter().fold(0.0, f64::max);
+            assert!((tightest - 1.0).abs() < 1e-9, "it reaches {tightest} of its tightest limit: {reached:?}");
+        }
         rest_to_rest(start, finish, leg.finish(), leg.duration(), sample);
         rates_are_derivatives(leg.duration(), sample, &[], true);
         keeps_limits(leg.duration(), sample, limits, Some(spline));
