@@ -1,8 +1,22 @@
 [workspace]
 resolver = "3"
-# The messages, and the nodes that send and hear them: a crate for each peripheral, simulator and
-# algorithm. A new one is a folder in its category and a line here.
-members = ["message-types", "peripherals/xbox", "simulators/bevy", "algorithms/stereo-depth"]
+# The messages, and the nodes that send and hear them: a crate for each peripheral, simulator,
+# physics engine and section of algorithms, the models of what moves, and the programs that put
+# them together. A new one is a folder in its category and a line here.
+members = [
+    "message-types",
+    "peripherals/xbox",
+    "simulators/bevy",
+    "models",
+    "physics/rapier",
+    "algorithms/stereo-depth",
+    "algorithms/sensors",
+    "algorithms/estimators",
+    "algorithms/controllers",
+    "algorithms/path-managers",
+    "algorithms/path-planners",
+    "stacks/quadcopter",
+]
 
 [workspace.package]
 edition = "2024"
@@ -16,9 +30,24 @@ triq = { git = "ssh://git@github-derekbenj/Derekbenj/triq.git" }
 triq-views = { git = "ssh://git@github-derekbenj/Derekbenj/triq.git", default-features = false }
 # The messages, and how each is looked at. Every crate here has them; whoever is at the other end does too.
 triq-message-types = { path = "message-types" }
+# How vehicles move, as plain arithmetic, and the nodes made of it.
+triq-models = { path = "models" }
+triq-physics-rapier = { path = "physics/rapier" }
+triq-algorithm-sensors = { path = "algorithms/sensors" }
+triq-algorithm-estimators = { path = "algorithms/estimators" }
+triq-algorithm-controllers = { path = "algorithms/controllers" }
+triq-algorithm-path-managers = { path = "algorithms/path-managers" }
+triq-algorithm-path-planners = { path = "algorithms/path-planners" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 rayon = "1.12"
+# Vectors and quaternions of f64: what rapier 0.36 and Bevy 0.20 are made with, so nothing is converted.
+glam = "0.33"
+# Larger matrices, for a filter's covariance.
+nalgebra = "0.35"
+# The physics engine, at the version its settings here were chosen for.
+rapier3d-f64 = "=0.36.1"
+rand_chacha = "0.9"
 # A program with a window brings its own fonts; the tests need some too.
 egui = { version = "=0.37.0", features = ["default_fonts"] }
 egui_kittest = { version = "=0.37.0", features = ["wgpu", "snapshot"] }
@@ -26,3 +55,10 @@ egui_kittest = { version = "=0.37.0", features = ["wgpu", "snapshot"] }
 # A depth map is millions of numbers. Unoptimised, its tests would take minutes.
 [profile.dev.package.triq-algorithm-stereo-depth]
 opt-level = 2
+
+# A world steps hundreds of times a second. Unoptimised, the engine cannot keep that up.
+[profile.dev.package.rapier3d-f64]
+opt-level = 3
+
+[profile.dev.package.parry3d-f64]
+opt-level = 3

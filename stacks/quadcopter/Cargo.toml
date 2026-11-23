@@ -1,0 +1,21 @@
+[package]
+name = "triq-stack-quadcopter"
+description = "A physics world and a whole flight stack in one program, which makes a quadcopter with its stack as one kind"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+triq.workspace = true
+triq-message-types.workspace = true
+triq-models.workspace = true
+triq-physics-rapier.workspace = true
+triq-algorithm-sensors.workspace = true
+triq-algorithm-estimators.workspace = true
+triq-algorithm-controllers.workspace = true
+triq-algorithm-path-managers.workspace = true
+triq-algorithm-path-planners.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+glam.workspace = true

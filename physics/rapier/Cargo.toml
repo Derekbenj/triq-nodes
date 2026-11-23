@@ -1,0 +1,16 @@
+[package]
+name = "triq-physics-rapier"
+description = "A rapier world whose bodies are triq nodes: each is driven by what it hears, and sends how it moves"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+triq.workspace = true
+triq-message-types.workspace = true
+# What each body is, and the force on it: the world only moves it.
+triq-models.workspace = true
+rapier3d-f64.workspace = true
+glam.workspace = true
+serde.workspace = true
+serde_json.workspace = true

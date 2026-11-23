@@ -1,0 +1,17 @@
+[package]
+name = "triq-algorithm-controllers"
+description = "Controllers of a multirotor, and the followers that tell them where to fly, as triq nodes"
+edition.workspace = true
+version.workspace = true
+license = "BSD-3-Clause"
+
+[dependencies]
+triq.workspace = true
+triq-message-types.workspace = true
+glam.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+# The tests fly a controller on a model of what it controls.
+triq-models.workspace = true

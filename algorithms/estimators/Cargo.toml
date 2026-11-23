@@ -1,0 +1,16 @@
+[package]
+name = "triq-algorithm-estimators"
+description = "Estimators of how a vehicle moves, from what its sensors read, as triq nodes"
+edition.workspace = true
+version.workspace = true
+license = "BSD-3-Clause"
+
+[dependencies]
+triq.workspace = true
+triq-message-types.workspace = true
+# The earth the sensors read: its shape, its air and its magnetic field.
+triq-models.workspace = true
+# The filter is twelve numbers and their 12 x 12 covariance.
+nalgebra.workspace = true
+serde.workspace = true
+serde_json.workspace = true

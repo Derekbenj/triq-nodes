@@ -1,0 +1,11 @@
+[package]
+name = "triq-models"
+description = "How vehicles move, and the earth they move over, as plain arithmetic: no triq and no physics engine"
+edition.workspace = true
+version.workspace = true
+license = "BSD-3-Clause"
+
+[dependencies]
+glam.workspace = true
+# The settings of a model, as a node's settings hold them.
+serde.workspace = true

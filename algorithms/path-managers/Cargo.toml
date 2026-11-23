@@ -1,0 +1,13 @@
+[package]
+name = "triq-algorithm-path-managers"
+description = "Path managers: from a mission's waypoints to where a vehicle should be at each moment, as triq nodes"
+edition.workspace = true
+version.workspace = true
+license = "BSD-3-Clause"
+
+[dependencies]
+triq.workspace = true
+triq-message-types.workspace = true
+glam.workspace = true
+serde.workspace = true
+serde_json.workspace = true

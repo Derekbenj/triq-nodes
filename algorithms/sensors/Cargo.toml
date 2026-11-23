@@ -1,0 +1,17 @@
+[package]
+name = "triq-algorithm-sensors"
+description = "The sensors of a vehicle, as triq nodes that ride a body's mount and read it with their own errors"
+edition.workspace = true
+version.workspace = true
+license = "BSD-3-Clause"
+
+[dependencies]
+triq.workspace = true
+triq-message-types.workspace = true
+# The earth a sensor reads: its shape, its air and its magnetic field.
+triq-models.workspace = true
+glam.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# Noise that is the same each time for the same seed.
+rand_chacha.workspace = true

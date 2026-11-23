@@ -1,0 +1,12 @@
+[package]
+name = "triq-algorithm-path-planners"
+description = "Path planners: the mission a vehicle is to fly, as triq nodes"
+edition.workspace = true
+version.workspace = true
+license = "BSD-3-Clause"
+
+[dependencies]
+triq.workspace = true
+triq-message-types.workspace = true
+serde.workspace = true
+serde_json.workspace = true
