@@ -165,6 +165,69 @@ fn a_controller_drives_the_rig_and_a_camera_on_it_sends_pictures() -> triq::Resu
     Ok(())
 }
 
+/// What the test of two cameras holds: a controller to push, and each camera's pictures.
+#[derive(Ports)]
+struct Pair {
+    controller: Output<XboxState>,
+    left: Input<[u8], Frame>,
+    right: Input<[u8], Frame>,
+}
+
+/// The next picture of the scene on `input` that was taken after this was asked.
+fn fresh(input: &Input<[u8], Frame>) -> Vec<u8> {
+    while input.recv().expect("image").is_some() {}
+    wait_for("a picture of the scene", || {
+        let pixels = input.recv().expect("image")?.to_vec();
+        pixels.chunks(4).any(|pixel| pixel != &pixels[..4]).then_some(pixels)
+    })
+}
+
+/// The picture a camera sends once it has stopped changing: two in a row that are the same.
+fn still(input: &Input<[u8], Frame>) -> Vec<u8> {
+    wait_for("a camera to stand still", || Some(fresh(input)).filter(|picture| *picture == fresh(input)))
+}
+
+#[test]
+fn a_camera_unwired_from_its_rig_stays_where_it_is_while_another_rides_on() -> triq::Result {
+    let bevy = format!("unwire{}", std::process::id());
+    let here = format!("pair{}", std::process::id());
+    let _program = Program(
+        Command::new(env!("CARGO_BIN_EXE_triq-simulator-bevy"))
+            .args([&bevy, "--headless"])
+            .stdout(Stdio::null())
+            .spawn()?,
+    );
+    let rt = Runtime::new(&here)?;
+    let pair: Pair = rt.attach("pad")?;
+    let remote = wait_for("the Bevy program", || {
+        let remote = Remote::open(&bevy).ok()?;
+        (remote.inventory().ok()?.factories.len() == 2).then_some(remote)
+    });
+    remote.spawn(RIG, "rig", Placement::Dedicated, json!({}))?;
+    triq::connect(&format!("{here}/pad/controller"), &format!("{bevy}/rig/controller"))?;
+    for (mount, name) in ["left", "right"].into_iter().enumerate() {
+        let settings = json!({ "width": 64, "height": 48, "hz": 60.0, "mount": mount });
+        remote.spawn(CAMERA, name, Placement::Dedicated, settings)?;
+        triq::connect(&format!("{bevy}/rig/mounts"), &format!("{bevy}/{name}/mounts"))?;
+        triq::connect(&format!("{bevy}/{name}/image"), &format!("{here}/pad/{name}"))?;
+    }
+    // Both ride the rig, a little apart, so they come to see the scene a little differently.
+    wait_for("both cameras on their mounts", || Some(()).filter(|()| still(&pair.left) != still(&pair.right)));
+
+    // The right camera is unwired. The left one still hears the rig.
+    triq::disconnect(&format!("{bevy}/rig/mounts"), &format!("{bevy}/right/mounts"))?;
+    let (left, right) = (still(&pair.left), still(&pair.right));
+    let turn = XboxState { connected: true, right_x: i16::MAX, ..Default::default() };
+    wait_for("the left camera to turn with the rig", || {
+        pair.controller.send(turn).expect("send");
+        Some(fresh(&pair.left)).filter(|now| *now != left)
+    });
+    // The rig has turned, and the left camera with it. The right one sees what it saw: it is
+    // wired to nothing, and does not follow the rig by what another camera hears of it.
+    assert!(fresh(&pair.right) == right, "the unwired camera moved");
+    Ok(())
+}
+
 #[test]
 fn without_a_window_the_program_keeps_the_pace_it_is_told() -> triq::Result {
     let bevy = format!("pace{}", std::process::id());
