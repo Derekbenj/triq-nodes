@@ -27,9 +27,9 @@ pub struct Physics<'r> {
 
 /// The world's own node, `world`.
 #[derive(Ports)]
-pub struct WorldPorts {
+struct WorldPorts {
     /// Every body, paused or not, each step.
-    pub bodies: Output<[wire::Body], wire::World>,
+    bodies: Output<[wire::Body], wire::World>,
 }
 
 impl<'r> Physics<'r> {

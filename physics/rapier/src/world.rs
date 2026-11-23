@@ -60,9 +60,9 @@ impl World {
     pub fn new(dt: f64) -> Self {
         let mut rapier = PhysicsWorld { gravity: DVec3::new(0.0, 0.0, GRAVITY), ..Default::default() };
         rapier.integration_parameters.dt = dt;
-        // rapier's contacts are soft, as games like them: a box at rest sinks a fifth of a
-        // millimetre into the ground, and takes a quarter of a second to feel one g. Stiff
-        // contacts hold it on the ground, feeling one g, as soon as it has landed.
+        // rapier's contacts are soft, as games like them: a box dropped 5 cm onto the ground sinks
+        // 0.22 mm into it, and a quarter of a second after it was dropped is still 3 mm/s² from
+        // feeling one g. Stiff, it rests on the ground and feels one g to 1e-12.
         let stiff = SpringCoefficients::new(1e6, 1.0);
         rapier.integration_parameters.contact_softness = stiff;
         rapier.integration_parameters.static_contact_softness = stiff;

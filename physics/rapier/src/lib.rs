@@ -25,7 +25,7 @@ mod kinds;
 mod physics;
 pub mod world;
 
-pub use physics::{Physics, WorldPorts};
+pub use physics::Physics;
 
 use serde::{Deserialize, Serialize};
 use triq_message_types::MOUNTS;
