@@ -223,7 +223,7 @@ impl QuaternionController {
 }
 
 /// The rotation `attitude` stands for, an x, y, z, w quaternion of any length but none.
-fn rotation(name: &str, attitude: [f64; 4]) -> Result<DQuat, String> {
+pub(crate) fn rotation(name: &str, attitude: [f64; 4]) -> Result<DQuat, String> {
     let quaternion = DQuat::from_array(attitude);
     let length = quaternion.length();
     if !(length > 0.0 && length.is_finite()) {

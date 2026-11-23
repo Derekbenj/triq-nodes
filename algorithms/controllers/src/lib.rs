@@ -11,11 +11,13 @@
 //! The arithmetic is in plain structs: [`Pid`] is one loop, and [`Cascade`] ROScopter's chain
 //! of them.
 mod cascade;
+mod follower;
 mod following;
 mod pid;
 mod quaternion;
 
 pub use cascade::{Cascade, CascadeNode, CascadePorts, CascadeSettings};
+pub use follower::{Follower, FollowerSettings};
 pub use pid::{Pid, PidGains};
 pub use quaternion::{QuaternionController, QuaternionSettings};
 

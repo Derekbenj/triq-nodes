@@ -397,7 +397,7 @@ impl Cascade {
 }
 
 /// `angle`, a whole number of turns away, so that it is within half a turn of `from`.
-fn nearest(angle: f64, from: f64) -> f64 {
+pub(crate) fn nearest(angle: f64, from: f64) -> f64 {
     from + (angle - from + PI).rem_euclid(TAU) - PI
 }
 
