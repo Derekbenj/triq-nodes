@@ -7,8 +7,10 @@
 //!
 //! The world's axes are north, east and down. A body's own axes are front, right and down, and
 //! their origin is its centre of mass. Lengths are metres, times seconds and angles radians.
+pub mod double_integrator;
 pub mod mount;
 pub mod rigid;
+pub mod single_integrator;
 
 use glam::{DMat3, DQuat, DVec3};
 
@@ -93,17 +95,6 @@ impl Blueprint {
     /// Why this cannot be a body, if it cannot.
     pub fn check(&self) -> Result<(), String> {
         positive("mass", self.mass)?;
-        let inertia = self.inertia;
-        if !inertia.is_finite() || inertia != inertia.transpose() {
-            return Err(format!("the inertia {inertia} must be finite and symmetric"));
-        }
-        // Sylvester's criterion: a symmetric matrix is positive definite when its leading
-        // minors are all positive. Then every turn of the body takes energy.
-        let [x, y, _] = inertia.to_cols_array_2d();
-        let minors = [x[0], x[0] * y[1] - x[1] * y[0], inertia.determinant()];
-        if minors.iter().any(|minor| *minor <= 0.0) {
-            return Err(format!("the inertia {inertia} must be positive definite"));
-        }
         match self.shape {
             Shape::Ball { radius } => positive("a ball's radius", radius)?,
             Shape::Box { half } => {
@@ -116,8 +107,32 @@ impl Blueprint {
                 positive("a capsule's radius", radius)?;
             }
         }
+        let inertia = self.inertia;
+        if !inertia.is_finite() || inertia != inertia.transpose() {
+            return Err(format!("the inertia {inertia} must be finite and symmetric"));
+        }
+        // Sylvester's criterion: a symmetric matrix is positive definite when its leading
+        // minors are all positive. Then every turn of the body takes energy.
+        let [x, y, _] = inertia.to_cols_array_2d();
+        let minors = [x[0], x[0] * y[1] - x[1] * y[0], inertia.determinant()];
+        if minors.iter().any(|minor| *minor <= 0.0) {
+            return Err(format!("the inertia {inertia} must be positive definite"));
+        }
         not_negative("friction", self.friction)
     }
+
+    /// This, if it can be a body.
+    pub(crate) fn checked(self) -> Result<Self, String> {
+        self.check().map(|()| self)
+    }
+}
+
+/// A middling coefficient of friction, for a body whose model says nothing of friction.
+pub(crate) const FRICTION: f64 = 0.5;
+
+/// A solid ball's inertia: 2/5 m r² about every axis.
+pub(crate) fn ball(mass: f64, radius: f64) -> DMat3 {
+    DMat3::from_diagonal(DVec3::splat(0.4 * mass * radius * radius))
 }
 
 /// Why `value` cannot be `name`, if it is not a number more than 0.
