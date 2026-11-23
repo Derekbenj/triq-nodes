@@ -1,0 +1,194 @@
+//! A multirotor is differentially flat: from where it is to be, smooth through snap, and which
+//! way it is to face, the attitude, the body rates and the angular acceleration that fly it
+//! follow exactly. This is the second track's follower: it sends that, from the trajectory
+//! alone, as an [`AttitudeCommand`]'s `reference`, and as its `attitude` and `thrust` the same
+//! construction of the acceleration corrected for where the body is, by the position loops the
+//! trajectory follower has.
+//!
+//! The construction has no Euler angles in it. With `a` the acceleration, the force balance per
+//! unit of mass is a = g·down − (T/m)·b, with b the body's down axis, so (T/m)·b = g·down − a:
+//! the body's down axis is along g·down − a, and the thrust is m times its length. The right axis
+//! is along down × heading, square to both; the front completes them, right × down. So the front
+//! is as near the heading as a direction square to the down axis can be (Mellinger and Kumar,
+//! 2011). Their derivatives come of jerk, snap, the yaw rate and the yaw acceleration by the
+//! product rule, and the rates are how the axes turn into each other: about the front the right
+//! turns toward down, ω_x = ẏ·z, about the right ω_y = ż·x, and about down ω_z = ẋ·y. The
+//! angular acceleration is their derivatives, ω̇_x = ÿ·z + ẏ·ż and so on round.
+//!
+//! It is singular where g·down − a is nothing, free fall, which gives the thrust no direction,
+//! and where it lies along the heading, which leaves the front no direction square to it nearer
+//! the heading than any other: a body pitched a quarter turn along its heading. There it
+//! refuses, and sends nothing. Near them the rates grow as one over the thrust, and as one over
+//! the sine of the angle between the down axis and the heading.
+use crate::PidGains;
+use crate::follower::position::{self, Body, Position, check_trajectory};
+use glam::{DMat3, DQuat, DVec3};
+use serde::{Deserialize, Serialize};
+use triq_message_types::{AttitudeCommand, AttitudeReference, Motion, Trajectory};
+
+/// A flatness follower's settings.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct FlatnessSettings {
+    /// Kilograms.
+    pub mass: f64,
+    /// Metres per second squared.
+    pub gravity: f64,
+    /// From north, east and down position to the acceleration to make: m/s² per m, damped by
+    /// the velocity error in m/s² per m/s.
+    pub position: [PidGains; 3],
+    /// Metres: the most below the body that the down loop is asked to go to.
+    pub descent_window: f64,
+    /// Seconds a trajectory is followed for, in the time of the motions it answers, unless a
+    /// newer one comes. 0 follows it until a newer one comes.
+    pub timeout: f64,
+}
+
+impl Default for FlatnessSettings {
+    /// The trajectory follower's, for the same vehicle.
+    fn default() -> Self {
+        Self { mass: 3.5, gravity: 9.81, position: position::defaults(9.81), descent_window: 3.0, timeout: 0.5 }
+    }
+}
+
+impl FlatnessSettings {
+    /// Why these settings make no follower, if they do not.
+    pub fn check(&self) -> Result<(), String> {
+        position::check(self.mass, self.gravity, &self.position, self.descent_window)?;
+        if !(self.timeout.is_finite() && self.timeout >= 0.0) {
+            return Err(format!("timeout is {} s: it must be 0 or more", self.timeout));
+        }
+        Ok(())
+    }
+}
+
+/// The attitude, rates, angular acceleration and thrust that fly `trajectory` exactly, for a
+/// vehicle of `mass` under `gravity`; or why there are none.
+pub fn attitude_reference(trajectory: &Trajectory, mass: f64, gravity: f64) -> Result<AttitudeReference, String> {
+    check_trajectory(trajectory)?;
+    let Trajectory { acceleration, jerk, snap, yaw, yaw_rate, yaw_acceleration, .. } = *trajectory;
+    let force = Changing {
+        now: gravity * DVec3::Z - DVec3::from_array(acceleration),
+        rate: -DVec3::from_array(jerk),
+        acceleration: -DVec3::from_array(snap),
+    };
+    let Some(down) = force.unit(1e-6 * gravity) else {
+        return Err(format!("the trajectory falls freely, at {acceleration:?} m/s²: the thrust has no direction"));
+    };
+    let (sin, cos) = yaw.sin_cos();
+    let (ahead, aside) = (DVec3::new(cos, sin, 0.0), DVec3::new(-sin, cos, 0.0));
+    let heading = Changing {
+        now: ahead,
+        rate: yaw_rate * aside,
+        acceleration: yaw_acceleration * aside - yaw_rate * yaw_rate * ahead,
+    };
+    let Some(right) = down.cross(heading).unit(1e-6) else {
+        return Err(format!(
+            "the thrust for {acceleration:?} m/s² is along the heading {yaw} rad: the front has no direction"
+        ));
+    };
+    let front = right.cross(down);
+    // About each axis, how fast the next turns toward the one after, and how fast that changes.
+    let (p, p_rate) = right.turning(down);
+    let (q, q_rate) = down.turning(front);
+    let (r, r_rate) = front.turning(right);
+    let attitude = DQuat::from_mat3(&DMat3::from_cols(front.now, right.now, down.now));
+    let reference = AttitudeReference {
+        attitude: attitude.to_array(),
+        rates: [p, q, r],
+        angular_acceleration: [p_rate, q_rate, r_rate],
+        thrust: mass * force.now.length(),
+    };
+    let AttitudeReference { attitude, rates, angular_acceleration, thrust } = reference;
+    if !attitude.iter().chain(&rates).chain(&angular_acceleration).chain([&thrust]).all(|value| value.is_finite()) {
+        return Err(format!("the attitude for {trajectory:?} is {reference:?}: each must be a number"));
+    }
+    Ok(reference)
+}
+
+/// A vector, how fast it changes, and how fast that changes.
+#[derive(Debug, Clone, Copy)]
+struct Changing {
+    now: DVec3,
+    rate: DVec3,
+    acceleration: DVec3,
+}
+
+impl Changing {
+    /// Of length 1, along this; none if this is no longer than `least`. With n = |v| and u = v/n,
+    /// v = n·u gives u̇ = (v̇ − ṅu)/n and ü = (v̈ − 2ṅu̇ − n̈u)/n, where ṅ = u·v̇ and
+    /// n̈ = (|v̇|² − ṅ²)/n + u·v̈.
+    fn unit(self, least: f64) -> Option<Self> {
+        let length = self.now.length();
+        if !(length > least && length.is_finite()) {
+            return None;
+        }
+        let now = self.now / length;
+        let lengthening = now.dot(self.rate);
+        let rate = (self.rate - lengthening * now) / length;
+        let lengthening_rate =
+            (self.rate.length_squared() - lengthening * lengthening) / length + now.dot(self.acceleration);
+        let acceleration = (self.acceleration - 2.0 * lengthening * rate - lengthening_rate * now) / length;
+        Some(Self { now, rate, acceleration })
+    }
+
+    /// This × `other`, by the product rule.
+    fn cross(self, other: Self) -> Self {
+        Self {
+            now: self.now.cross(other.now),
+            rate: self.rate.cross(other.now) + self.now.cross(other.rate),
+            acceleration: self.acceleration.cross(other.now)
+                + 2.0 * self.rate.cross(other.rate)
+                + self.now.cross(other.acceleration),
+        }
+    }
+
+    /// How fast this, an axis, turns toward `other`, an axis square to it, and how fast that
+    /// changes: u̇·w, and ü·w + u̇·ẇ.
+    fn turning(self, other: Self) -> (f64, f64) {
+        (self.rate.dot(other.now), self.acceleration.dot(other.now) + self.rate.dot(other.rate))
+    }
+}
+
+/// The position loops of one vehicle's flatness follower, and the construction after them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FlatnessFollower {
+    settings: FlatnessSettings,
+    position: Position,
+}
+
+impl FlatnessFollower {
+    pub fn new(settings: FlatnessSettings) -> Result<Self, String> {
+        settings.check()?;
+        Ok(Self { position: Position::new(settings.position, settings.descent_window)?, settings })
+    }
+
+    /// Clear every loop: what each learned, and its history.
+    pub fn reset(&mut self) {
+        self.position.reset();
+    }
+
+    /// What the quaternion controller is to hold, for a body that moves as `motion` does, `dt`
+    /// seconds after the last step, to follow `trajectory`. It has the motion's time.
+    ///
+    /// A step that cannot be taken is refused with the reason, and changes nothing: a number
+    /// that is not finite, given or worked out, or a trajectory or a correction of it that is
+    /// singular.
+    pub fn step(&mut self, motion: &Motion, trajectory: &Trajectory, dt: f64) -> Result<AttitudeCommand, String> {
+        if !(dt.is_finite() && dt > 0.0) {
+            return Err(format!("dt is {dt} s: it must be more than 0"));
+        }
+        let FlatnessSettings { mass, gravity, .. } = self.settings;
+        let nominal = attitude_reference(trajectory, mass, gravity)?;
+        let body = Body::new(motion)?;
+        let mut next = self.clone();
+        let acceleration = next.position.step(body.position, body.velocity, trajectory, dt)?;
+        // The same, of the corrected acceleration, and of nothing of how it changes: the
+        // correction is not smooth, and nothing is fed forward from it.
+        let corrected =
+            Trajectory { acceleration: acceleration.to_array(), yaw: trajectory.yaw, ..Trajectory::default() };
+        let AttitudeReference { attitude, thrust, .. } = attitude_reference(&corrected, mass, gravity)?;
+        *self = next;
+        Ok(AttitudeCommand { time: motion.time, reference: nominal, attitude, thrust, valid: true })
+    }
+}
