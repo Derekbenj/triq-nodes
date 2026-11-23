@@ -1,7 +1,8 @@
 //! A body held to the ground and driven by the forces of its tyres alone, which it works out at
 //! its centre of mass: forward toward its speed, sideways to keep going where it points, and a
 //! torque toward its turn rate. Each tyre force holds only as much as its grip; past that, it
-//! slides.
+//! slides. Its turn is held to no grip: told to turn faster than its tyres can corner, it turns
+//! anyway, slides, and with both tyre forces at their limits drifts rather than settling.
 use crate::{Actuation, Blueprint, Freedom, Motion, Shape, Wrench, positive};
 use glam::{DMat3, DVec3};
 use serde::{Deserialize, Serialize};
@@ -14,18 +15,21 @@ pub struct Settings {
     pub mass: f64,
     /// Kilogram square metres, about down.
     pub yaw_inertia: f64,
-    /// The most its tyres push it forward or back, and sideways, in metres per second squared:
-    /// more than that and they slip.
+    /// Metres per second squared: the most its tyres push it forward or back. Asked for more,
+    /// they spin or lock.
     pub grip_forward: f64,
+    /// Metres per second squared: the most its tyres push it sideways. Asked for more, it slides.
     pub grip_sideways: f64,
-    /// Seconds: it closes on its speed, and on its turn rate, at the difference over these.
+    /// Seconds: the time constant with which its speed closes on the speed it is told.
     pub speed_time: f64,
+    /// Seconds: the time constant with which its turn closes on the turn rate it is told.
     pub turn_time: f64,
     /// Its length, width and height in metres: it collides as a box this size.
     pub size: [f64; 3],
 }
 
 impl Default for Settings {
+    /// A small wheeled robot, made up here: nothing in the reference drives on wheels.
     fn default() -> Self {
         Self {
             mass: 10.0,
@@ -70,10 +74,12 @@ pub fn blueprint(settings: &Settings) -> Result<Blueprint, String> {
     .checked()
 }
 
-/// The force of its tyres and the torque that turns it, for a step of `dt`, or what brakes it
-/// and stops its turning if it has heard nothing lately.
+/// The force of its tyres and the torque that turns it, held over a step of `dt`, or what brakes
+/// it and stops its turning if it has heard nothing lately. A command with a part that is not a
+/// number is no command.
 pub fn drive(settings: &Settings, motion: &Motion, command: Option<&Command>, dt: f64) -> Actuation {
-    let Command { speed, turn_rate } = command.copied().unwrap_or_default();
+    let finite = |command: &&Command| command.speed.is_finite() && command.turn_rate.is_finite();
+    let Command { speed, turn_rate } = command.filter(finite).copied().unwrap_or_default();
     let mass = settings.mass;
     let own = motion.attitude.inverse() * motion.velocity;
     let (forward, sideways, yaw_rate) = (own.x, own.y, motion.rates.z);
@@ -83,12 +89,23 @@ pub fn drive(settings: &Settings, motion: &Motion, command: Option<&Command>, dt
     let slip = if dt > 0.0 { sideways / dt } else { 0.0 };
     Actuation::Wrench(Wrench {
         force: DVec3::new(
-            within(mass * (speed - forward) / settings.speed_time, mass * settings.grip_forward),
+            within(mass * (speed - forward) * closing(dt, settings.speed_time), mass * settings.grip_forward),
             within(mass * (yaw_rate * forward - slip), mass * settings.grip_sideways),
             0.0,
         ),
-        torque: DVec3::new(0.0, 0.0, settings.yaw_inertia * (turn_rate - yaw_rate) / settings.turn_time),
+        torque: DVec3::new(0.0, 0.0, settings.yaw_inertia * (turn_rate - yaw_rate) * closing(dt, settings.turn_time)),
     })
+}
+
+/// How much of a gap to close in a second, held over a step of `dt`, for a first-order lag with
+/// `time_constant` to close as it would: (1 − e^(−dt/τ)) / dt.
+///
+/// A speed x told x* follows ẋ = (x* − x) / τ, which after a step leaves x* − x times e^(−dt/τ)
+/// of the gap. A push held over the step moves x by its rate times dt, so a rate of
+/// (x* − x)(1 − e^(−dt/τ)) / dt lands it there whatever τ is, without overshoot. As dt / τ goes
+/// to 0 this is 1/τ, which a step of no time, or less, is given.
+fn closing(dt: f64, time_constant: f64) -> f64 {
+    if dt > 0.0 { (1.0 - (-dt / time_constant).exp()) / dt } else { 1.0 / time_constant }
 }
 
 /// `value`, held to no more than `limit` either way.
