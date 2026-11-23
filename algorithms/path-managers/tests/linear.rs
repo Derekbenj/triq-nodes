@@ -105,7 +105,7 @@ fn from_2_9_to_minus_2_9_it_turns_the_short_way() {
         let leg = LinearLeg::new(at([0.0; 3], side * 2.9), at([3.0, -4.0, 0.0], -side * 2.9), 1.0, 2.0).unwrap();
         close(leg.sample(leg.duration()).unwrap().yaw, side * (TAU - 2.9));
         for step in 0..=100 {
-            let sample = leg.sample(leg.duration() * f64::from(step) / 100.0).unwrap();
+            let sample = leg.sample(leg.duration() * (f64::from(step) / 100.0)).unwrap();
             let turned = side * (sample.yaw - side * 2.9);
             assert!((0.0..=TAU - 5.8 + 1e-12).contains(&turned), "{sample:?}");
             assert!(side * sample.yaw_rate > 0.0, "{sample:?}");

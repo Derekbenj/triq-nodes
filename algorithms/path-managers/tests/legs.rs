@@ -96,8 +96,9 @@ fn rates_are_derivatives(duration: f64, sample: impl Fn(f64) -> Trajectory, join
 /// reports jumps between neighbouring samples by more than its rate allows.
 fn keeps_limits(duration: f64, sample: impl Fn(f64) -> Trajectory, max_speed: f64, max_acceleration: f64) {
     const STEPS: u32 = 2000;
+    // Rounding must not take the last past the end, where a linear leg cannot be sampled.
     let samples: Vec<Trajectory> =
-        (0..=STEPS).map(|step| sample(duration * f64::from(step) / f64::from(STEPS))).collect();
+        (0..=STEPS).map(|step| sample((duration * f64::from(step) / f64::from(STEPS)).min(duration))).collect();
     for sample in &samples {
         assert!(length(sample.velocity) <= max_speed * (1.0 + 1e-12), "{sample:?}");
         assert!(length(sample.acceleration) <= max_acceleration * (1.0 + 1e-12), "{sample:?}");

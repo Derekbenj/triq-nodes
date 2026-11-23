@@ -11,8 +11,14 @@
 //! | --- | --- | --- |
 //! | `pose.rs` | [`Pose`], [`nearest_heading`], [`Error`] | where a leg starts and ends, and the short way to a heading |
 //! | `quintic.rs` | [`QuinticLeg`] | rest to rest along a straight line, by ROScopter's smoothstep |
+//! | `linear.rs` | [`LinearLeg`] | a straight line at constant acceleration between two speeds |
+//! | `trapezoidal.rs` | [`TrapezoidalLeg`] | rest to rest at a speed and an acceleration limit: speed up, cruise, slow down |
+mod linear;
 mod pose;
 mod quintic;
+mod trapezoidal;
 
+pub use linear::LinearLeg;
 pub use pose::{Error, Pose, nearest_heading};
 pub use quintic::QuinticLeg;
+pub use trapezoidal::TrapezoidalLeg;
