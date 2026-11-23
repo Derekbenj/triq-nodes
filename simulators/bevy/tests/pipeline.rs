@@ -317,7 +317,7 @@ fn a_body_that_a_world_lists_is_drawn_and_goes_when_it_is_no_longer_listed() -> 
     remote.spawn(CAMERA, "eye", Placement::Dedicated, json!({ "width": 64, "height": 48, "hz": 60.0 }))?;
     triq::connect(&format!("{bevy}/eye/image"), &format!("{here}/physics/image"))?;
     triq::connect(&format!("{here}/physics/bodies"), &format!("{bevy}/{BODIES}/bodies"))?;
-    let colour = bodies::parts(shapes::BALL, 3.0).iter().find(|part| part.name == "ball").expect("a ball").colour;
+    let colour = bodies::parts(shapes::BALL).iter().find(|part| part.name == "ball").expect("a ball").colour;
     let before = fresh(&watch.image);
     assert!(showing(&before, colour) < 0.05, "the scene has the ball's colour already");
 
@@ -330,10 +330,17 @@ fn a_body_that_a_world_lists_is_drawn_and_goes_when_it_is_no_longer_listed() -> 
     let picture = Path::new(env!("CARGO_TARGET_TMPDIR")).join("bevy-ball.png");
     image::save_buffer(&picture, &seen, 64, 48, image::ExtendedColorType::Rgba8)?;
 
-    // The world has no bodies now, and the ball is gone from the picture.
+    // The world has no bodies now, and the ball is gone from the picture. It goes because the
+    // list says so, well within the second after which a world that says nothing is forgotten.
+    let emptied = Instant::now();
     wait_for("the ball to go", || {
         watch.bodies.send_slice_with(&[], World { time: 0.1 }).expect("send the bodies");
         Some(fresh(&watch.image)).filter(|pixels| showing(pixels, colour) < 0.05)
     });
+    assert!(
+        emptied.elapsed() < Duration::from_millis(700),
+        "the ball went {:?} after the empty list",
+        emptied.elapsed()
+    );
     Ok(())
 }
