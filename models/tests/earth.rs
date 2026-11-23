@@ -147,10 +147,22 @@ fn a_place_above_the_origin_is_up_by_its_height() -> Result<(), String> {
 }
 
 #[test]
+fn an_origin_is_a_place() {
+    let origin = Origin::default();
+    assert_eq!(Place::from(origin), place(origin.latitude, origin.longitude, origin.altitude));
+}
+
+#[test]
 fn the_origin_is_at_the_origin() -> Result<(), String> {
     let origin = Origin::default();
-    assert_eq!(origin.place(DVec3::ZERO)?, place(origin.latitude, origin.longitude, origin.altitude));
+    assert_eq!(origin.place(DVec3::ZERO)?, Place::from(origin));
     Ok(())
+}
+
+#[test]
+fn an_origin_with_a_setting_it_does_not_know_is_refused() {
+    let misspelled = MapDeserializer::<_, ValueError>::new([("altitud", 10.0)].into_iter());
+    assert!(Origin::deserialize(misspelled).is_err());
 }
 
 #[test]
@@ -238,6 +250,49 @@ fn a_place_that_is_not_on_the_earth_is_refused() {
     ] {
         assert!(Origin::default().position(place).is_err(), "{place:?}");
     }
+}
+
+#[test]
+fn an_origin_is_from_a_kilometre_below_sea_level_to_11_km_up() {
+    // Where both the standard air and the magnetic model hold. At -6 378 137 m the parallel
+    // through the origin would have no radius at all.
+    for altitude in [-1000.5, 11_000.5, -6_378_137.0, 1e300] {
+        let origin = origin(40.0, -111.0, altitude);
+        assert!(origin.check().is_err(), "{altitude} m");
+        assert!(origin.place(DVec3::new(10.0, 10.0, 0.0)).is_err(), "{altitude} m");
+        assert!(origin.position(place(40.0, -111.0, 0.0)).is_err(), "{altitude} m");
+    }
+    assert_eq!(origin(40.0, -111.0, -1000.0).check(), Ok(()));
+    assert_eq!(origin(40.0, -111.0, 11_000.0).check(), Ok(()));
+}
+
+#[test]
+fn a_place_is_from_a_kilometre_below_sea_level_to_850_km_up() {
+    // The heights the magnetic model holds for. A position further down or up has no place.
+    let origin = Origin::default();
+    for altitude in [-1000.5, 850_000.5] {
+        assert!(origin.place(DVec3::new(0.0, 0.0, origin.altitude - altitude)).is_err(), "{altitude} m");
+        assert!(origin.position(place(origin.latitude, origin.longitude, altitude)).is_err(), "{altitude} m");
+    }
+    assert!(origin.place(DVec3::new(0.0, 0.0, -f64::MAX)).is_err());
+    for altitude in [-1000.0, 850_000.0] {
+        assert!(origin.place(DVec3::new(0.0, 0.0, origin.altitude - altitude)).is_ok(), "{altitude} m");
+        assert!(origin.position(place(origin.latitude, origin.longitude, altitude)).is_ok(), "{altitude} m");
+    }
+}
+
+#[test]
+fn a_position_more_than_half_way_round_the_parallel_is_refused() -> Result<(), String> {
+    // At 80° the parallel through the origin has a radius of N cos 80° = 1 111 km, and half way
+    // round it is 3 491 km. Further than that east is nearer west, and would not come back.
+    let origin = origin(80.0, 0.0, 0.0);
+    for east in [3.6e6, -3.6e6] {
+        assert!(origin.place(DVec3::new(0.0, east, 0.0)).is_err(), "{east} m east");
+    }
+    let position = DVec3::new(0.0, 3.4e6, 0.0);
+    let back = origin.position(origin.place(position)?)?;
+    assert!((back - position).length() < 1e-6, "{position} came back as {back}");
+    Ok(())
 }
 
 #[test]
