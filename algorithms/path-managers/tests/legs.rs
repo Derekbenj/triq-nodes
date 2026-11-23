@@ -1,7 +1,7 @@
 //! Every kind of leg, over many pseudo-random ones: it starts and ends where it was told, each
 //! of its rates is the derivative of what it is the rate of, and it keeps its limits.
 use triq_algorithm_path_managers::{
-    Error, LinearLeg, Pose, QuinticLeg, QuinticTransition, TrapezoidalLeg, nearest_heading,
+    Error, LinearLeg, Pose, QuinticLeg, QuinticTransition, SplineLeg, SplineLimits, TrapezoidalLeg, nearest_heading,
 };
 use triq_message_types::Trajectory;
 
@@ -247,6 +247,61 @@ fn quintic_transitions() {
         ends_at_rest(last);
         rates_are_derivatives(leg.duration(), sample, &[], false);
         keeps_limits(leg.duration(), sample, max_speed, max_acceleration);
+    }
+    assert!(accelerating_found > 10, "{accelerating_found} accelerating starts found a duration");
+}
+
+#[test]
+fn spline_legs() {
+    let mut random = Random(5);
+    let mut accelerating_found = 0;
+    for number in 0..LEGS {
+        let (from, finish) = (random.pose(), random.pose());
+        let (max_speed, max_acceleration) = (random.between(0.5, 5.0), random.between(0.5, 5.0));
+        let limits = SplineLimits {
+            max_jerk: random.between(0.5, 20.0),
+            max_snap: random.between(0.5, 100.0),
+            max_yaw_rate: random.between(0.2, 2.0),
+            max_yaw_acceleration: random.between(0.2, 2.0),
+        };
+        // A third start at rest, a third moving, and a third moving and accelerating through
+        // snap, which, as for a transition, may leave no duration that keeps the limits.
+        let (moving, accelerating) = (number % 3 != 0, number % 3 == 2);
+        let mut start = Trajectory { position: from.position, yaw: from.yaw, ..Trajectory::default() };
+        if moving {
+            start.velocity = random.vector(0.8 * max_speed);
+            start.yaw_rate = random.between(-0.5, 0.5) * limits.max_yaw_rate;
+        }
+        if accelerating {
+            start.acceleration = random.vector(0.3 * max_acceleration);
+            start.jerk = random.vector(0.3 * limits.max_jerk);
+            start.snap = random.vector(0.3 * limits.max_snap);
+            start.yaw_acceleration = random.between(-0.3, 0.3) * limits.max_yaw_acceleration;
+        }
+        let leg = match SplineLeg::new(start, finish, max_speed, max_acceleration, limits) {
+            Ok(leg) => leg,
+            Err(Error::NoDuration) if accelerating => continue,
+            Err(error) => panic!("{error}: from {start:?} to {finish:?} within {limits:?}"),
+        };
+        accelerating_found += usize::from(accelerating);
+        let sample = |time: f64| leg.sample(time).unwrap();
+        let (first, last) = (sample(0.0), sample(leg.duration()));
+        ends_where_told(from, finish, first, last);
+        leaves_as_it_was_moving(start, first);
+        for axis in 0..3 {
+            assert!((first.jerk[axis] - start.jerk[axis]).abs() <= 1e-12 * (1.0 + start.jerk[axis].abs()));
+            assert!((first.snap[axis] - start.snap[axis]).abs() <= 1e-12 * (1.0 + start.snap[axis].abs()));
+        }
+        ends_at_rest(last);
+        rates_are_derivatives(leg.duration(), sample, &[], true);
+        keeps_limits(leg.duration(), sample, max_speed, max_acceleration);
+        for step in 0..=2000 {
+            let at = sample(leg.duration() * f64::from(step) / 2000.0);
+            assert!(length(at.jerk) <= limits.max_jerk * (1.0 + 1e-12), "{at:?}");
+            assert!(length(at.snap) <= limits.max_snap * (1.0 + 1e-12), "{at:?}");
+            assert!(at.yaw_rate.abs() <= limits.max_yaw_rate * (1.0 + 1e-12), "{at:?}");
+            assert!(at.yaw_acceleration.abs() <= limits.max_yaw_acceleration * (1.0 + 1e-12), "{at:?}");
+        }
     }
     assert!(accelerating_found > 10, "{accelerating_found} accelerating starts found a duration");
 }
