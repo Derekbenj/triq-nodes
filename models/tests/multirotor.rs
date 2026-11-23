@@ -171,6 +171,17 @@ fn a_state_starts_with_every_one_of_its_rotors_stopped() {
 }
 
 #[test]
+fn settings_read_back_from_the_json_they_are_shown_as_are_the_same() {
+    // A runtime shows a node's settings as JSON, and a tool sends them back as it read them. A
+    // number that came back one step of rounding away would count as a change, and a body made
+    // again for it. The workspace asks serde_json for numbers that survive the round trip.
+    let settings = Settings::default();
+    let shown = serde_json::to_string(&settings).unwrap();
+    let read_back: Settings = serde_json::from_str(&shown).unwrap();
+    assert_eq!(read_back, settings, "{shown}");
+}
+
+#[test]
 fn settings_arrive_as_json_and_what_is_left_out_keeps_its_default() {
     let json = r#"{ "mass": 2.0, "rotors": [
         { "position": [0.2, 0.2, 0], "spin": -1 }, { "position": [-0.2, 0.2, 0], "spin": 1 },

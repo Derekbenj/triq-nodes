@@ -1,6 +1,6 @@
 [package]
 name = "triq-simulator-bevy"
-description = "A Bevy scene whose rig and cameras are triq nodes"
+description = "A Bevy scene whose rig and cameras are triq nodes, and that draws the bodies of physics worlds"
 edition.workspace = true
 version.workspace = true
 license.workspace = true
@@ -46,6 +46,10 @@ required-features = ["engine"]
 
 [[test]]
 name = "shared"
+required-features = ["engine"]
+
+[[test]]
+name = "bodies"
 required-features = ["engine"]
 
 [[test]]
