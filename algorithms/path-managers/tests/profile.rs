@@ -88,6 +88,18 @@ fn a_leg_lasts_is_sampled_and_ends_as_the_leg_it_is() {
 }
 
 #[test]
+fn a_turn_too_small_to_time_is_no_turn_for_any_profile() {
+    // Once, 1e-300 rad gave the spline NoDuration and 1e-310 rad the trapezoid NotFinite.
+    for yaw in [1e-300, 1e-310] {
+        for profile in [Profile::Quintic, Profile::Trapezoidal, Profile::Spline(SplineLimits::default())] {
+            let leg = Leg::new(profile, Pose::default(), Pose { yaw, ..Pose::default() }, limits()).unwrap();
+            assert_eq!(leg.duration(), 0.0, "{profile:?} turning {yaw}");
+            assert_eq!(leg.finish(), Pose::default());
+        }
+    }
+}
+
+#[test]
 fn what_a_leg_cannot_be_made_of_is_refused_as_its_kind_refuses_it() {
     let slow = Limits { max_speed: 0.0, ..limits() };
     assert_eq!(

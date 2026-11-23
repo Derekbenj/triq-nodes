@@ -189,7 +189,7 @@ fn with_nowhere_to_go_it_takes_no_time() {
 
 #[test]
 fn a_length_too_small_for_its_positions_to_hold_takes_no_time_and_one_just_larger_keeps_its_limits() {
-    // A metre from the origin, positions are 1.2e-10 m apart. A line of a few of those has no
+    // A thousand kilometres out, positions are 1.2e-10 m apart. A line of a few of those has no
     // positions along it: no line. One of a micrometre is a line, and its acceleration is held.
     let start = at([1e6, 0.0, 0.0], 0.0);
     let none = TrapezoidalLeg::new(start, at([1e6 + 3e-10, 0.0, 0.0], 0.0), moving(3.0, 2.0)).unwrap();

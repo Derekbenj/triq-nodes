@@ -214,7 +214,7 @@ fn with_nowhere_to_go_and_whole_turns_to_make_it_takes_no_time() {
 
 #[test]
 fn a_length_too_small_for_its_positions_to_hold_is_no_length() {
-    // A metre from the origin, positions are 1.2e-10 m apart: a line of a few of those has no
+    // A thousand kilometres out, positions are 1.2e-10 m apart: a line of a few of those has no
     // positions along it, and is no line. It takes no time and ends exactly where it was told.
     let start = at([1e6, 0.0, 0.0], 0.0);
     let finish = at([1e6 + 3e-10, 0.0, 0.0], 0.0);
@@ -233,6 +233,27 @@ fn a_length_too_small_for_its_positions_to_hold_is_no_length() {
     let halfway = turning.sample(turning.duration() / 2.0).unwrap();
     assert_eq!((halfway.position, halfway.velocity, halfway.acceleration), (start.position, [0.0; 3], [0.0; 3]));
     assert_eq!(turning.sample(turning.duration()).unwrap(), rest(at([1e6 + 3e-10, 0.0, 0.0], 1.0)));
+}
+
+#[test]
+fn a_line_or_a_turn_too_small_to_hold_or_to_time_is_none() {
+    // A thousand kilometres out, positions are 2⁻³³ m apart, and 4ε times there is 7.6 of those:
+    // a line of 7 is none, and of 8 is a line.
+    let step = 2f64.powi(-33);
+    let start = at([1e6, 0.0, 0.0], 0.0);
+    let seven = QuinticLeg::new(start, at([1e6 + 7.0 * step, 0.0, 0.0], 0.0), moving(3.0, 2.0)).unwrap();
+    assert_eq!(seven.duration(), 0.0);
+    let eight = QuinticLeg::new(start, at([1e6 + 8.0 * step, 0.0, 0.0], 0.0), moving(3.0, 2.0)).unwrap();
+    assert!(eight.duration() > 0.0);
+    // Near nothing, a turn of a trillionth of a radian is too small to time: 5e-13 rad is none and
+    // 2e-12 is a turn. So are turns of 1e-300 and 1e-310 rad, which would time to nothing.
+    let limits = Limits { max_yaw_rate: 0.5, max_yaw_acceleration: 0.5, ..moving(3.0, 2.0) };
+    for (yaw, turns) in [(5e-13, false), (2e-12, true), (1e-300, false), (1e-310, false)] {
+        let leg = QuinticLeg::new(Pose::default(), at([0.0; 3], yaw), limits).unwrap();
+        assert_eq!(leg.duration() > 0.0, turns, "{yaw}");
+        let middle = leg.sample(leg.duration() / 2.0).unwrap();
+        assert!(middle.yaw.is_finite() && middle.yaw_rate.is_finite() && middle.yaw_acceleration.is_finite());
+    }
 }
 
 #[test]
