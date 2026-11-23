@@ -140,10 +140,26 @@ the product rule, and the rates are how the axes turn into each other: about the
 turns toward down, ω_x = ẏ·z; ω_y = ż·x; ω_z = ẋ·y. The angular acceleration is their
 derivatives, ω̇_x = ÿ·z + ẏ·ż and so on round.
 
-That, of the trajectory alone, is `reference`. `attitude` and `thrust` are the same construction of
-the acceleration the position loops correct (the trajectory follower's loops), with nothing of how
-the correction changes: it is not smooth, and nothing is fed forward from it. Before it is built,
-that corrected force is held two ways:
+That, of the trajectory, is `reference`. `attitude` and `thrust` are the same construction of the
+acceleration the position loops correct (the trajectory follower's loops), with nothing of how the
+correction changes: it is not smooth, and nothing is fed forward from it.
+
+A vehicle is one of two kinds, as `max_tilt` says:
+
+- **Kept upright**, with a tilt limit, the default. Whatever the trajectory asks, the vehicle is kept
+  upright and given what it can make. The trajectory's own force is floored at `min_lift` g upward
+  before the reference is built, so the reference is an attitude the vehicle can hold and turns at
+  rates it can make, which grow as one over the thrust. While the floor holds, the reference's
+  rates and angular acceleration are the floored force's: the upward parts of the jerk and the
+  snap do not reach them, and where the floor comes and goes they step. Nothing is refused for
+  asking too little thrust: the body keeps its least lift, falls behind, and catches up when the
+  trajectory slows. A trajectory whose own thrust does not point up is refused, by name.
+- **Flown as told**, with `max_tilt` null, for a vehicle meant to turn over. The reference is the
+  trajectory's own, unfloored, so that a loop's attitude never jumps where its thrust passes level,
+  and a trajectory asking for less thrust than `min_lift` of the weight is refused, by name: such a
+  vehicle must be given what it can fly.
+
+Before what it aims at is built, the corrected force is held two ways:
 
 - Where the trajectory's own thrust points up, at least `min_lift` g of the corrected force is
   kept upward, as flightstack's geometric follower keeps it. A body that has fallen behind a dive
@@ -157,10 +173,10 @@ that corrected force is held two ways:
 
 The construction is singular in free fall, where the thrust has no direction, and where the thrust
 lies along the heading, a body pitched a quarter turn along it, where no front square to the
-thrust is nearer the heading than any other. The follower refuses a trajectory that asks for less
-thrust than `min_thrust`, which the vehicle makes no less than anyway, and so keeps well away from
-free fall (the function alone refuses within 10⁻⁶ g of it); it refuses within 10⁻⁶ rad of the
-thrust along the heading. It sends nothing then. Near the second the rates grow as one over the
+thrust is nearer the heading than any other. Kept upright, the follower never comes near free fall,
+as the floor holds the force at least `min_lift` g up; flown as told, it refuses a trajectory below
+the least lift; the function alone refuses within 10⁻⁶ g of it. Within 10⁻⁶ rad of the thrust
+along the heading it refuses, and sends nothing. Near the second the rates grow as one over the
 sine of the angle between the down axis and the heading, and a loop along the heading turns the
 attitude a half turn about down as it passes. Upside down is not singular: 2 g down is a body
 rolled a half turn, still facing the heading.
@@ -267,14 +283,14 @@ vehicle with other limits gives its loops its own.
 | `mass`, `gravity` | 3.5 kg, 9.81 m/s² | as the trajectory follower's |
 | `position` | as the trajectory follower's | north, east, down |
 | `descent_window` | 3 m | as the trajectory follower's |
-| `min_lift` | 0.4 g, more than 0 and no more than 1 | the least of the corrected force kept upward, where the trajectory's own thrust points up |
-| `max_tilt` | 25° in radians, more than 0 and less than π/2; `null` for none | the most the corrected force leans from upright |
-| `min_thrust` | 21.13 N | the least thrust the vehicle makes: a trajectory asking for less is refused |
+| `min_lift` | 0.4/0.65 = 0.615 g, more than 0 and no more than 1 | the least lift asked for, in g of the weight: the vehicle's least thrust over its weight |
+| `max_tilt` | 25° in radians, more than 0 and less than π/2; `null` for none | the most the corrected force leans from upright: kept upright, or, `null`, flown as told |
 | `timeout` | 0.5 s | as the trajectory follower's |
 
 It has no heading loop: the heading is in the attitude, and the quaternion controller holds it.
-`max_tilt` and `min_thrust` are the quaternion controller's defaults; a vehicle meant to turn over
-gives both followers and controller none of either.
+`max_tilt` is the quaternion controller's default, and `min_lift` its least thrust, 0.4 of the
+throttle where 0.65 hovers, over the weight; the controller holds the thrust it sends to its own
+limits. A vehicle meant to turn over gives the follower and the controller no tilt limit.
 
 ### `controller_quaternion`
 
@@ -348,11 +364,12 @@ across at 0.5 rad/s, 0.31 at 1 rad/s.
 | the same eight with no air | 0.18 m | 0.0004 m | see below |
 | a half turn in place | 4 mm off | 3 mm | 1 cm: no torque about down asked is more than the rotors make |
 | 20 m north-east while turning to face south | tilts 35.5° at most | 27.3° | 40° and 30°: a box of 25° by 25° is 33.4° diagonally, a cone 25° |
-| a dive at 7 m/s² it cannot keep up with, the follower told no least thrust | | level, 1.14 m behind at most | 1° and 1.5 m; with no floor and no limits it turns over, 179.6° |
+| a dive at 7 m/s² it cannot keep up with, on the defaults | | level, 1.14 m above at most, within 5 cm by 3.9 s | 1°, 1.5 m, within 5 cm after 7 s; with no floor on the correction and no limits it turns over, 179.6° |
+| a metre down at the path legs' default limits, 5 m/s², on the defaults | | 8.9 cm off at most, below the end at 1.5 s; within 5 cm by 2.2 s | 12 cm, and 5 cm after 2.5 s: the legs ask for more than the vehicle makes either way |
 | upside down, 20 m up | | falls 5.4 m, level in 1.3 s | 7 m, 2 s |
 | tumbling at 720°/s about (1, 2, −2)/3 | | tilts 35.2° at most, climbs 0.54 m, 1.04 m away | 40°, 1 m, 1.5 m; still within 4 s |
 | the same about (1, 0, 1)/√2 | | 33.0°, 0.04 m, 0.81 m | the same |
-| a loop of 3 m at 3 rad/s across the heading, in still air | | within 0.23 m, through upside down | 0.3 m |
+| a loop of 3 m at 3 rad/s across the heading, in still air | | within 0.29 m, through upside down | 0.3 m |
 | a flip through 90° of pitch, the controller alone | refused at 90° | within 0.065 rad of the flip, falls 5.6 m | 0.1 rad, 7 m |
 
 On the same smooth trajectory the quaternion track follows more closely than the cascade track, but
@@ -604,11 +621,17 @@ right over (179.6°), and with the controller's it is pushed one way and the oth
 follower built the target for; this follower knows the heading, and holds the tilt on the force,
 keeping the upward part and building the frame from what is left and the trajectory's yaw.
 
-**The least thrust.** The function refuses only within 10⁻⁶ g of free fall, where a millimetre a
-second squared away with 0.5 m/s³ of jerk would ask for 500 rad/s. The follower refuses what asks
-for less thrust than the vehicle's least, `min_thrust`. A trajectory the vehicle can fly is never
-near free fall. The two meet on the dive above: a follower that knows the vehicle's least thrust
-refuses it, and the floor is for whatever else leaves the body behind.
+**The reference is floored, kept upright.** flightstack's reference (`flatness.rs:59-63`) and
+Mellinger and Kumar's are the trajectory's own, whatever it asks. Near free fall their rates grow
+as one over the thrust: a millimetre a second squared from it, with 0.5 m/s³ of jerk, asks for
+500 rad/s. And a trajectory may ask for less thrust than the vehicle makes: the reference vehicle
+sinks at no more than g − 21.13/3.5 = 3.77 m/s², and the path legs' default limit is 5 m/s², so the
+last metre of a landing asks for 16.8 N. Refused, it would leave the follower silent and the body
+with its rotors stopped. Kept upright, the trajectory's own force is floored at the least lift
+before the reference is built, with its upward jerk and snap dropped while the floor holds: the
+reference is always one the vehicle can fly, and that metre is flown, a little behind. Flown as
+told, the reference is the trajectory's own, as theirs is, and what asks for less than the least
+lift is refused.
 
 **The heading's second derivative.** ψ̈·aside − ψ̇²·ahead. Crossed with down, the second part lies
 along down × heading itself, and making that unit length takes away exactly what is along it, so it
