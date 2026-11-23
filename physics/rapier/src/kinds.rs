@@ -38,6 +38,13 @@ pub trait Kind: 'static {
     /// What a body of these settings is, and what its model remembers at the start, or why
     /// they cannot be a body.
     fn make(settings: &Self::Model) -> Result<(Blueprint, Self::Memory), String>;
+    /// What its model remembers once its settings change while it moves on: from what it
+    /// remembered, what fits the new settings, and the rest as at the `start`. Unless a kind says
+    /// otherwise, all of it is as at the start.
+    fn carry(remembered: &Self::Memory, start: Self::Memory) -> Self::Memory {
+        let _ = remembered;
+        start
+    }
     /// Take what came on its inputs since the last step, as heard at `step`.
     fn hear(ports: &Self::Ports, heard: &mut Self::Heard, step: u64) -> triq::Result;
     /// What its model asks of the world for the next step of `dt`, moving as `motion` says,
@@ -170,7 +177,7 @@ impl<K: Kind> Node<K> {
     ///
     /// A node with no body has one made at its start. A new start puts it there at rest, with its
     /// model's memory as it starts. New settings for the model make it again where it is,
-    /// moving as it is, with its model's memory as it starts.
+    /// moving as it is, with what its model remembered that still fits.
     fn settle(&mut self, settings: Settings<K::Model>, world: &mut World) -> Result<(), String> {
         settings.check()?;
         let (blueprint, memory) = K::make(&settings.model)?;
@@ -188,9 +195,9 @@ impl<K: Kind> Node<K> {
                 }
                 if moved {
                     world.place(*handle, settings.start());
-                }
-                if moved || remodelled {
                     *remembered = memory;
+                } else if remodelled {
+                    *remembered = K::carry(remembered, memory);
                 }
             }
         }

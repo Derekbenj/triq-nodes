@@ -39,6 +39,15 @@ impl Kind for Multirotor {
         Ok((model::blueprint(settings)?, model::State::new(settings)?))
     }
 
+    /// Its rotors keep turning as they were, if it has as many as before: how fast they turn is
+    /// part of how it moves.
+    fn carry(remembered: &model::State, mut start: model::State) -> model::State {
+        if remembered.speeds.len() == start.speeds.len() {
+            start.speeds.clone_from(&remembered.speeds);
+        }
+        start
+    }
+
     fn hear(ports: &MultirotorPorts, heard: &mut Heard, step: u64) -> triq::Result {
         heard.wrench.listen(&ports.wrench, step)?;
         heard.rotors.listen(&ports.rotors, step)
