@@ -318,6 +318,21 @@ fn in_flight_its_wrench_is_the_airs_and_its_propellers_with_the_air_along_its_sh
 }
 
 #[test]
+fn going_backward_under_power_its_propeller_meets_the_air_from_behind() {
+    // Tail first at 10 m/s at full throttle: the air comes along the shaft at −10 m/s, and the
+    // propeller pushes 47.01 N, not the 49.57 N it would with the air from ahead.
+    let settings = Settings::default();
+    let backward = Motion { velocity: DVec3::new(-10.0, 0.0, 0.0), ..Motion::default() };
+    let full = Command { throttle: 1.0, ..Command::default() };
+    let made =
+        wrench_of(fixed_wing::step(&settings, &mut State::new(&settings).unwrap(), &backward, Some(&full), 0.01));
+    let of_air = aerodynamics::wrench(&settings, backward.velocity, DVec3::ZERO, &CENTRED);
+    let thrust = made.force.x - of_air.force.x;
+    assert!((thrust - propeller::at(&settings, 1.0, -10.0).thrust).abs() < 1e-9, "{thrust}");
+    assert!((thrust - 47.01).abs() < 0.005, "{thrust}");
+}
+
+#[test]
 fn nothing_it_meets_makes_a_wrench_or_a_surface_that_is_not_a_number() {
     let settings = Settings::default();
     let mut state = State::new(&settings).unwrap();

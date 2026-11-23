@@ -126,3 +126,18 @@ fn a_speed_that_is_no_root_is_no_speed() {
     let made = propeller::at(&Settings::default(), -1.0, 0.0);
     assert_eq!(made, Propeller { speed: 0.0, thrust: 0.0, torque: 0.0 });
 }
+
+#[test]
+fn with_the_air_from_behind_the_advance_ratio_is_negative() {
+    // Going backward at 10 m/s at full throttle, the air meets the propeller at −10 m/s along its
+    // shaft: b = K_Q² / R + ρ D⁴ C_Q1 (−10) / 2π = 0.0073756 and c = ρ D³ C_Q2 100 − K_Q 24 / R + K_Q I₀
+    // = −9.7999, so it turns at 1078.6 rad/s and pushes 47.01 N, where with the air from ahead at
+    // 10 m/s it would turn at 1176.1 rad/s and push 49.57 N.
+    let settings = Settings::default();
+    let behind = propeller::at(&settings, 1.0, -10.0);
+    assert!((behind.speed - 1078.6).abs() < 0.05 && (behind.thrust - 47.01).abs() < 0.005, "{behind:?}");
+    let (pushed, taken) = fitted(behind.speed, -10.0);
+    assert!((behind.thrust - pushed).abs() < 1e-9 && (motor(behind.speed, 1.0) - taken).abs() < 1e-9);
+    let ahead = propeller::at(&settings, 1.0, 10.0);
+    assert!((ahead.speed - 1176.1).abs() < 0.05 && (ahead.thrust - 49.57).abs() < 0.005, "{ahead:?}");
+}

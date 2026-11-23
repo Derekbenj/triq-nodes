@@ -271,6 +271,36 @@ fn each_rate_adds_what_its_coefficients_say_and_damps_its_own_turn() {
 }
 
 #[test]
+fn the_terms_the_anaconda_has_at_zero_each_enter_where_their_coefficient_says() {
+    // C_Y0, C_l0 and C_n0, C_Dq, C_Yp and C_Yr are all 0 for the Anaconda. Given each a value, level
+    // at 20 m/s: ½ρV²S = 131.8928 N, and a rate's term is its coefficient times b p / 2V.
+    let mut settings = Settings::default();
+    settings.side.zero = 0.01;
+    settings.roll.zero = 0.02;
+    settings.yaw.zero = -0.03;
+    settings.drag.pitch_rate = 0.4;
+    settings.side.roll_rate = 0.05;
+    settings.side.yaw_rate = 0.07;
+    let air = DVec3::new(20.0, 0.0, 0.0);
+    let made = |rates: DVec3| aerodynamics::wrench(&settings, air, rates, &CENTRED);
+    let still = made(DVec3::ZERO);
+    let pressure = per_coefficient(20.0);
+    assert!((still.force.y - pressure * 0.01).abs() < 1e-12, "{}", still.force);
+    let expected = DVec3::new(pressure * 2.08 * 0.02, pressure * 0.235 * 0.135, pressure * 2.08 * -0.03);
+    assert!(close(still.torque, expected, 1e-12), "{} against {expected}", still.torque);
+    // Rolling and yawing at 0.5 rad/s push it sideways; pitching at 0.5 rad/s adds drag, which at
+    // α = 0 is against its front.
+    let (half_span, half_chord) = (2.08 * 0.5 / 40.0, 0.235 * 0.5 / 40.0);
+    let rolled = made(DVec3::new(0.5, 0.0, 0.0)).force - still.force;
+    let yawed = made(DVec3::new(0.0, 0.0, 0.5)).force - still.force;
+    assert!(close(rolled, DVec3::new(0.0, pressure * 0.05 * half_span, 0.0), 1e-12), "{rolled}");
+    assert!(close(yawed, DVec3::new(0.0, pressure * 0.07 * half_span, 0.0), 1e-12), "{yawed}");
+    let pitched = made(DVec3::new(0.0, 0.5, 0.0)).force - still.force;
+    let expected = DVec3::new(-pressure * 0.4 * half_chord, 0.0, -pressure * 7.95 * half_chord);
+    assert!(close(pitched, expected, 1e-12), "{pitched} against {expected}");
+}
+
+#[test]
 fn each_surface_turns_the_aircraft_the_way_the_wire_says() {
     // Positive aileron rolls right, positive elevator pitches the nose down, and positive rudder
     // turns the nose left, each by its coefficient times its deflection in radians.
