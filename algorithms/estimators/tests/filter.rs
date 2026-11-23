@@ -1,0 +1,242 @@
+//! The filter's two steps: a prediction with an IMU reading, and a correction with a reading of
+//! another sensor. Numbers are worked by hand where the step is small enough to.
+use nalgebra::{SMatrix, SVector, Vector3};
+use std::f64::consts::PI;
+use triq_algorithm_estimators::filter::{Filter, ProcessNoise, Refusal};
+use triq_algorithm_estimators::model::{Covariance, ImuReading, PITCH, PITCH_LIMIT, State, YAW};
+
+const G: f64 = 9.81;
+
+fn still() -> ImuReading {
+    ImuReading { specific_force: Vector3::new(0.0, 0.0, -G), rates: Vector3::zeros() }
+}
+
+/// No noise at all: a prediction moves the covariance by the motion alone.
+fn quiet() -> ProcessNoise {
+    ProcessNoise { states: State::zeros(), accelerometer: 0.0, gyroscope: 0.0 }
+}
+
+/// ROScopter's noise at 400 Hz, as densities: each variance per step divided by 1/400 s.
+fn roscopters() -> ProcessNoise {
+    let per_step = [9e-7, 9e-7, 1e-3, 1e-3, 1e-3, 1e-3, 1e-4, 1e-4, 1e-4, 1e-12, 1e-12, 1e-12];
+    ProcessNoise {
+        states: State::from_iterator(per_step.map(|variance| variance / 400.0)),
+        accelerometer: 0.24525f64.powi(2) / 400.0,
+        gyroscope: 0.13f64.to_radians().powi(2) / 400.0,
+    }
+}
+
+/// Two states that are not independent, north and front velocity, and the rest independent:
+/// north's variance 4, front velocity's 3 and theirs together 2.
+fn correlated() -> Covariance {
+    let mut covariance = Covariance::identity();
+    covariance[(0, 0)] = 4.0;
+    covariance[(3, 3)] = 3.0;
+    covariance[(0, 3)] = 2.0;
+    covariance[(3, 0)] = 2.0;
+    covariance
+}
+
+/// A reading of north alone.
+fn north() -> SMatrix<f64, 1, 12> {
+    let mut jacobian = SMatrix::<f64, 1, 12>::zeros();
+    jacobian[(0, 0)] = 1.0;
+    jacobian
+}
+
+fn one(value: f64) -> SVector<f64, 1> {
+    SVector::<f64, 1>::new(value)
+}
+
+fn variance(value: f64) -> SMatrix<f64, 1, 1> {
+    SMatrix::<f64, 1, 1>::new(value)
+}
+
+#[test]
+fn a_correction_is_the_kalman_update_worked_by_hand() {
+    // North read 5 m further than expected, with a variance of 1. The innovation's variance is
+    // S = 4 + 1 = 5, and the gain K = P·Hᵀ/S = (4, 2)/5 for north and front velocity: north moves
+    // 0.8 · 5 = 4 m and the velocity 0.4 · 5 = 2 m/s. The covariance loses K·S·Kᵀ:
+    // north 4 − 0.64·5 = 0.8, both 2 − 0.32·5 = 0.4, velocity 3 − 0.16·5 = 2.2.
+    let mut filter = Filter::new(State::zeros(), correlated()).unwrap();
+    filter.correct(&one(5.0), &north(), &variance(1.0), 10.0).unwrap();
+    let mut expected_state = State::zeros();
+    expected_state[0] = 4.0;
+    expected_state[3] = 2.0;
+    assert!((filter.state() - expected_state).amax() < 1e-14, "{}", filter.state());
+    let mut expected = Covariance::identity();
+    expected[(0, 0)] = 0.8;
+    expected[(3, 3)] = 2.2;
+    expected[(0, 3)] = 0.4;
+    expected[(3, 0)] = 0.4;
+    assert!((filter.covariance() - expected).amax() < 1e-14, "{}", filter.covariance());
+}
+
+#[test]
+fn a_correction_further_than_the_gate_is_refused_and_changes_nothing() {
+    // 5 m off with S = 5 is √5 = 2.24 standard deviations of the innovation.
+    let mut filter = Filter::new(State::zeros(), correlated()).unwrap();
+    match filter.correct(&one(5.0), &north(), &variance(1.0), 2.2) {
+        Err(Refusal::Improbable(distance)) => assert!((distance - 5f64.sqrt()).abs() < 1e-14),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(filter.state(), &State::zeros());
+    assert_eq!(filter.covariance(), &correlated());
+    filter.correct(&one(5.0), &north(), &variance(1.0), 2.3).unwrap();
+    assert!((filter.state()[0] - 4.0).abs() < 1e-14);
+}
+
+#[test]
+fn a_reading_far_more_precise_than_the_state_leaves_its_own_variance_and_nothing_negative() {
+    // Yaw known to 10⁴ rad, read to 10⁻⁵ rad. The variance after is S·(1 − K)² + R·K² with
+    // K = P/(P + R) = 1 − 10⁻¹⁸: within rounding, R. Taken as (I − K·H)·P, it would be the
+    // difference of two numbers of 10⁸ that are equal to 16 digits.
+    let mut covariance = Covariance::identity() * 1e8;
+    covariance[(YAW, 0)] = 9.9e7;
+    covariance[(0, YAW)] = 9.9e7;
+    let mut filter = Filter::new(State::zeros(), covariance).unwrap();
+    let mut yaw = SMatrix::<f64, 1, 12>::zeros();
+    yaw[(0, YAW)] = 1.0;
+    filter.correct(&one(0.1), &yaw, &variance(1e-10), 10.0).unwrap();
+    let after = filter.covariance();
+    assert!((after[(YAW, YAW)] / 1e-10 - 1.0).abs() < 1e-3, "{}", after[(YAW, YAW)]);
+    assert_eq!(after, &after.transpose());
+    assert!(after.cholesky().is_some(), "{after}");
+}
+
+#[test]
+fn a_correction_whose_innovation_has_no_variance_is_refused() {
+    let mut filter = Filter::new(State::zeros(), correlated()).unwrap();
+    let nothing = SMatrix::<f64, 1, 12>::zeros();
+    assert!(matches!(filter.correct(&one(1.0), &nothing, &variance(0.0), 10.0), Err(Refusal::Unusable(_))));
+    // A noise less than nothing, more than the state's variance: S = 4 − 5 < 0.
+    assert!(matches!(filter.correct(&one(1.0), &north(), &variance(-5.0), 10.0), Err(Refusal::Unusable(_))));
+    assert_eq!(filter.state(), &State::zeros());
+    assert_eq!(filter.covariance(), &correlated());
+}
+
+#[test]
+fn a_correction_that_is_not_a_number_is_refused() {
+    let mut filter = Filter::new(State::zeros(), correlated()).unwrap();
+    assert!(filter.correct(&one(f64::NAN), &north(), &variance(1.0), 10.0).is_err());
+    assert!(filter.correct(&one(1.0), &north(), &variance(f64::INFINITY), 10.0).is_err());
+    assert_eq!(filter.state(), &State::zeros());
+    assert_eq!(filter.covariance(), &correlated());
+}
+
+#[test]
+fn a_correction_that_would_pitch_the_state_past_its_limit_is_refused() {
+    let mut state = State::zeros();
+    state[PITCH] = PITCH_LIMIT - 0.05;
+    let mut filter = Filter::new(state, Covariance::identity()).unwrap();
+    let mut pitch = SMatrix::<f64, 1, 12>::zeros();
+    pitch[(0, PITCH)] = 1.0;
+    // Read 0.2 rad further up with a tiny variance: the state would move almost all of it.
+    assert!(matches!(filter.correct(&one(0.2), &pitch, &variance(1e-6), 1e6), Err(Refusal::Unusable(_))));
+    assert_eq!(filter.state(), &state);
+}
+
+#[test]
+fn a_correction_wraps_roll_and_yaw_the_short_way() {
+    let mut state = State::zeros();
+    state[YAW] = 3.0;
+    let mut filter = Filter::new(state, Covariance::identity()).unwrap();
+    let mut yaw = SMatrix::<f64, 1, 12>::zeros();
+    yaw[(0, YAW)] = 1.0;
+    // Read 0.4 rad further on, exactly: yaw 3.4 is −2π + 3.4.
+    filter.correct(&one(0.4), &yaw, &variance(1e-12), 10.0).unwrap();
+    assert!((filter.state()[YAW] - (3.4 - 2.0 * PI)).abs() < 1e-9, "{}", filter.state()[YAW]);
+}
+
+#[test]
+fn a_prediction_moves_the_state_at_its_rate_for_dt() {
+    // Flying forward at 2 m/s with a yaw of 3.1, and yawing right at 0.2 rad/s: one step of
+    // 0.25 s goes 0.5 m along the yaw it starts with, and turns to 3.15, past π.
+    let mut state = State::zeros();
+    state[3] = 2.0;
+    state[YAW] = 3.1;
+    let mut filter = Filter::new(state, Covariance::identity()).unwrap();
+    let turning = ImuReading { specific_force: Vector3::new(0.0, 0.4, -G), rates: Vector3::new(0.0, 0.0, 0.2) };
+    filter.predict(&turning, 0.25, &quiet()).unwrap();
+    let after = filter.state();
+    assert!((after[0] - 0.5 * 3.1f64.cos()).abs() < 1e-15 && (after[1] - 0.5 * 3.1f64.sin()).abs() < 1e-15);
+    assert!((after[YAW] - (3.15 - 2.0 * PI)).abs() < 1e-14, "{}", after[YAW]);
+}
+
+#[test]
+fn a_prediction_over_no_time_or_past_the_pitch_limit_is_refused() {
+    let mut filter = Filter::new(State::zeros(), Covariance::identity()).unwrap();
+    for dt in [0.0, -0.01, f64::NAN, f64::INFINITY] {
+        assert!(filter.predict(&still(), dt, &quiet()).is_err(), "{dt}");
+    }
+    let nan = ImuReading { specific_force: Vector3::new(0.0, 0.0, f64::NAN), rates: Vector3::zeros() };
+    assert!(filter.predict(&nan, 0.01, &quiet()).is_err());
+    let mut state = State::zeros();
+    state[PITCH] = PITCH_LIMIT - 0.01;
+    let mut filter = Filter::new(state, Covariance::identity()).unwrap();
+    // Pitching up at 1 rad/s for 0.02 s: 0.02 rad, past the limit.
+    let pitching = ImuReading { rates: Vector3::new(0.0, 1.0, 0.0), ..still() };
+    assert!(filter.predict(&pitching, 0.02, &quiet()).is_err());
+    assert_eq!(filter.state(), &state);
+    assert_eq!(filter.covariance(), &Covariance::identity());
+}
+
+#[test]
+fn a_filter_is_made_only_of_a_usable_state_and_a_positive_definite_covariance() {
+    assert!(Filter::new(State::zeros(), Covariance::identity()).is_ok());
+    assert!(Filter::new(State::zeros(), -Covariance::identity()).is_err());
+    assert!(Filter::new(State::zeros(), Covariance::zeros()).is_err());
+    let mut lopsided = Covariance::identity();
+    lopsided[(0, 1)] = 0.5;
+    assert!(Filter::new(State::zeros(), lopsided).is_err());
+    let mut nan = State::zeros();
+    nan[4] = f64::NAN;
+    assert!(Filter::new(nan, Covariance::identity()).is_err());
+    let mut steep = State::zeros();
+    steep[PITCH] = -PITCH_LIMIT - 0.01;
+    assert!(Filter::new(steep, Covariance::identity()).is_err());
+}
+
+/// The covariance after a second at rest, from almost nothing, predicted at `hz`.
+fn a_second_at(hz: f64, noise: &ProcessNoise) -> Covariance {
+    let mut filter = Filter::new(State::zeros(), Covariance::identity() * 1e-30).unwrap();
+    for _ in 0..hz as usize {
+        filter.predict(&still(), 1.0 / hz, noise).unwrap();
+    }
+    *filter.covariance()
+}
+
+#[test]
+fn the_covariance_a_second_on_is_the_same_at_200_and_400_hz() {
+    // Noise given per second, and the IMU's per √Hz, grows the covariance by the second, not by
+    // the step. What is left between the two rates is the steps' own error, which falls with dt:
+    // under 1% here. Scaled by dt² instead, as ROScopter scales it, the noise of a second at 400
+    // Hz would be half that at 200 Hz.
+    let (slow, fast) = (a_second_at(200.0, &roscopters()), a_second_at(400.0, &roscopters()));
+    for index in 0..12 {
+        let (slow, fast) = (slow[(index, index)], fast[(index, index)]);
+        // The least, the bias's, gains 1e-12 / 400 in a second: all of it from the noise.
+        assert!(fast > 1e-15, "state {index} has grown only to {fast}");
+        assert!((slow / fast - 1.0).abs() < 0.01, "state {index}: {slow} at 200 Hz, {fast} at 400 Hz");
+    }
+}
+
+#[test]
+fn roscopters_noise_as_densities_is_roscopters_covariance_step_at_400_hz() {
+    // ROScopter adds (Q + G·Qu·Gᵀ)·dt² each step. From nothing, level and still, one step of
+    // 1/400 s gives each state its Q·dt², and the IMU's noise besides: velocity gets the
+    // accelerometer's variance, and the angles the gyroscope's, each times dt².
+    let mut filter = Filter::new(State::zeros(), Covariance::identity() * 1e-30).unwrap();
+    filter.predict(&still(), 1.0 / 400.0, &roscopters()).unwrap();
+    let step = 1.0f64 / 400.0 / 400.0;
+    let per_step = [9e-7, 9e-7, 1e-3, 1e-3, 1e-3, 1e-3, 1e-4, 1e-4, 1e-4, 1e-12, 1e-12, 1e-12];
+    let imu = [0.0, 0.0, 0.0, 0.24525f64.powi(2), 0.24525f64.powi(2), 0.24525f64.powi(2)]
+        .into_iter()
+        .chain([0.13f64.to_radians().powi(2); 3])
+        .chain([0.0; 3]);
+    for (index, (state, imu)) in per_step.into_iter().zip(imu).enumerate() {
+        let expected = (state + imu) * step;
+        let got = filter.covariance()[(index, index)];
+        assert!((got / expected - 1.0).abs() < 1e-6, "state {index}: {got} against {expected}");
+    }
+}
