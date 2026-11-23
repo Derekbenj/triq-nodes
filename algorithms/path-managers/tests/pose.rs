@@ -25,8 +25,11 @@ fn from_2_9_to_minus_2_9_is_a_turn_of_0_48_to_the_right_across_the_half_turn() {
 
 #[test]
 fn whole_turns_are_taken_off_rather_than_flown() {
+    // Exactly, so that a whole turn where a leg stands is standing still, not a turn.
     assert_eq!(nearest_heading(0.0, TAU), 0.0);
     assert_eq!(nearest_heading(1.0, 1.0 - TAU), 1.0);
+    assert_eq!(nearest_heading(2.9, 2.9 + TAU), 2.9);
+    assert_eq!(nearest_heading(0.0, 5.0 * TAU), 0.0);
     assert!((nearest_heading(0.5, 0.5 + 3.0 * TAU) - 0.5).abs() < 1e-12);
 }
 

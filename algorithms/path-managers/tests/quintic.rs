@@ -133,11 +133,13 @@ fn from_2_9_to_minus_2_9_it_turns_the_short_way_and_never_jumps() {
 
 #[test]
 fn a_leg_with_nowhere_to_go_stands_still_and_a_whole_turn_is_no_turn() {
-    let here = at([2.0, 3.0, -4.0], 0.0);
-    for finish in [here, at(here.position, TAU)] {
-        let leg = QuinticLeg::new(here, finish, 3.0, 2.0).unwrap();
-        assert_eq!(leg.duration(), 0.0);
-        assert_eq!(leg.sample(0.0).unwrap(), Trajectory { position: here.position, ..Trajectory::default() });
+    for yaw in [0.0, 2.9] {
+        let here = at([2.0, 3.0, -4.0], yaw);
+        for finish in [here, at(here.position, yaw + TAU), at(here.position, yaw - 5.0 * TAU)] {
+            let leg = QuinticLeg::new(here, finish, 3.0, 2.0).unwrap();
+            assert_eq!(leg.duration(), 0.0);
+            assert_eq!(leg.sample(0.0).unwrap(), Trajectory { position: here.position, yaw, ..Trajectory::default() });
+        }
     }
 }
 
