@@ -9,7 +9,7 @@ pub mod propeller;
 mod trim;
 
 pub use aerodynamics::{Deflections, Drag, Lateral, Longitudinal};
-pub use trim::{GRAVITY, Trim, trim};
+pub use trim::{Trim, trim};
 
 use crate::{Actuation, Blueprint, FRICTION, Freedom, Motion, Shape, Wrench, not_negative, positive};
 use glam::{DMat3, DVec3};

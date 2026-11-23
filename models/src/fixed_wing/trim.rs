@@ -5,13 +5,10 @@
 //! angle of attack, the bank, the three surfaces and the throttle, with no sideslip: the
 //! propeller's torque rolls it, so the aileron and rudder answer that, and the bank carries the
 //! side force they make. They are solved by Newton's method on the model itself.
-use super::aerodynamics::{Deflections, lift_coefficient};
+use super::aerodynamics::Deflections;
 use super::{Command, Settings, State, aimed, blueprint, pushed};
-use crate::{Motion, positive};
+use crate::{Motion, not_negative, positive};
 use glam::{DQuat, DVec3};
-
-/// Metres a second squared, down: the gravity a trim holds the aircraft up against.
-pub const GRAVITY: f64 = 9.81;
 
 /// How far Newton's method goes before it gives up.
 const ITERATIONS: usize = 50;
@@ -35,10 +32,12 @@ pub struct Trim {
 }
 
 /// What holds a fixed wing with `settings` straight and level at `airspeed`, in metres a second,
-/// or why nothing does.
-pub fn trim(settings: &Settings, airspeed: f64) -> Result<Trim, String> {
+/// against `gravity`, in metres a second squared down, or why nothing does.
+pub fn trim(settings: &Settings, airspeed: f64, gravity: f64) -> Result<Trim, String> {
     blueprint(settings)?;
     positive("airspeed", airspeed)?;
+    not_negative("gravity", gravity)?;
+    let left_over = |unknowns: &[f64; 6]| unbalanced(settings, airspeed, gravity, unknowns);
     let cannot =
         |why: &str| format!("a fixed wing with these settings cannot fly straight and level at {airspeed} m/s: {why}");
     let nothing_balances = || cannot("no angle of attack, surfaces and throttle balance it");
@@ -47,18 +46,17 @@ pub fn trim(settings: &Settings, airspeed: f64) -> Result<Trim, String> {
     // any speed it can hold: at less, it may make nothing, and nothing would tell the throttle
     // which way to go.
     let mut unknowns = [0.0, 0.0, 0.0, 0.0, 0.0, 1.0];
-    let mut left = unbalanced(settings, airspeed, &unknowns);
+    let mut left = left_over(&unknowns);
     for _ in 0..ITERATIONS {
         if left.iter().all(|over| over.abs() < BALANCED) {
             return trimmed(settings, airspeed, unknowns).map_err(|why| cannot(&why));
         }
-        let step =
-            solve(jacobian(settings, airspeed, &unknowns), left.map(|over| -over)).ok_or_else(nothing_balances)?;
+        let step = solve(jacobian(left_over, &unknowns), left.map(|over| -over)).ok_or_else(nothing_balances)?;
         // Halved until it leaves less over, so that a step too far comes back.
         let mut scale = 1.0;
         loop {
             let tried: [f64; 6] = std::array::from_fn(|index| unknowns[index] + scale * step[index]);
-            let tried_left = unbalanced(settings, airspeed, &tried);
+            let tried_left = left_over(&tried);
             if squared(&tried_left) < squared(&left) {
                 (unknowns, left) = (tried, tried_left);
                 break;
@@ -75,10 +73,9 @@ pub fn trim(settings: &Settings, airspeed: f64) -> Result<Trim, String> {
 /// The trim at `unknowns`, which balance it, or why it is no flight to hold.
 fn trimmed(settings: &Settings, airspeed: f64, unknowns: [f64; 6]) -> Result<Trim, String> {
     let [angle_of_attack, bank, aileron, elevator, rudder, throttle] = unknowns;
-    // Past the most lift, more angle of attack is less lift: that is a stall, not a flight, though
-    // its propeller may hold it up there.
-    let (below, above) = (angle_of_attack - NUDGE, angle_of_attack + NUDGE);
-    if lift_coefficient(settings, above) <= lift_coefficient(settings, below) {
+    // At or past either stall angle the wing is stalled, though its propeller may hold it up there:
+    // past the stall the flat plate's lift grows again, to its most at 54.7°.
+    if angle_of_attack >= settings.stall_angle || angle_of_attack <= settings.negative_stall_angle {
         return Err(format!("its wing would be stalled, at an angle of attack of {angle_of_attack:.3} rad"));
     }
     for (name, surface) in [("aileron", aileron), ("elevator", elevator), ("rudder", rudder)] {
@@ -120,23 +117,23 @@ fn flying(settings: &Settings, airspeed: f64, unknowns: &[f64; 6]) -> (Motion, D
     (Motion { velocity, attitude, ..Motion::default() }, surfaces, throttle)
 }
 
-/// What is left over flying as `unknowns` say: the force with its weight, and the moment, along
-/// and about its own axes.
-fn unbalanced(settings: &Settings, airspeed: f64, unknowns: &[f64; 6]) -> [f64; 6] {
+/// What is left over flying as `unknowns` say under `gravity`: the force with its weight, and the
+/// moment, along and about its own axes.
+fn unbalanced(settings: &Settings, airspeed: f64, gravity: f64, unknowns: &[f64; 6]) -> [f64; 6] {
     let (motion, surfaces, throttle) = flying(settings, airspeed, unknowns);
     let made = pushed(settings, &motion, &surfaces, throttle);
-    let force = made.force + motion.attitude.inverse() * DVec3::new(0.0, 0.0, settings.mass * GRAVITY);
+    let force = made.force + motion.attitude.inverse() * DVec3::new(0.0, 0.0, settings.mass * gravity);
     [force.x, force.y, force.z, made.torque.x, made.torque.y, made.torque.z]
 }
 
 /// How what is left over changes with each unknown: a column for each, by central differences.
-fn jacobian(settings: &Settings, airspeed: f64, at: &[f64; 6]) -> [[f64; 6]; 6] {
+fn jacobian(left_over: impl Fn(&[f64; 6]) -> [f64; 6], at: &[f64; 6]) -> [[f64; 6]; 6] {
     let mut rows = [[0.0; 6]; 6];
     for column in 0..6 {
         let (mut ahead, mut behind) = (*at, *at);
         ahead[column] += NUDGE;
         behind[column] -= NUDGE;
-        let (ahead, behind) = (unbalanced(settings, airspeed, &ahead), unbalanced(settings, airspeed, &behind));
+        let (ahead, behind) = (left_over(&ahead), left_over(&behind));
         for (row, values) in rows.iter_mut().enumerate() {
             values[column] = (ahead[row] - behind[row]) / (2.0 * NUDGE);
         }
