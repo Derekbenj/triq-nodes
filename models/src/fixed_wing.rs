@@ -9,8 +9,8 @@ pub mod propeller;
 
 pub use aerodynamics::{Deflections, Drag, Lateral, Longitudinal};
 
-use crate::{Blueprint, FRICTION, Freedom, Shape, not_negative, positive};
-use glam::DMat3;
+use crate::{Actuation, Blueprint, FRICTION, Freedom, Motion, Shape, Wrench, not_negative, positive};
+use glam::{DMat3, DVec3};
 use serde::{Deserialize, Serialize};
 
 /// A fixed wing's settings. The default is ROSflight's Anaconda, `anaconda_dynamics.yaml`; what
@@ -138,6 +138,18 @@ impl State {
     }
 }
 
+/// What a fixed wing is told, as the wire's `Surfaces` says: each surface from −1 to 1, which is
+/// as far as it goes either way, and the throttle from 0 to 1. A positive aileron rolls it right,
+/// a positive elevator pitches its nose down, and a positive rudder turns its nose left. The
+/// default is what it is given when it hears nothing: surfaces centred, throttle closed.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Command {
+    pub aileron: f64,
+    pub elevator: f64,
+    pub rudder: f64,
+    pub throttle: f64,
+}
+
 /// What a fixed wing is, or why these settings cannot be one.
 pub fn blueprint(settings: &Settings) -> Result<Blueprint, String> {
     for (name, value) in [
@@ -191,4 +203,54 @@ pub fn blueprint(settings: &Settings) -> Result<Blueprint, String> {
         weightless: false,
     }
     .checked()
+}
+
+/// The wrench on a fixed wing that moves as `motion` does through still air, over a step of `dt`
+/// in which its surfaces follow `command`. `None` is what it gets when it has heard nothing
+/// lately, and so is a command with a part that is not a number.
+///
+/// Each surface closes on where it is told to be with a first-order lag, and what the air and the
+/// propeller make with the surfaces where they then are is the wrench.
+pub fn step(settings: &Settings, state: &mut State, motion: &Motion, command: Option<&Command>, dt: f64) -> Actuation {
+    let finite = |command: &&Command| {
+        let Command { aileron, elevator, rudder, throttle } = **command;
+        [aileron, elevator, rudder, throttle].iter().all(|part| part.is_finite())
+    };
+    let command = command.filter(finite).copied().unwrap_or_default();
+    let (aimed, now, time_constant) = (aimed(settings, &command), &mut state.surfaces, settings.servo_time_constant);
+    now.aileron = follow(now.aileron, aimed.aileron, time_constant, dt);
+    now.elevator = follow(now.elevator, aimed.elevator, time_constant, dt);
+    now.rudder = follow(now.rudder, aimed.rudder, time_constant, dt);
+    Actuation::Wrench(pushed(settings, motion, &state.surfaces, command.throttle.clamp(0.0, 1.0)))
+}
+
+/// Where `command` tells the surfaces to be: each held from −1 to 1 of its most deflection.
+fn aimed(settings: &Settings, command: &Command) -> Deflections {
+    Deflections {
+        aileron: command.aileron.clamp(-1.0, 1.0) * settings.max_aileron,
+        elevator: command.elevator.clamp(-1.0, 1.0) * settings.max_elevator,
+        rudder: command.rudder.clamp(-1.0, 1.0) * settings.max_rudder,
+    }
+}
+
+/// Where a surface is after `dt` of closing on `target` from `now`: a first-order lag, taken
+/// exactly as a rotor's speed is, so the same whatever the step. A step of no time, or less,
+/// moves nothing.
+fn follow(now: f64, target: f64, time_constant: f64, dt: f64) -> f64 {
+    now + (target - now) * (1.0 - (-dt.max(0.0) / time_constant).exp())
+}
+
+/// What the air and the propeller push a fixed wing with, moving as `motion` does through still
+/// air with its surfaces at `surfaces` and its motor at `throttle`.
+fn pushed(settings: &Settings, motion: &Motion, surfaces: &Deflections, throttle: f64) -> Wrench {
+    // The air is still, so the body goes through it as it goes over the ground.
+    let air = motion.attitude.inverse() * motion.velocity;
+    let of_air = aerodynamics::wrench(settings, air, motion.rates, surfaces);
+    // The propeller's shaft is along the front. It turns clockwise seen from behind, as the
+    // reference's does: the motor that turns it rolls the aircraft the other way, to the left.
+    let propeller = propeller::at(settings, throttle, air.x);
+    Wrench {
+        force: of_air.force + DVec3::new(propeller.thrust, 0.0, 0.0),
+        torque: of_air.torque - DVec3::new(propeller.torque, 0.0, 0.0),
+    }
 }
