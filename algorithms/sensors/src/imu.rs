@@ -23,33 +23,43 @@ pub struct ImuSettings {
     pub hz: f64,
     /// What decides its errors: the same seed makes the same errors.
     pub seed: u64,
-    /// The range its constant bias is drawn from, uniformly from minus this to this.
-    pub accelerometer_bias: f64,
-    /// The density of its walking bias, per √s.
-    pub accelerometer_walk: f64,
-    /// The density of its white noise, per √Hz.
-    pub accelerometer_noise: f64,
-    /// The same three, of the gyroscope.
-    pub gyroscope_bias: f64,
-    pub gyroscope_walk: f64,
-    pub gyroscope_noise: f64,
+    /// The accelerometer's constant bias is drawn from minus this to this, m/s².
+    pub accelerometer_bias_range: f64,
+    /// The density of the accelerometer's walking bias, m/s² per √s.
+    pub accelerometer_bias_walk: f64,
+    /// The density of the accelerometer's white noise, m/s² per √Hz: a reading's σ is this
+    /// times √hz.
+    pub accelerometer_noise_density: f64,
+    /// The gyroscope's constant bias is drawn from minus this to this, rad/s.
+    pub gyroscope_bias_range: f64,
+    /// The density of the gyroscope's walking bias, rad/s per √s.
+    pub gyroscope_bias_walk: f64,
+    /// The density of the gyroscope's white noise, rad/s per √Hz: a reading's σ is this times
+    /// √hz.
+    pub gyroscope_noise_density: f64,
 }
 
 impl Default for ImuSettings {
-    /// ROSflight's standalone simulator's IMU, at its 400 Hz: white noise of σ 0.2 m/s² and
-    /// 0.0226 rad/s a reading, bias walks of 1e-5 m/s² and rad/s a reading, bias ranges of
-    /// 0.6 m/s² and 0.25 rad/s. The README shows the conversion.
+    /// White noise and the accelerometer's bias walk are ROSflight's standalone simulator's, at
+    /// its 400 Hz: σ 0.2 m/s² and 0.0226 rad/s a reading, and a walk of 1e-5 m/s² a reading.
+    ///
+    /// The rest are this crate's. The reference's gyroscope bias does not wander; this one walks
+    /// at 2e-5 rad/s per √s, near the ADIS16448's 1.94e-5 that the EuRoC data set gives (PX4's
+    /// simulator uses 3.9e-5). Its biases are what a calibration at rest leaves, 0.05 m/s² and
+    /// 0.005 rad/s: the reference draws them from 0.6 m/s² and 0.25 rad/s, and its firmware
+    /// calibrates them out before any estimator sees them. There is no firmware here. The README
+    /// shows the conversions.
     fn default() -> Self {
         Self {
             mount: 0,
             hz: 400.0,
             seed: 0,
-            accelerometer_bias: 0.6,
-            accelerometer_walk: 2e-4,
-            accelerometer_noise: 0.01,
-            gyroscope_bias: 0.25,
-            gyroscope_walk: 2e-4,
-            gyroscope_noise: 0.00113,
+            accelerometer_bias_range: 0.05,
+            accelerometer_bias_walk: 2e-4,
+            accelerometer_noise_density: 0.01,
+            gyroscope_bias_range: 0.005,
+            gyroscope_bias_walk: 2e-5,
+            gyroscope_noise_density: 0.00113,
         }
     }
 }
@@ -59,12 +69,12 @@ impl ImuSettings {
     pub fn check(&self) -> Result<(), String> {
         check_riding(self.mount, self.hz)?;
         let errors = [
-            ("accelerometer_bias", self.accelerometer_bias),
-            ("accelerometer_walk", self.accelerometer_walk),
-            ("accelerometer_noise", self.accelerometer_noise),
-            ("gyroscope_bias", self.gyroscope_bias),
-            ("gyroscope_walk", self.gyroscope_walk),
-            ("gyroscope_noise", self.gyroscope_noise),
+            ("accelerometer_bias_range", self.accelerometer_bias_range),
+            ("accelerometer_bias_walk", self.accelerometer_bias_walk),
+            ("accelerometer_noise_density", self.accelerometer_noise_density),
+            ("gyroscope_bias_range", self.gyroscope_bias_range),
+            ("gyroscope_bias_walk", self.gyroscope_bias_walk),
+            ("gyroscope_noise_density", self.gyroscope_noise_density),
         ];
         errors.into_iter().try_for_each(|(name, value)| not_negative(name, value))
     }
@@ -89,14 +99,18 @@ impl Imu {
     fn start(settings: ImuSettings) -> Self {
         let ImuSettings { hz, seed, .. } = settings;
         let accelerometer = Errors {
-            bias: constant_bias(settings.accelerometer_bias, Stream::new(seed, Process::AccelerometerBias)),
-            walk: RandomWalk::new(settings.accelerometer_walk, Stream::new(seed, Process::AccelerometerWalk)),
-            noise: WhiteNoise::new(settings.accelerometer_noise, hz, Stream::new(seed, Process::AccelerometerNoise)),
+            bias: constant_bias(settings.accelerometer_bias_range, Stream::new(seed, Process::AccelerometerBias)),
+            walk: RandomWalk::new(settings.accelerometer_bias_walk, Stream::new(seed, Process::AccelerometerWalk)),
+            noise: WhiteNoise::new(
+                settings.accelerometer_noise_density,
+                hz,
+                Stream::new(seed, Process::AccelerometerNoise),
+            ),
         };
         let gyroscope = Errors {
-            bias: constant_bias(settings.gyroscope_bias, Stream::new(seed, Process::GyroscopeBias)),
-            walk: RandomWalk::new(settings.gyroscope_walk, Stream::new(seed, Process::GyroscopeWalk)),
-            noise: WhiteNoise::new(settings.gyroscope_noise, hz, Stream::new(seed, Process::GyroscopeNoise)),
+            bias: constant_bias(settings.gyroscope_bias_range, Stream::new(seed, Process::GyroscopeBias)),
+            walk: RandomWalk::new(settings.gyroscope_bias_walk, Stream::new(seed, Process::GyroscopeWalk)),
+            noise: WhiteNoise::new(settings.gyroscope_noise_density, hz, Stream::new(seed, Process::GyroscopeNoise)),
         };
         Self { settings, clock: Clock::new(hz), accelerometer, gyroscope }
     }

@@ -22,13 +22,14 @@ pub struct MagnetometerSettings {
     /// What decides its error: the same seed makes the same error.
     pub seed: u64,
     /// Where the world's origin is on the earth. The field is the one there, everywhere in the
-    /// world: it changes by a few nanotesla over kilometres.
+    /// world. At the default origin the earth's changes by 25 nT a kilometre up, 8 a kilometre
+    /// north and 3 a kilometre east: far less, near the origin, than the error below.
     pub origin: Origin,
     /// When the world is, in decimal years: 2026.5 is the middle of 2026. The magnetic model
     /// holds from the start of 2025 to the start of 2030.
     pub date: f64,
-    /// The steady standard deviation of its error, a first-order Gauss–Markov process.
-    pub error: f64,
+    /// The steady standard deviation of its error, a first-order Gauss–Markov process, in tesla.
+    pub error_sigma: f64,
     /// Its error's time constant, in seconds.
     pub error_time_constant: f64,
 }
@@ -48,7 +49,7 @@ impl Default for MagnetometerSettings {
             seed: 0,
             origin: Origin::default(),
             date: 2025.0,
-            error: 1.2141e-7,
+            error_sigma: 1.2141e-7,
             error_time_constant: 1.0 / 7.0,
         }
     }
@@ -60,7 +61,7 @@ impl MagnetometerSettings {
     pub fn check(&self) -> Result<DVec3, String> {
         check_riding(self.mount, self.hz)?;
         self.origin.check()?;
-        not_negative("error", self.error)?;
+        not_negative("error_sigma", self.error_sigma)?;
         more_than_zero("error_time_constant", self.error_time_constant)?;
         earth::magnetic_field(Place::from(self.origin), self.date)
             .map_err(|problem| format!("date is {}: {problem}", self.date))
@@ -85,8 +86,9 @@ impl Magnetometer {
 
     /// A magnetometer that has read nothing yet, with its error as it is when it starts.
     fn start(settings: MagnetometerSettings, field: DVec3) -> Self {
-        let MagnetometerSettings { hz, seed, error, error_time_constant, .. } = settings;
-        let error = GaussMarkov::new([error; 3], error_time_constant, Stream::new(seed, Process::MagnetometerError));
+        let MagnetometerSettings { hz, seed, error_sigma, error_time_constant, .. } = settings;
+        let error =
+            GaussMarkov::new([error_sigma; 3], error_time_constant, Stream::new(seed, Process::MagnetometerError));
         Self { settings, field, clock: Clock::new(hz), error }
     }
 

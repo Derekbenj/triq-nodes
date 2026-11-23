@@ -22,20 +22,29 @@ pub struct BarometerSettings {
     pub seed: u64,
     /// Where the world's origin is on the earth. Only its altitude matters here.
     pub origin: Origin,
-    /// The range its constant bias is drawn from, uniformly from minus this to this.
-    pub bias: f64,
-    /// The density of its walking bias, per √s.
-    pub walk: f64,
-    /// The density of its white noise, per √Hz.
-    pub noise: f64,
+    /// Its constant bias is drawn from minus this to this, Pa.
+    pub bias_range: f64,
+    /// The density of its walking bias, Pa per √s.
+    pub bias_walk: f64,
+    /// The density of its white noise, Pa per √Hz: a reading's σ is this times √hz.
+    pub noise_density: f64,
 }
 
 impl Default for BarometerSettings {
     /// ROSflight's standalone simulator's barometer, at its 100 Hz: white noise of σ 4 Pa a
-    /// reading, a bias walk of 0.1 Pa a reading and a bias range of 500 Pa. The README shows the
-    /// conversion.
+    /// reading, a bias walk of 0.1 Pa a reading and a bias range of 500 Pa, some 48 m of altitude
+    /// at the default origin, which an estimator takes out by anchoring its pressure where it
+    /// starts. The README shows the conversion.
     fn default() -> Self {
-        Self { mount: 0, hz: 100.0, seed: 0, origin: Origin::default(), bias: 500.0, walk: 1.0, noise: 0.4 }
+        Self {
+            mount: 0,
+            hz: 100.0,
+            seed: 0,
+            origin: Origin::default(),
+            bias_range: 500.0,
+            bias_walk: 1.0,
+            noise_density: 0.4,
+        }
     }
 }
 
@@ -44,7 +53,7 @@ impl BarometerSettings {
     pub fn check(&self) -> Result<(), String> {
         check_riding(self.mount, self.hz)?;
         self.origin.check()?;
-        [("bias", self.bias), ("walk", self.walk), ("noise", self.noise)]
+        [("bias_range", self.bias_range), ("bias_walk", self.bias_walk), ("noise_density", self.noise_density)]
             .into_iter()
             .try_for_each(|(name, value)| not_negative(name, value))
     }
@@ -69,13 +78,13 @@ impl Barometer {
     /// A barometer that has read nothing yet, with its errors as they are when it starts.
     fn start(settings: BarometerSettings) -> Self {
         let BarometerSettings { hz, seed, .. } = settings;
-        let [bias] = constant_bias(settings.bias, Stream::new(seed, Process::BarometerBias));
+        let [bias] = constant_bias(settings.bias_range, Stream::new(seed, Process::BarometerBias));
         Self {
             settings,
             clock: Clock::new(hz),
             bias,
-            walk: RandomWalk::new(settings.walk, Stream::new(seed, Process::BarometerWalk)),
-            noise: WhiteNoise::new(settings.noise, hz, Stream::new(seed, Process::BarometerNoise)),
+            walk: RandomWalk::new(settings.bias_walk, Stream::new(seed, Process::BarometerWalk)),
+            noise: WhiteNoise::new(settings.noise_density, hz, Stream::new(seed, Process::BarometerNoise)),
         }
     }
 

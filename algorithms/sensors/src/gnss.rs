@@ -26,20 +26,21 @@ pub struct GnssSettings {
     pub origin: Origin,
     /// The steady standard deviation of its position's error, north and east each, in metres.
     /// The error is a first-order Gauss–Markov process on each axis, unrelated to the others.
-    pub horizontal_error: f64,
+    pub horizontal_sigma: f64,
     /// The same, down.
-    pub vertical_error: f64,
+    pub vertical_sigma: f64,
     /// The position error's time constant, in seconds.
     pub error_time_constant: f64,
-    /// The density of the white noise on its velocity north, east and down, in m/s per √Hz.
-    pub velocity_noise: f64,
+    /// The density of the white noise on its velocity north, east and down, in m/s per √Hz: a
+    /// reading's σ is this times √hz.
+    pub velocity_noise_density: f64,
     /// Seconds of the mounts' time between taking a reading and sending it.
     pub latency: f64,
 }
 
 impl Default for GnssSettings {
     /// ROSflight's standalone simulator's receiver, at its 10 Hz: a position error that steps as
-    /// x ← e^(-kT)·x + T·s·n, with k = 1/1100 /s and s = 0.21 across and 0.4 up and down, which
+    /// x ← e^(-kT)·x + T·s·n, with k = 1/1100 /s and s = 0.21 north and east and 0.4 down, which
     /// has a time constant of 1100 s and a steady σ of 1.557 m and 2.967 m; and velocity noise of
     /// 0.01 m/s a reading. Its readings come at once. The README shows the conversion.
     fn default() -> Self {
@@ -48,10 +49,10 @@ impl Default for GnssSettings {
             hz: 10.0,
             seed: 0,
             origin: Origin::default(),
-            horizontal_error: 1.5575,
-            vertical_error: 2.9666,
+            horizontal_sigma: 1.5575,
+            vertical_sigma: 2.9666,
             error_time_constant: 1100.0,
-            velocity_noise: 0.003_162_3,
+            velocity_noise_density: 0.003_162_3,
             latency: 0.0,
         }
     }
@@ -62,10 +63,10 @@ impl GnssSettings {
     pub fn check(&self) -> Result<(), String> {
         check_riding(self.mount, self.hz)?;
         self.origin.check()?;
-        not_negative("horizontal_error", self.horizontal_error)?;
-        not_negative("vertical_error", self.vertical_error)?;
+        not_negative("horizontal_sigma", self.horizontal_sigma)?;
+        not_negative("vertical_sigma", self.vertical_sigma)?;
         more_than_zero("error_time_constant", self.error_time_constant)?;
-        not_negative("velocity_noise", self.velocity_noise)?;
+        not_negative("velocity_noise_density", self.velocity_noise_density)?;
         not_negative("latency", self.latency)
     }
 }
@@ -90,14 +91,14 @@ impl Gnss {
 
     /// A receiver that has read nothing yet, with its errors as they are when it starts.
     fn start(settings: GnssSettings) -> Self {
-        let GnssSettings { hz, seed, horizontal_error: across, vertical_error: down, .. } = settings;
+        let GnssSettings { hz, seed, horizontal_sigma, vertical_sigma, .. } = settings;
         let position_error = GaussMarkov::new(
-            [across, across, down],
+            [horizontal_sigma, horizontal_sigma, vertical_sigma],
             settings.error_time_constant,
             Stream::new(seed, Process::GnssPositionError),
         );
         let velocity_noise =
-            WhiteNoise::new(settings.velocity_noise, hz, Stream::new(seed, Process::GnssVelocityNoise));
+            WhiteNoise::new(settings.velocity_noise_density, hz, Stream::new(seed, Process::GnssVelocityNoise));
         Self { settings, clock: Clock::new(hz), position_error, velocity_noise, held: VecDeque::new() }
     }
 
