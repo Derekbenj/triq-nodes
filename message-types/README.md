@@ -16,8 +16,8 @@ by the truth the body sends or by an estimator's estimate of it.
 | `image.rs` | 20 | `Frame`: what a camera's picture is, beside its pixels | `frame_view`: the picture | 228 |
 | `depth.rs` | 33 | `Depth`: what a depth map is, beside its metres | `depth_view`: the map, coloured warm near and cool far | 315 |
 | `motion.rs` | 84 | `Motion`, and `Mounts`: how a body moves, and how each place on it where sensors and cameras sit moves with it | | |
-| `body.rs` | 62 | `Body`, and `World`: one of the bodies a physics world lists for whatever draws them, and what the list is beside them | | |
-| `command.rs` | 220 | `Velocity`, `Acceleration`, `Drive`, `Surfaces`, `Wrench`, `Rotors`: what each kind of body is driven by. `ControlCommand`, `AttitudeCommand`: what a controller is to hold | | |
+| `body.rs` | 64 | `Body`, and `World`: one of the bodies a physics world lists for whatever draws them, and what the list is beside them | | |
+| `command.rs` | 222 | `Velocity`, `Acceleration`, `Drive`, `Surfaces`, `Wrench`, `Rotors`: what each kind of body is driven by. `ControlCommand`, `AttitudeCommand`: what a controller is to hold | | |
 | `sensor.rs` | 68 | `Imu`, `Gnss`, `Barometer`, `Magnetometer`: what a vehicle's sensors read | | |
 | `estimate.rs` | 27 | `EstimatorStatus`: how an estimator is doing, beside its estimate | | |
 | `path.rs` | 109 | `Waypoint`, `Mission`, `Trajectory`, `Navigation`: where a vehicle is to fly | | |

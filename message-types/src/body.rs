@@ -25,7 +25,9 @@ pub struct Body {
     pub name: [u8; 32],
     /// One of [`shapes`].
     pub shape: u32,
-    /// The body's largest measure, in metres. A drawing of it is that large.
+    /// How large it is, in metres: the width of the smallest ball about its centre that holds
+    /// all of it. A drawing of it is made to fit that ball, so a cube this large has edges of
+    /// `size / √3`.
     pub size: f32,
     pub position: [f64; 3],
     pub attitude: [f64; 4],

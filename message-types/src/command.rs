@@ -128,7 +128,9 @@ pub mod modes {
     /// Roll rate, pitch rate, yaw rate, and throttle.
     pub const BODY_RATES_THROTTLE: u32 = 7;
     /// Torque about the body's front, right and down in newton metres, and thrust: what a
-    /// [`Wrench`](super::Wrench) says, passed through. ROScopter has its mixer's inputs here.
+    /// [`Wrench`](super::Wrench) says, with no loop in between. A controller still holds it
+    /// within its limits on torque and thrust, as it does every mode. ROScopter has its mixer's
+    /// inputs here.
     pub const WRENCH: u32 = 8;
     /// Roll, pitch, yaw, and thrust.
     pub const ATTITUDE_YAW_THRUST: u32 = 9;
