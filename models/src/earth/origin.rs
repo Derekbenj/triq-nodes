@@ -1,0 +1,98 @@
+//! Where a world's origin is on the earth, and the flat map that puts the world's places there.
+use super::{Place, meridian_radius, prime_vertical_radius};
+use glam::DVec3;
+use serde::{Deserialize, Serialize};
+
+/// Where on the earth a world's origin is.
+///
+/// A satellite receiver and an estimator that share a world are both given it, and must be given
+/// the same, so that a position from a fix and a position from the world agree.
+///
+/// A world is flat, and the earth is not. Around the origin the two are tied by a flat map: a
+/// metre north is the same angle of latitude everywhere on it, the one it is at the origin, and
+/// a metre east the same angle of longitude. Down is how far below the origin's altitude a place
+/// is. The map is exact at the origin and strays from the earth as the square of the distance
+/// from it, mostly because meridians meet at the poles and the map draws them parallel. At the
+/// default origin, a place the map puts 1 km away is within 8 cm of where the exact ellipsoid
+/// has it, 3 km away within 0.7 m, 10 km away within 7.5 m and 100 km away within 750 m. Within
+/// a few kilometres that is less than a satellite receiver can tell. Nearer the equator it is
+/// less, and at the equator nearly none. The flat world has no curve either: a place at the
+/// origin's altitude 10 km away is 7.8 m below the origin's level, which the map does not show.
+///
+/// A sensor and an estimator that use the same origin agree exactly however far a body goes; what
+/// strays is the flat world from the round earth.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Origin {
+    /// Degrees, positive north of the equator. Not at a pole, where east has no direction.
+    pub latitude: f64,
+    /// Degrees, positive east of Greenwich.
+    pub longitude: f64,
+    /// Metres above mean sea level.
+    pub altitude: f64,
+}
+
+impl Default for Origin {
+    /// Where ROSflight's simulator puts its world, at BYU in Provo, Utah.
+    fn default() -> Self {
+        Self { latitude: 40.2463724, longitude: -111.6474138, altitude: 1387.0 }
+    }
+}
+
+impl Origin {
+    /// Why this origin cannot be used, if it cannot.
+    pub fn check(&self) -> Result<(), String> {
+        Place { latitude: self.latitude, longitude: self.longitude, altitude: self.altitude }.check()?;
+        if self.latitude.abs() == 90.0 {
+            return Err(format!("the origin is at a pole, latitude {}°, where east has no direction", self.latitude));
+        }
+        Ok(())
+    }
+
+    /// Where `position`, north, east and down from the origin in metres, is on the earth.
+    pub fn place(&self, position: DVec3) -> Result<Place, String> {
+        self.check()?;
+        if !position.is_finite() {
+            return Err(format!("position {position} is not a place"));
+        }
+        let (north, east) = self.radii();
+        let latitude = self.latitude + (position.x / north).to_degrees();
+        if latitude.abs() > 90.0 {
+            return Err(format!("position {position} is past a pole: it is at latitude {latitude}°"));
+        }
+        Ok(Place {
+            latitude,
+            longitude: across_the_date_line(self.longitude + (position.y / east).to_degrees()),
+            altitude: self.altitude - position.z,
+        })
+    }
+
+    /// Where `place` is from the origin: metres north, east and down. Exactly the inverse of
+    /// [`Origin::place`].
+    pub fn position(&self, place: Place) -> Result<DVec3, String> {
+        self.check()?;
+        place.check()?;
+        let (north, east) = self.radii();
+        // The short way round, which may be across the date line.
+        let longitude = across_the_date_line(place.longitude - self.longitude);
+        Ok(DVec3::new(
+            (place.latitude - self.latitude).to_radians() * north,
+            longitude.to_radians() * east,
+            self.altitude - place.altitude,
+        ))
+    }
+
+    /// Metres per radian of latitude and of longitude at the origin: the meridian's radius, and
+    /// the radius of the origin's parallel, each raised by the origin's altitude.
+    fn radii(&self) -> (f64, f64) {
+        let latitude = self.latitude.to_radians();
+        let north = meridian_radius(latitude) + self.altitude;
+        let east = (prime_vertical_radius(latitude) + self.altitude) * latitude.cos();
+        (north, east)
+    }
+}
+
+/// A longitude from -180° to 180°. One already there is left as it is, to keep every digit of it.
+fn across_the_date_line(longitude: f64) -> f64 {
+    if longitude.abs() > 180.0 { (longitude + 180.0).rem_euclid(360.0) - 180.0 } else { longitude }
+}
