@@ -1,0 +1,314 @@
+//! A world of rigid bodies stepped by rapier, and nothing else: no triq, and no model.
+//!
+//! rapier runs in the world's own axes, north, east and down, so nothing is converted: gravity
+//! is `(0, 0, +g)`, and the ground is everything below down = 0. A body is made from a model's
+//! `Blueprint`, pushed by a model's `Actuation`, and read back as a model's `Motion`.
+use glam::{DQuat, DVec3};
+use rapier3d_f64::math::Pose;
+use rapier3d_f64::parry::query::intersection_test;
+use rapier3d_f64::prelude::{
+    CoefficientCombineRule, ColliderBuilder, ColliderHandle, LockedAxes, MassProperties, PhysicsWorld,
+    RigidBodyBuilder, RigidBodyHandle, SharedShape, SpringCoefficients,
+};
+use std::collections::BTreeMap;
+use triq_models::{Actuation, Blueprint, Freedom, Motion, Shape, Wrench};
+
+/// How hard gravity pulls, in metres per second squared, along down.
+pub const GRAVITY: f64 = 9.81;
+
+/// Rigid bodies on flat ground, stepped a fixed time at a time.
+pub struct World {
+    rapier: PhysicsWorld,
+    bodies: BTreeMap<Handle, Body>,
+    /// The handle the next body is given.
+    next: u64,
+    steps: u64,
+    dt: f64,
+}
+
+/// One body of a world.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Handle(u64);
+
+/// Where a body starts: its place from the world's origin, and which way it faces, turned by
+/// `yaw` radians to the right of north. It starts level.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Start {
+    pub position: DVec3,
+    pub yaw: f64,
+}
+
+/// What the world keeps of a body beside what rapier keeps.
+struct Body {
+    rapier: RigidBodyHandle,
+    collider: ColliderHandle,
+    freedom: Freedom,
+    /// The width of the ball about its centre that holds it.
+    width: f64,
+    paused: bool,
+    /// Its velocity and its turning, along and about the world's axes, when the last step ended
+    /// or it was last put somewhere: what the next step's change is from.
+    velocity: DVec3,
+    turning: DVec3,
+    /// What the last step made of that change, along and about its own axes.
+    specific_force: DVec3,
+    angular_acceleration: DVec3,
+}
+
+impl World {
+    /// An empty world that steps `dt` seconds at a time.
+    pub fn new(dt: f64) -> Self {
+        let mut rapier = PhysicsWorld { gravity: DVec3::new(0.0, 0.0, GRAVITY), ..Default::default() };
+        rapier.integration_parameters.dt = dt;
+        // rapier's contacts are soft, as games like them: a box at rest sinks a fifth of a
+        // millimetre into the ground, and takes a quarter of a second to feel one g. Stiff
+        // contacts hold it on the ground, feeling one g, as soon as it has landed.
+        let stiff = SpringCoefficients::new(1e6, 1.0);
+        rapier.integration_parameters.contact_softness = stiff;
+        rapier.integration_parameters.static_contact_softness = stiff;
+        // The ground's friction is 1, and frictions multiply: against the ground, a body has its own.
+        let ground = ColliderBuilder::new(SharedShape::halfspace(DVec3::NEG_Z))
+            .friction(1.0)
+            .friction_combine_rule(CoefficientCombineRule::Multiply);
+        rapier.insert_collider(ground, None);
+        Self { rapier, bodies: BTreeMap::new(), next: 0, steps: 0, dt }
+    }
+
+    /// Seconds a step.
+    pub fn dt(&self) -> f64 {
+        self.dt
+    }
+
+    /// How many steps it has taken.
+    pub fn steps(&self) -> u64 {
+        self.steps
+    }
+
+    /// Seconds since it started: its steps times its step, exactly.
+    pub fn time(&self) -> f64 {
+        self.steps as f64 * self.dt
+    }
+
+    /// Put a body of `blueprint` in the world, at rest at `start`, or as near it as it may be
+    /// (see [`World::place`]).
+    pub fn add(&mut self, blueprint: &Blueprint, start: Start) -> Handle {
+        let (rapier, collider) = self.insert(blueprint, Pose::IDENTITY, DVec3::ZERO, DVec3::ZERO, true);
+        let handle = Handle(self.next);
+        self.next += 1;
+        let body = Body {
+            rapier,
+            collider,
+            freedom: blueprint.freedom,
+            width: size(&blueprint.shape),
+            paused: false,
+            velocity: DVec3::ZERO,
+            turning: DVec3::ZERO,
+            specific_force: DVec3::ZERO,
+            angular_acceleration: DVec3::ZERO,
+        };
+        self.bodies.insert(handle, body);
+        self.place(handle, start);
+        handle
+    }
+
+    /// Put a body at `start`, at rest, with nothing pushing it: a new start. What it feels next
+    /// is what it feels from there, not the stop.
+    ///
+    /// It starts as near `start` as it may. A body held to the ground starts on it, and one that
+    /// collides with it does not start in it: asked to, it starts resting on it. One whose
+    /// velocity is imposed goes through the ground, and starts wherever it is asked. Then, if it
+    /// would start inside another body, it moves east by its own width, as many times as it
+    /// takes to touch none.
+    pub fn place(&mut self, body: Handle, start: Start) {
+        let Some(kept) = self.bodies.get(&body) else { return };
+        let mut pose = Pose::from_parts(start.position, DQuat::from_rotation_z(start.yaw));
+        let shape = self.rapier.colliders[kept.collider].shape();
+        if kept.freedom != Freedom::Imposed {
+            // Its centre rests as high above the ground as its lowest point is below its centre.
+            let resting = -shape.compute_aabb(&Pose::from_rotation(pose.rotation)).maxs.z;
+            if kept.freedom == Freedom::Planar || pose.translation.z > resting {
+                pose.translation.z = resting;
+            }
+        }
+        // Each move is its width, more than nothing, and there are only so many bodies in the
+        // way: it comes to a place that touches none.
+        while self.bodies.iter().any(|(other, them)| {
+            let theirs = &self.rapier.colliders[them.collider];
+            let (place, their_shape) = (self.rapier.bodies[them.rapier].position(), theirs.shape());
+            *other != body && intersection_test(&pose, shape, place, their_shape).is_ok_and(|test| test.intersecting)
+        }) {
+            pose.translation.y += kept.width;
+        }
+        let Some(kept) = self.bodies.get_mut(&body) else { return };
+        let rigid = &mut self.rapier.bodies[kept.rapier];
+        rigid.set_position(pose, true);
+        rigid.set_linvel(DVec3::ZERO, true);
+        rigid.set_angvel(DVec3::ZERO, true);
+        rigid.reset_forces(true);
+        rigid.reset_torques(true);
+        (kept.velocity, kept.turning) = (DVec3::ZERO, DVec3::ZERO);
+        (kept.specific_force, kept.angular_acceleration) = (DVec3::ZERO, DVec3::ZERO);
+    }
+
+    /// Make a body anew from `blueprint`, where it is and moving as it is.
+    pub fn remake(&mut self, body: Handle, blueprint: &Blueprint) {
+        let Some(kept) = self.bodies.get(&body) else { return };
+        let Some(old) = self.rapier.remove_body(kept.rapier) else { return };
+        let enabled = !kept.paused;
+        let (rapier, collider) = self.insert(blueprint, *old.position(), old.linvel(), old.angvel(), enabled);
+        let Some(kept) = self.bodies.get_mut(&body) else { return };
+        (kept.rapier, kept.collider) = (rapier, collider);
+        (kept.freedom, kept.width) = (blueprint.freedom, size(&blueprint.shape));
+    }
+
+    /// Hold a body where it is, or let it go on. Held, it keeps its place and its velocity,
+    /// nothing pushes it, and nothing touches it.
+    pub fn pause(&mut self, body: Handle, paused: bool) {
+        let Some(kept) = self.bodies.get_mut(&body) else { return };
+        kept.paused = paused;
+        self.rapier.bodies[kept.rapier].set_enabled(!paused);
+    }
+
+    /// Take a body out of the world.
+    pub fn remove(&mut self, body: Handle) {
+        if let Some(kept) = self.bodies.remove(&body) {
+            self.rapier.remove_body(kept.rapier);
+        }
+    }
+
+    /// Push a body over the next step as its model asks. A push with any part that is not a
+    /// number, or that is too large for one once it is turned into the world's axes, is not
+    /// made. A paused body is not pushed.
+    pub fn actuate(&mut self, body: Handle, actuation: &Actuation) {
+        let Some(kept) = self.bodies.get(&body).filter(|kept| !kept.paused) else { return };
+        let rigid = &mut self.rapier.bodies[kept.rapier];
+        // The model's force, torque and rates are along its own axes, and rapier's the world's.
+        let turn = *rigid.rotation();
+        match *actuation {
+            Actuation::Wrench(Wrench { force, torque }) => {
+                let (force, torque) = (turn * force, turn * torque);
+                if force.is_finite() && torque.is_finite() {
+                    rigid.add_force(force, true);
+                    rigid.add_torque(torque, true);
+                }
+            }
+            Actuation::Velocity { linear, angular } => {
+                let angular = turn * angular;
+                if linear.is_finite() && angular.is_finite() {
+                    rigid.set_linvel(linear, true);
+                    rigid.set_angvel(angular, true);
+                }
+            }
+        }
+    }
+
+    /// Step every body `dt` on, and work out what each felt over the step. A body whose motion
+    /// stops being a number is taken out.
+    pub fn step(&mut self) {
+        self.rapier.step();
+        self.steps += 1;
+        let quarantined = self.rapier.quarantine().bodies().to_vec();
+        let mut gone = Vec::new();
+        for (handle, kept) in &mut self.bodies {
+            let rigid = &mut self.rapier.bodies[kept.rapier];
+            // A push lasts one step.
+            rigid.reset_forces(false);
+            rigid.reset_torques(false);
+            if kept.paused {
+                continue;
+            }
+            let (velocity, turning, turn) = (rigid.linvel(), rigid.angvel(), *rigid.rotation());
+            // The change over the step is the mean acceleration over it, whatever made it: forces,
+            // or the ground stopping it. An accelerometer feels the acceleration less gravity's,
+            // along its own axes, whether gravity pulls the body or not. Turning rates along the
+            // body's axes change as those along the world's do turned into the body's, because
+            // the body's axes turn with ω itself.
+            let specific_force = turn.inverse() * ((velocity - kept.velocity) / self.dt - self.rapier.gravity);
+            let angular_acceleration = turn.inverse() * ((turning - kept.turning) / self.dt);
+            let numbers = [rigid.translation(), velocity, turning, specific_force, angular_acceleration];
+            // rapier itself holds a body whose motion stopped being a number where it last was.
+            if quarantined.contains(&kept.rapier) || !turn.is_finite() || !numbers.iter().all(|v| v.is_finite()) {
+                gone.push(*handle);
+                continue;
+            }
+            (kept.velocity, kept.turning) = (velocity, turning);
+            (kept.specific_force, kept.angular_acceleration) = (specific_force, angular_acceleration);
+        }
+        for handle in gone {
+            self.remove(handle);
+        }
+    }
+
+    /// How a body moves: as the last step left it, or where it was last put. `None` for a body
+    /// that is not in the world.
+    pub fn motion(&self, body: Handle) -> Option<Motion> {
+        let kept = self.bodies.get(&body)?;
+        let rigid = self.rapier.bodies.get(kept.rapier)?;
+        let turn = *rigid.rotation();
+        Some(Motion {
+            position: rigid.translation(),
+            velocity: rigid.linvel(),
+            attitude: turn,
+            rates: turn.inverse() * rigid.angvel(),
+            specific_force: kept.specific_force,
+        })
+    }
+
+    /// How fast a body's turning rates grew over the last step, about its own axes.
+    pub fn angular_acceleration(&self, body: Handle) -> Option<DVec3> {
+        self.bodies.get(&body).map(|kept| kept.angular_acceleration)
+    }
+
+    /// Put a body made from `blueprint` into rapier, with its collider.
+    fn insert(
+        &mut self,
+        blueprint: &Blueprint,
+        pose: Pose,
+        velocity: DVec3,
+        turning: DVec3,
+        enabled: bool,
+    ) -> (RigidBodyHandle, ColliderHandle) {
+        let builder = match blueprint.freedom {
+            Freedom::Free => RigidBodyBuilder::dynamic(),
+            Freedom::Planar => RigidBodyBuilder::dynamic().locked_axes(
+                LockedAxes::TRANSLATION_LOCKED_Z | LockedAxes::ROTATION_LOCKED_X | LockedAxes::ROTATION_LOCKED_Y,
+            ),
+            Freedom::Imposed => RigidBodyBuilder::kinematic_velocity_based(),
+        };
+        // Its mass and inertia are the blueprint's, about its centre: its collider has none.
+        let mass = MassProperties::with_inertia_matrix(DVec3::ZERO, blueprint.mass, blueprint.inertia);
+        let body = builder
+            .pose(pose)
+            .linvel(velocity)
+            .angvel(turning)
+            .additional_mass_properties(mass)
+            .gravity_scale(if blueprint.weightless { 0.0 } else { 1.0 })
+            .can_sleep(false)
+            // rapier would hold a body to a quarter turn a step, for the sake of collisions
+            // between fast bodies: 314 rad/s at 400 Hz. A body here turns as it is pushed to.
+            .allow_fast_rotation(true)
+            .enabled(enabled);
+        let rapier = self.rapier.insert_body(body);
+        let shape = match blueprint.shape {
+            Shape::Ball { radius } => SharedShape::ball(radius),
+            Shape::Box { half } => SharedShape::cuboid(half.x, half.y, half.z),
+            Shape::Capsule { half_length, radius } => SharedShape::capsule_x(half_length, radius),
+        };
+        let collider = ColliderBuilder::new(shape)
+            .density(0.0)
+            .friction(blueprint.friction)
+            .friction_combine_rule(CoefficientCombineRule::Multiply);
+        (rapier, self.rapier.insert_collider(collider, Some(rapier)))
+    }
+}
+
+/// How large a body of `shape` is, in metres: the width of the smallest ball about its centre
+/// that holds all of it.
+pub fn size(shape: &Shape) -> f64 {
+    match *shape {
+        Shape::Ball { radius } => 2.0 * radius,
+        // Its corners are furthest from its centre.
+        Shape::Box { half } => 2.0 * half.length(),
+        Shape::Capsule { half_length, radius } => 2.0 * (half_length + radius),
+    }
+}
