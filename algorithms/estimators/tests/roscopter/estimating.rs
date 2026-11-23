@@ -74,6 +74,34 @@ fn a_wrong_starting_heading_is_put_right_the_short_way() {
 }
 
 #[test]
+fn a_heading_correction_that_goes_part_of_the_way_goes_the_short_way() {
+    // The same start, 1 rad east of the truth across ±π, with a magnetometer trusted to 0.5 rad,
+    // so that the first correction moves the yaw P/(P + R) = 1/1.25 = 0.8 of the way. The short way
+    // that is 0.8 rad back, to 0.2 rad from the truth. The long way, 0.8 of 2π − 1 = 5.28 rad
+    // forward, would put it 1.06 rad from the truth, further than it started.
+    let settings = RoscopterSettings { heading_noise: 0.5, ..RoscopterSettings::default() };
+    let mut run = Run::new(
+        settings,
+        Sensors::exact(Origin::default()),
+        Flight::still(Truth::still(DVec3::ZERO, attitude(0.0, 0.0, 3.0))),
+        400,
+    );
+    let field = run.sensors.field;
+    run.sensors.field = DQuat::from_rotation_z(-1.0) * field;
+    run.fly(1.0);
+    run.sensors.field = field;
+    let yaw = |estimate: &triq_algorithm_estimators::Estimate| {
+        let (yaw, _, _) = DQuat::from_array(estimate.motion.attitude).to_euler(glam::EulerRot::ZYX);
+        wrapped(yaw - 3.0)
+    };
+    let flown = run.fly(2.0);
+    for (_, estimate) in &flown {
+        assert!(yaw(&estimate.unwrap()).abs() <= 1.0 + 1e-9, "{}", yaw(&estimate.unwrap()));
+    }
+    assert!(yaw(&flown.last().unwrap().1.unwrap()).abs() < 0.02, "{}", yaw(&flown.last().unwrap().1.unwrap()));
+}
+
+#[test]
 fn a_wrong_starting_position_is_put_right_when_its_starting_deviation_allows_it() {
     // A receiver that settles as the estimator starts: its fixes put the body 20 m east until
     // 1 s, and then where it is. Told that its starting north and east may be 30 m out, the

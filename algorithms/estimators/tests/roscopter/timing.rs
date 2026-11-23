@@ -114,6 +114,19 @@ fn a_gap_of_more_than_a_tenth_of_a_second_starts_it_again_and_a_shorter_one_does
 }
 
 #[test]
+fn a_reading_from_inside_a_gap_is_refused_as_it_starts_again() {
+    // The IMU's readings stop at 2.9975 s and come again at 3.2 s, which starts the estimator
+    // again. A pressure of 3.1 s, from before it started again, is not one of the readings it
+    // starts from: it is refused, and counted in the status once it has found itself.
+    let mut run = found();
+    run.estimator.barometer(&run.sensors.barometer(&Truth { time: 3.1, ..standing() }));
+    run.tick = 1280;
+    let flown = run.fly(1.5);
+    let first = flown.iter().find_map(|(_, estimate)| *estimate).unwrap();
+    assert_eq!(first.status.rejected_barometer, 1);
+}
+
+#[test]
 fn readings_of_the_same_time_as_the_last_of_their_kind_are_passed_over() {
     // An IMU reading twice gives no second estimate and changes nothing. A fix twice is put in
     // once, and its second is not counted as refused.
