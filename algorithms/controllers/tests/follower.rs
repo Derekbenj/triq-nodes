@@ -247,16 +247,20 @@ fn it_asks_for_at_least_the_least_lift() {
 #[test]
 fn the_default_loops_are_held_to_what_the_cascades_default_limits_make_level() {
     // The cascade tilts at most 25° and makes from 0.4 to 0.85 of the throttle, 0.65 of which
-    // hovers. Level, that is g·tan 25° either way across, and from 0.31 g up to 0.38 g down.
+    // hovers. Level under 9.81 m/s², that is 9.81·tan 25° = 4.57 m/s² either way across, and from
+    // 9.81·(1 − 0.85/0.65) = −3.02 to 9.81·(1 − 0.4/0.65) = 3.77 m/s² down. They are plain numbers:
+    // a follower told another gravity keeps them, and a vehicle with other limits gives its loops
+    // its own.
     let defaults = FollowerSettings::default();
-    let g = 9.81;
-    let across = g * 25f64.to_radians().tan();
     for axis in [0, 1] {
-        assert!((defaults.position[axis].min.unwrap() + across).abs() < 1e-12);
-        assert!((defaults.position[axis].max.unwrap() - across).abs() < 1e-12);
+        assert_eq!((defaults.position[axis].min, defaults.position[axis].max), (Some(-4.57), Some(4.57)));
     }
-    assert!((defaults.position[2].min.unwrap() - g * (1.0 - 0.85 / 0.65)).abs() < 1e-12);
-    assert!((defaults.position[2].max.unwrap() - g * (1.0 - 0.4 / 0.65)).abs() < 1e-12);
+    assert_eq!((defaults.position[2].min, defaults.position[2].max), (Some(-3.02), Some(3.77)));
+    let g = 9.81;
+    assert!((g * 25f64.to_radians().tan() - 4.57).abs() < 0.005);
+    assert!((g * (1.0 - 0.85 / 0.65) + 3.02).abs() < 0.005 && (g * (1.0 - 0.4 / 0.65) - 3.77).abs() < 0.005);
+    let elsewhere: FollowerSettings = serde_json::from_value(json!({ "gravity": 3.71 })).unwrap();
+    assert_eq!(elsewhere.position, defaults.position);
     // The yaw loop asks for no more than the cascade's 60°/s.
     assert_eq!((defaults.yaw.min, defaults.yaw.max), (Some(-60f64.to_radians()), Some(60f64.to_radians())));
 }
@@ -264,13 +268,13 @@ fn the_default_loops_are_held_to_what_the_cascades_default_limits_make_level() {
 #[test]
 fn a_position_loop_does_not_learn_past_what_the_vehicle_can_make() {
     // Held 50 m south of the trajectory for twenty seconds, the north loop asks for all it may,
-    // g·tan 25°, the whole time. Back on the trajectory, what its integral, 0.01 per m s,
+    // 4.57 m/s², the whole time. Back on the trajectory, what its integral, 0.01 per m s,
     // learned is the half trapezoid down from the last 50 m, 0.01 · 0.005 · 50. Had it learned
     // all along, it would ask for 10 m/s².
     let mut follower = Follower::new(FollowerSettings::default()).unwrap();
     let trajectory = hold([0.0, 0.0, -5.0], 0.0);
     let away = hovering([-50.0, 0.0, -5.0], 0.0);
-    let most = -(9.81 * 25f64.to_radians().tan() / 9.81).atan();
+    let most = -(4.57f64 / 9.81).atan();
     for _ in 0..2000 {
         let [_, pitch, ..] = follower.step(&away, &trajectory, DT).unwrap().values;
         assert!((pitch - most).abs() < 1e-12, "{pitch}");
