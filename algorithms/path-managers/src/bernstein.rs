@@ -25,11 +25,10 @@ impl Value for DVec3 {
     }
 }
 
-/// The most times a polynomial is halved to prove a limit: into at most 1024 pieces, and
-/// 2047 looked at, so that a proof always ends soon.
+/// How many times a polynomial is halved, at most, to prove a limit or to tighten a bound: into
+/// 1024 pieces, 2047 looked at, so that either always ends soon. Every halving brings the hulls
+/// about four times closer to the curve.
 const DEPTH: usize = 10;
-/// How many times a bound is tightened by halving: into 16 pieces.
-const BOUND_DEPTH: usize = 4;
 
 /// A polynomial over a time, from its control points.
 #[derive(Debug, Clone, PartialEq)]
@@ -39,15 +38,19 @@ pub struct Bernstein<V> {
 }
 
 impl<V: Value> Bernstein<V> {
-    /// The polynomial whose control points are `points`, at least one, over `duration` seconds.
+    /// The polynomial whose control points are `points`, over `duration` seconds. With no points
+    /// at all it is zero throughout.
     pub fn new(points: Vec<V>, duration: f64) -> Self {
+        let points = if points.is_empty() { vec![V::default()] } else { points };
         Self { points, duration }
     }
 
+    /// Its control points, from the first, where it starts, to the last, where it ends.
     pub fn points(&self) -> &[V] {
         &self.points
     }
 
+    /// The seconds it lasts.
     pub fn duration(&self) -> f64 {
         self.duration
     }
@@ -76,6 +79,19 @@ impl<V: Value> Bernstein<V> {
         Self { points, duration: self.duration }
     }
 
+    /// What it is the rate of change of, starting at `start`: of one degree more, each control point
+    /// the last plus this one's times the duration over the new degree, so that its derivative is
+    /// this again.
+    pub fn integral(&self, start: V) -> Self {
+        let step = self.duration / self.points.len() as f64;
+        let mut points = vec![start];
+        for point in &self.points {
+            let last = points[points.len() - 1];
+            points.push(last + *point * step);
+        }
+        Self { points, duration: self.duration }
+    }
+
     /// Its first half and its second, each of the same degree over half the time: the first
     /// and the last points of each round of de Casteljau's construction at halfway.
     pub fn halves(&self) -> (Self, Self) {
@@ -94,12 +110,13 @@ impl<V: Value> Bernstein<V> {
         (Self { points: first, duration }, Self { points: second, duration })
     }
 
-    /// No less than the largest size it reaches over its whole time. Each piece is no larger than
-    /// its largest control point, and halving makes the pieces' hulls hug it more closely; it
-    /// never loosens them, as each half's control points are averages of the whole's. Infinite
-    /// if any control point is not finite.
+    /// No less than the largest size it reaches over its whole time: the largest control point of
+    /// its pieces after ten halvings. Each piece is no larger than its largest control point, and
+    /// halving makes the pieces' hulls hug it more closely; it never loosens them, as each half's
+    /// control points are averages of the whole's. So a bound is never more than a limit that
+    /// [`Bernstein::within`] proved. Infinite if any control point is not finite.
     pub fn bound(&self) -> f64 {
-        bound(self, BOUND_DEPTH)
+        bound(self, DEPTH)
     }
 
     /// Whether it is never larger than `limit` over its whole time, proven by halving it until
