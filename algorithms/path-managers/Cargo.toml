@@ -10,4 +10,7 @@ triq.workspace = true
 triq-message-types.workspace = true
 glam.workspace = true
 serde.workspace = true
+
+[dev-dependencies]
+# The tests read and write the profile setting as JSON.
 serde_json.workspace = true

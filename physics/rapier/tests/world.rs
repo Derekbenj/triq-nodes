@@ -1,0 +1,752 @@
+//! The world alone: rapier in north, east and down, flown with the models directly. No triq, no
+//! sleeping. The world's g is 9.81 m/s², and it steps at 400 Hz here.
+use glam::{DMat3, DQuat, DVec3};
+use std::sync::mpsc;
+use std::time::Duration;
+use triq_models::mount::{self, Mount};
+use triq_models::{
+    Actuation, Blueprint, Freedom, Motion, Shape, Wrench, double_integrator, multirotor, single_integrator, unicycle,
+};
+use triq_physics_rapier::world::{Handle, Start, World, size};
+
+const DT: f64 = 1.0 / 400.0;
+const G: f64 = 9.81;
+
+/// A solid ball of 1 kg and 10 cm radius that gravity pulls and forces move.
+fn ball() -> Blueprint {
+    Blueprint {
+        mass: 1.0,
+        inertia: DMat3::from_diagonal(DVec3::splat(0.4 * 0.01)),
+        shape: Shape::Ball { radius: 0.1 },
+        friction: 0.5,
+        freedom: Freedom::Free,
+        weightless: false,
+    }
+}
+
+/// The default multirotor: a box of 3.5 kg, 0.74 by 0.74 by 0.2 m.
+fn quad() -> Blueprint {
+    multirotor::blueprint(&multirotor::Settings::default()).unwrap()
+}
+
+fn at(north: f64, east: f64, down: f64) -> Start {
+    Start { position: DVec3::new(north, east, down), yaw: 0.0 }
+}
+
+fn motion(world: &World, body: Handle) -> Motion {
+    world.motion(body).expect("the body is in the world")
+}
+
+fn wrench(force: DVec3, torque: DVec3) -> Actuation {
+    Actuation::Wrench(Wrench { force, torque })
+}
+
+/// The world's angular momentum of a body that moves as `motion` does, with `inertia`.
+fn momentum(motion: &Motion, inertia: DMat3) -> DVec3 {
+    motion.attitude * (inertia * motion.rates)
+}
+
+#[test]
+fn a_dropped_body_falls_half_g_t_squared_and_feels_nothing() {
+    let mut world = World::new(DT);
+    let body = world.add(&ball(), at(0.0, 0.0, -100.0));
+    for _ in 0..400 {
+        world.step();
+        let falling = motion(&world, body);
+        // In free fall an accelerometer reads nothing.
+        assert!(falling.specific_force.length() < 1e-9, "{}", falling.specific_force);
+    }
+    let fallen = motion(&world, body);
+    let t = world.time();
+    assert!((fallen.velocity.z - G * t).abs() < 1e-9, "{}", fallen.velocity);
+    // Semi-implicit Euler moves each step by the velocity at the step's end, so it falls ahead of
+    // ½gt² by ½gt·h for steps of h: no more than ½gt·dt, however a step is divided.
+    let ahead = fallen.position.z - (-100.0 + 0.5 * G * t * t);
+    assert!((0.0..=0.5 * G * t * DT).contains(&ahead), "{ahead} m ahead of ½gt²");
+    assert_eq!((fallen.position.x, fallen.position.y), (0.0, 0.0));
+}
+
+#[test]
+fn a_box_dropped_onto_the_ground_comes_to_rest_does_not_sink_and_feels_one_g_upward() {
+    let mut world = World::new(DT);
+    // Resting, its centre is half its height, 0.1 m, above the ground. It starts 5 cm higher.
+    let body = world.add(&quad(), at(0.0, 0.0, -0.15));
+    for _ in 0..400 {
+        world.step();
+    }
+    for _ in 0..400 {
+        world.step();
+        let resting = motion(&world, body);
+        assert!(resting.velocity.length() < 1e-6, "{}", resting.velocity);
+        assert!((resting.position.z + 0.1).abs() < 1e-5, "its centre is at {} m", resting.position.z);
+        let error = resting.specific_force - DVec3::new(0.0, 0.0, -G);
+        assert!(error.length() < 1e-3, "{}", resting.specific_force);
+    }
+}
+
+#[test]
+fn a_box_resting_on_another_feels_one_g_as_the_one_under_it_does() {
+    // rapier's single pass over each contact leaves the upper box many m/s² from one g.
+    for rate in [100.0, 400.0] {
+        let mut world = World::new(1.0 / rate);
+        let under = world.add(&quad(), at(0.0, 0.0, -0.1));
+        // A centimetre above where it rests on the other, 0.1 + 0.2 m up.
+        let over = world.add(&quad(), at(0.0, 0.0, -0.31));
+        let second = rate as usize;
+        for _ in 0..second {
+            world.step();
+        }
+        for _ in 0..second {
+            world.step();
+            for (body, centre) in [(under, -0.1), (over, -0.3)] {
+                let resting = motion(&world, body);
+                let error = resting.specific_force - DVec3::new(0.0, 0.0, -G);
+                assert!(error.length() < 1e-3, "{} at {rate} Hz, {centre} m", resting.specific_force);
+                // Landing, the upper one may slide a little on the other.
+                assert!((resting.position - DVec3::new(0.0, 0.0, centre)).length() < 1e-3, "{}", resting.position);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_body_goes_as_fast_as_it_is_pushed_to() {
+    // rapier would hold every body to 400 m/s.
+    let settings = double_integrator::Settings::default();
+    let mut world = World::new(DT);
+    let body = world.add(&double_integrator::blueprint(&settings).unwrap(), at(0.0, 0.0, -10.0));
+    let told = double_integrator::Command { linear: DVec3::new(100.0, 0.0, 0.0), angular: DVec3::ZERO };
+    for _ in 0..2400 {
+        world.actuate(body, &double_integrator::drive(&settings, &motion(&world, body), Some(&told)));
+        world.step();
+    }
+    let fast = motion(&world, body);
+    assert!((fast.velocity.x - 600.0).abs() < 1e-6, "{} after 6 s at 100 m/s²", fast.velocity);
+    assert!((fast.specific_force - DVec3::new(100.0, 0.0, -G)).length() < 1e-6, "{}", fast.specific_force);
+}
+
+/// A world with a body of `blueprint` that has rested on the ground for a second, and has just
+/// been made again from `remade`.
+fn landed_then_remade(blueprint: &Blueprint, remade: &Blueprint) -> (World, Handle) {
+    let mut world = World::new(DT);
+    let body = world.add(blueprint, at(0.0, 0.0, 0.0));
+    for _ in 0..400 {
+        world.step();
+    }
+    world.remake(body, remade);
+    (world, body)
+}
+
+#[test]
+fn a_landed_body_made_taller_rests_on_the_ground_and_feels_one_g() {
+    let taller = multirotor::Settings { size: [0.74, 0.74, 0.6], ..Default::default() };
+    let (mut world, body) = landed_then_remade(&quad(), &multirotor::blueprint(&taller).unwrap());
+    // Half its new height up, at once.
+    assert!((motion(&world, body).position.z + 0.3).abs() < 1e-9, "{}", motion(&world, body).position);
+    for _ in 0..400 {
+        world.step();
+        let resting = motion(&world, body);
+        assert!((resting.specific_force - DVec3::new(0.0, 0.0, -G)).length() < 1e-3, "{}", resting.specific_force);
+        assert!(resting.velocity.length() < 1e-6, "{}", resting.velocity);
+    }
+}
+
+#[test]
+fn a_unicycle_made_taller_rests_on_the_ground() {
+    let low = unicycle::blueprint(&unicycle::Settings::default()).unwrap();
+    let tall = unicycle::Settings { size: [0.6, 0.4, 0.6], ..Default::default() };
+    let (mut world, body) = landed_then_remade(&low, &unicycle::blueprint(&tall).unwrap());
+    for _ in 0..10 {
+        world.step();
+        assert_eq!(motion(&world, body).position, DVec3::new(0.0, 0.0, -0.3));
+    }
+}
+
+#[test]
+fn a_landed_body_made_heavier_feels_one_g_throughout() {
+    let heavier = multirotor::Settings { mass: 4.0, ..Default::default() };
+    let (mut world, body) = landed_then_remade(&quad(), &multirotor::blueprint(&heavier).unwrap());
+    for step in 0..400 {
+        world.step();
+        let resting = motion(&world, body);
+        // rapier starts each contact from the push it took the step before, for the lighter body,
+        // and closes on the heavier one's within two steps. Made again from nothing, the contact
+        // started from no push at all, and the body felt 0.3 m/s² from one g.
+        let bound = if step < 2 { 1e-2 } else { 1e-3 };
+        assert!((resting.specific_force - DVec3::new(0.0, 0.0, -G)).length() < bound, "{}", resting.specific_force);
+    }
+}
+
+#[test]
+fn a_box_pushed_along_the_ground_holds_or_slides_by_its_own_friction() {
+    // The default multirotor's friction is 0.5: against the ground, a push of more than half its
+    // weight slides it, at the push less half its weight over its mass.
+    let push = |share: f64| {
+        let mut world = World::new(DT);
+        let body = world.add(&quad(), at(0.0, 0.0, -0.1));
+        for _ in 0..400 {
+            world.actuate(body, &wrench(DVec3::new(share * 3.5 * G, 0.0, 0.0), DVec3::ZERO));
+            world.step();
+        }
+        motion(&world, body).velocity
+    };
+    assert!(push(0.4).length() < 1e-6, "{}", push(0.4));
+    let slid = push(0.6);
+    assert!((slid - DVec3::new(0.1 * G, 0.0, 0.0)).length() < 1e-3, "{slid} after a second");
+}
+
+#[test]
+fn a_body_spinning_with_no_torque_keeps_its_angular_momentum() {
+    let inertia = DMat3::from_diagonal(DVec3::new(1.0, 2.0, 3.0));
+    let tumbler = Blueprint { inertia, weightless: true, ..ball() };
+    let mut world = World::new(DT);
+    let body = world.add(&tumbler, at(0.0, 0.0, -10.0));
+    // One step of torque starts it turning about an axis that is none of its principal axes.
+    let rates = DVec3::new(1.0, 0.1, 1.0);
+    world.actuate(body, &wrench(DVec3::ZERO, inertia * rates / DT));
+    world.step();
+    let start = momentum(&motion(&world, body), inertia);
+    let (mut slowest, mut fastest) = (f64::INFINITY, f64::NEG_INFINITY);
+    for _ in 0..4000 {
+        world.step();
+        let turning = motion(&world, body);
+        (slowest, fastest) = (slowest.min(turning.rates.x), fastest.max(turning.rates.x));
+        // rapier corrects the turning of the axes by an explicit, first-order step, scaled to keep
+        // the size of the momentum. Each step is off by about (|ω| dt)² of it, so over T = 10 s
+        // the momentum strays by no more than |ω|² dt T of itself.
+        let bound = rates.length_squared() * DT * 10.0 * start.length();
+        let strayed = (momentum(&turning, inertia) - start).length();
+        assert!(strayed < bound, "{strayed} from {start}");
+    }
+    // It tumbles: its rates about its own axes change. A body that kept its rates would keep a
+    // momentum that turns with it.
+    assert!(fastest - slowest > 0.1, "its roll rate stays between {slowest} and {fastest}");
+}
+
+#[test]
+fn a_fast_spin_is_not_slowed() {
+    // rapier would hold a body to a quarter turn a step, 314 rad/s at 400 Hz.
+    let mut world = World::new(DT);
+    let body = world.add(&Blueprint { weightless: true, ..ball() }, at(0.0, 0.0, -10.0));
+    let inertia = ball().inertia;
+    world.actuate(body, &wrench(DVec3::ZERO, inertia * DVec3::new(0.0, 0.0, 500.0) / DT));
+    for _ in 0..10 {
+        world.step();
+    }
+    assert!((motion(&world, body).rates.z - 500.0).abs() < 1e-6, "{}", motion(&world, body).rates);
+}
+
+/// A multirotor in the air whose rotors have settled on `command`, and its state.
+fn settled(world: &mut World, command: &multirotor::Command) -> (Handle, multirotor::State) {
+    let settings = multirotor::Settings::default();
+    let mut state = multirotor::State::new(&settings).unwrap();
+    // A second of the same command settles every rotor: e^(-1/0.02) of each gap is left.
+    multirotor::step(&settings, &mut state, &Motion::default(), command, 1.0);
+    (world.add(&quad(), at(0.0, 0.0, -10.0)), state)
+}
+
+/// Fly a multirotor told `command` for `steps`.
+fn fly(world: &mut World, body: Handle, state: &mut multirotor::State, command: &multirotor::Command, steps: usize) {
+    let settings = multirotor::Settings::default();
+    for _ in 0..steps {
+        let actuation = multirotor::step(&settings, state, &motion(world, body), command, DT);
+        world.actuate(body, &actuation);
+        world.step();
+    }
+}
+
+#[test]
+fn a_multirotor_asked_for_its_weight_hovers_where_it_is() {
+    let mut world = World::new(DT);
+    let weight = DVec3::new(0.0, 0.0, -3.5 * G);
+    let command = multirotor::Command { wrench: Some(Wrench { force: weight, torque: DVec3::ZERO }), rotors: None };
+    let (body, mut state) = settled(&mut world, &command);
+    fly(&mut world, body, &mut state, &command, 800);
+    let hovering = motion(&world, body);
+    assert!((hovering.position - DVec3::new(0.0, 0.0, -10.0)).length() < 1e-6, "{}", hovering.position);
+    assert!(hovering.velocity.length() < 1e-6, "{}", hovering.velocity);
+    assert!((hovering.specific_force - DVec3::new(0.0, 0.0, -G)).length() < 1e-9, "{}", hovering.specific_force);
+}
+
+#[test]
+fn a_multirotor_with_a_roll_torque_rolls_at_torque_times_time_over_inertia() {
+    let mut world = World::new(DT);
+    let (torque, inertia) = (0.1, 0.08);
+    let weight = DVec3::new(0.0, 0.0, -3.5 * G);
+    let push = Wrench { force: weight, torque: DVec3::new(torque, 0.0, 0.0) };
+    let command = multirotor::Command { wrench: Some(push), rotors: None };
+    let (body, mut state) = settled(&mut world, &command);
+    for step in 1..=160 {
+        fly(&mut world, body, &mut state, &command, 1);
+        let t = step as f64 * DT;
+        let rolling = motion(&world, body);
+        // About a principal axis, ω × Jω is nothing: the roll rate grows at τ/I and nothing else turns.
+        let expected = DVec3::new(torque * t / inertia, 0.0, 0.0);
+        assert!((rolling.rates - expected).length() < 1e-9, "{} at {t} s", rolling.rates);
+        let spin_up = world.angular_acceleration(body).unwrap();
+        assert!((spin_up - DVec3::new(torque / inertia, 0.0, 0.0)).length() < 1e-9, "{spin_up}");
+    }
+}
+
+#[test]
+fn a_unicycle_at_two_metres_a_second_and_half_a_radian_circles_at_radius_four_on_the_plane() {
+    let settings = unicycle::Settings::default();
+    let mut world = World::new(DT);
+    let body = world.add(&unicycle::blueprint(&settings).unwrap(), at(0.0, 0.0, 0.0));
+    let command = unicycle::Command { speed: 2.0, turn_rate: 0.5 };
+    let drive = |world: &mut World| {
+        let actuation = unicycle::drive(&settings, &motion(world, body), Some(&command), DT);
+        world.actuate(body, &actuation);
+        world.step();
+    };
+    // Its speed closes in 0.5 s and its turn in 0.25 s: 10 s is twenty speed times.
+    for _ in 0..4000 {
+        drive(&mut world);
+    }
+    let first = motion(&world, body);
+    // Turning right at its heading ψ, the centre of its circle is 4 m to its right, (-sin ψ, cos ψ).
+    let centre = |moving: &Motion| {
+        let heading = moving.attitude * DVec3::X;
+        moving.position + 4.0 * DVec3::new(-heading.y, heading.x, 0.0)
+    };
+    // One full turn takes 2π / 0.5 s.
+    for _ in 0..(4.0 * std::f64::consts::PI / DT) as usize {
+        drive(&mut world);
+        let moving = motion(&world, body);
+        // Each step it turns 1.25 mrad while its push stays put in the world: a few of those of
+        // the radius, 1 cm, is all the circle may be off.
+        let off = (centre(&moving) - centre(&first)).truncate().length();
+        assert!(off < 0.01, "the centre of its circle moved {off} m");
+        // It rests on the ground, half its height of 0.3 m up, and does not tip.
+        assert!((moving.position.z + 0.15).abs() < 1e-12, "{}", moving.position);
+        assert!((moving.attitude * DVec3::Z - DVec3::Z).length() < 1e-12, "{}", moving.attitude);
+        assert!((moving.velocity.length() - 2.0).abs() < 1e-3, "{}", moving.velocity);
+        assert!((moving.rates - DVec3::new(0.0, 0.0, 0.5)).length() < 1e-3, "{}", moving.rates);
+    }
+}
+
+#[test]
+fn a_single_integrator_moves_and_turns_exactly_as_it_is_told() {
+    let mut world = World::new(DT);
+    let blueprint = single_integrator::blueprint(&single_integrator::Settings::default()).unwrap();
+    let body = world.add(&blueprint, at(0.0, 0.0, -1.0));
+    let told = single_integrator::Command { linear: DVec3::new(1.0, 2.0, -0.5), angular: DVec3::new(0.0, 0.0, 0.5) };
+    for step in 0..400 {
+        world.actuate(body, &single_integrator::drive(Some(&told)));
+        world.step();
+        if step == 0 {
+            // Its velocity is set at once, from rest: over the first step it feels all of that.
+            let first = motion(&world, body);
+            let felt = first.attitude.inverse() * (told.linear / DT - DVec3::new(0.0, 0.0, G));
+            assert!((first.specific_force - felt).length() < 1e-9, "{}", first.specific_force);
+        }
+    }
+    let moved = motion(&world, body);
+    assert!((moved.position - DVec3::new(1.0, 2.0, -1.5)).length() < 1e-9, "{}", moved.position);
+    assert!((moved.velocity - told.linear).length() < 1e-12, "{}", moved.velocity);
+    // rapier turns a body by 2 atan(ω h / 2) a step of h, not ω h: (ω h)³ / 12 short each step.
+    let yaw = moved.attitude.to_euler(glam::EulerRot::ZYX).0;
+    assert!((yaw - 0.5).abs() < 400.0 * (0.5 * DT).powi(3) / 12.0, "{yaw}");
+    assert!((moved.rates - told.angular).length() < 1e-12, "{}", moved.rates);
+    // Gravity does not pull it: it holds its velocity without being told anything but that.
+    assert!((moved.specific_force - moved.attitude.inverse() * DVec3::new(0.0, 0.0, -G)).length() < 1e-9);
+}
+
+#[test]
+fn a_single_integrator_goes_through_the_ground() {
+    let mut world = World::new(DT);
+    let blueprint = single_integrator::blueprint(&single_integrator::Settings::default()).unwrap();
+    let body = world.add(&blueprint, at(0.0, 0.0, -1.0));
+    let down = single_integrator::Command { linear: DVec3::new(0.0, 0.0, 1.0), angular: DVec3::ZERO };
+    for _ in 0..800 {
+        world.actuate(body, &single_integrator::drive(Some(&down)));
+        world.step();
+    }
+    assert!((motion(&world, body).position - DVec3::new(0.0, 0.0, 1.0)).length() < 1e-9);
+}
+
+#[test]
+fn a_double_integrator_accelerates_and_spins_up_as_it_is_told() {
+    let settings = double_integrator::Settings::default();
+    let mut world = World::new(DT);
+    let body = world.add(&double_integrator::blueprint(&settings).unwrap(), at(0.0, 0.0, -10.0));
+    let told = double_integrator::Command { linear: DVec3::new(1.0, -2.0, 0.5), angular: DVec3::new(0.0, 0.0, 0.4) };
+    for _ in 0..400 {
+        let actuation = double_integrator::drive(&settings, &motion(&world, body), Some(&told));
+        world.actuate(body, &actuation);
+        world.step();
+        let moving = motion(&world, body);
+        // What an accelerometer feels is the acceleration less gravity's, along its own axes.
+        let feels = moving.attitude.inverse() * (told.linear - DVec3::new(0.0, 0.0, G));
+        assert!((moving.specific_force - feels).length() < 1e-9, "{}", moving.specific_force);
+        assert!((world.angular_acceleration(body).unwrap() - told.angular).length() < 1e-9);
+    }
+    let moved = motion(&world, body);
+    assert!((moved.velocity - told.linear).length() < 1e-9, "{}", moved.velocity);
+    assert!((moved.rates - told.angular).length() < 1e-9, "{}", moved.rates);
+    // Ahead of ½at² by no more than ½|a|t·dt, as a fall is ahead of ½gt².
+    let ahead = (moved.position - DVec3::new(0.0, 0.0, -10.0) - 0.5 * told.linear).length();
+    assert!(ahead <= 0.5 * told.linear.length() * DT, "{ahead}");
+    let yaw = moved.attitude.to_euler(glam::EulerRot::ZYX).0;
+    assert!((yaw - 0.2).abs() <= 0.5 * 0.4 * DT, "{yaw}");
+}
+
+#[test]
+fn a_weightless_body_at_rest_feels_one_g_upward() {
+    // Something holds it up that the world does not show: what it feels is what holds it.
+    let mut world = World::new(DT);
+    let blueprint = double_integrator::blueprint(&double_integrator::Settings::default()).unwrap();
+    let turned = Start { position: DVec3::new(0.0, 0.0, -10.0), yaw: 1.0 };
+    let body = world.add(&blueprint, turned);
+    for _ in 0..10 {
+        world.step();
+    }
+    let still = motion(&world, body);
+    assert_eq!(still.position, DVec3::new(0.0, 0.0, -10.0));
+    assert!((still.specific_force - DVec3::new(0.0, 0.0, -G)).length() < 1e-12, "{}", still.specific_force);
+}
+
+#[test]
+fn a_mount_on_a_body_that_spins_up_and_speeds_up_feels_what_that_place_does() {
+    let settings = double_integrator::Settings::default();
+    let mut world = World::new(DT);
+    let body = world.add(&double_integrator::blueprint(&settings).unwrap(), at(0.0, 0.0, -10.0));
+    let place = Mount { position: [0.5, 0.2, -0.1], roll: -0.2, pitch: 0.1, yaw: 0.3 };
+    let mut before: Option<Motion> = None;
+    for step in 0..400 {
+        // It spins up about its front, then about another axis while it still turns about the
+        // front: its turning and how that grows are not along one axis.
+        let angular = if step < 200 { DVec3::new(2.0, 0.0, 0.0) } else { DVec3::new(0.0, -0.3, 1.0) };
+        let told = double_integrator::Command { linear: DVec3::new(1.0, 0.0, 0.5), angular };
+        let actuation = double_integrator::drive(&settings, &motion(&world, body), Some(&told));
+        world.actuate(body, &actuation);
+        world.step();
+        let spin_up = world.angular_acceleration(body).unwrap();
+        let moving = motion(&world, body);
+        // rapier holds the torque still in the world over a step, while the body turns
+        // |ω| dt under it.
+        let turned = moving.rates.length() * DT * angular.length();
+        assert!((spin_up - angular).length() <= 2.0 * turned + 1e-9, "{spin_up} at step {step}");
+        let mounted = mount::at(&place, &moving, spin_up);
+        if let Some(before) = before {
+            // How the mount's own place and velocity change over the step. A difference over a
+            // step is the mean over it, about half a step from its end. Here the mount's
+            // acceleration is under 4 m/s², and changes at under 4 m/s³ (|ω|³|r| + 3|ω||α||r|
+            // at most), so half a step of either is under half of this.
+            let bound = DT * 4.0;
+            let went = (mounted.position - before.position) / DT;
+            assert!((went - mounted.velocity).length() < bound, "{went} against {}", mounted.velocity);
+            let felt =
+                mounted.attitude.inverse() * ((mounted.velocity - before.velocity) / DT - DVec3::new(0.0, 0.0, G));
+            assert!((felt - mounted.specific_force).length() < bound, "{felt} against {}", mounted.specific_force);
+        }
+        before = Some(mounted);
+    }
+    // By the end it turns at over 1 rad/s.
+    assert!(motion(&world, body).rates.length() > 1.0);
+}
+
+#[test]
+fn a_new_start_puts_the_body_there_at_rest_with_no_spike_in_what_it_feels() {
+    let mut world = World::new(DT);
+    let body = world.add(&quad(), at(0.0, 0.0, -50.0));
+    let spin = wrench(DVec3::ZERO, DVec3::new(0.0, 0.0, 0.5));
+    for _ in 0..400 {
+        world.actuate(body, &spin);
+        world.step();
+    }
+    assert!(motion(&world, body).velocity.z > 9.0);
+    let start = Start { position: DVec3::new(5.0, 5.0, -10.0), yaw: 1.0 };
+    world.place(body, start);
+    let placed = motion(&world, body);
+    assert_eq!((placed.position, placed.velocity, placed.rates), (start.position, DVec3::ZERO, DVec3::ZERO));
+    assert!(placed.attitude.angle_between(DQuat::from_rotation_z(1.0)) < 1e-12);
+    world.step();
+    // It falls freely from rest, and feels nothing. Seen as a change from 9.81 m/s, it would feel
+    // nearly 4000 m/s², and its spin of 4.2 rad/s stopping, over 1600 rad/s².
+    assert!(motion(&world, body).specific_force.length() < 1e-9, "{}", motion(&world, body).specific_force);
+    assert!(world.angular_acceleration(body).unwrap().length() < 1e-9);
+}
+
+#[test]
+fn a_paused_body_stays_where_it_is_and_carries_on_when_resumed() {
+    let settings = double_integrator::Settings::default();
+    let mut world = World::new(DT);
+    let body = world.add(&double_integrator::blueprint(&settings).unwrap(), at(0.0, 0.0, -10.0));
+    let push = double_integrator::Command { linear: DVec3::new(4.0, 0.0, 0.0), angular: DVec3::ZERO };
+    for _ in 0..100 {
+        world.actuate(body, &double_integrator::drive(&settings, &motion(&world, body), Some(&push)));
+        world.step();
+    }
+    let moving = motion(&world, body);
+    assert!((moving.velocity.x - 1.0).abs() < 1e-9);
+    world.pause(body, true);
+    for _ in 0..100 {
+        world.step();
+        let paused = motion(&world, body);
+        assert_eq!((paused.position, paused.velocity), (moving.position, moving.velocity));
+    }
+    world.pause(body, false);
+    world.step();
+    let resumed = motion(&world, body);
+    assert!((resumed.position - (moving.position + moving.velocity * DT)).length() < 1e-12);
+    // It goes on at the same speed, so it feels only what holds it up.
+    assert!((resumed.specific_force - DVec3::new(0.0, 0.0, -G)).length() < 1e-9, "{}", resumed.specific_force);
+}
+
+#[test]
+fn a_paused_body_is_not_pushed() {
+    let mut world = World::new(DT);
+    let blueprint = single_integrator::blueprint(&single_integrator::Settings::default()).unwrap();
+    let body = world.add(&blueprint, at(0.0, 0.0, -1.0));
+    let going = single_integrator::Command { linear: DVec3::new(1.0, 0.0, 0.0), angular: DVec3::ZERO };
+    world.actuate(body, &single_integrator::drive(Some(&going)));
+    world.step();
+    let moving = motion(&world, body);
+    world.pause(body, true);
+    let faster = single_integrator::Command { linear: DVec3::new(5.0, 0.0, 0.0), ..going };
+    world.actuate(body, &single_integrator::drive(Some(&faster)));
+    world.step();
+    let paused = motion(&world, body);
+    assert_eq!((paused.position, paused.velocity), (moving.position, moving.velocity));
+}
+
+#[test]
+fn a_removed_body_is_gone_and_the_others_carry_on() {
+    let mut world = World::new(DT);
+    let (gone, kept) = (world.add(&ball(), at(0.0, 0.0, -10.0)), world.add(&ball(), at(0.0, 5.0, -10.0)));
+    world.remove(gone);
+    world.step();
+    assert!(world.motion(gone).is_none() && world.angular_acceleration(gone).is_none());
+    assert!(motion(&world, kept).velocity.z > 0.0);
+    world.remove(gone);
+}
+
+#[test]
+fn bodies_asked_to_start_at_the_same_place_start_apart_one_width_east_and_are_not_thrown() {
+    let mut world = World::new(DT);
+    let bodies: Vec<Handle> = (0..3).map(|_| world.add(&quad(), at(0.0, 0.0, -0.1))).collect();
+    // The width of the ball about its centre that holds a box 0.74 by 0.74 by 0.2 m.
+    let width = (0.74f64 * 0.74 + 0.74 * 0.74 + 0.2 * 0.2).sqrt();
+    for (index, body) in bodies.iter().enumerate() {
+        let east = DVec3::new(0.0, index as f64 * width, -0.1);
+        assert!((motion(&world, *body).position - east).length() < 1e-12, "body {index}");
+    }
+    for _ in 0..400 {
+        world.step();
+    }
+    for (index, body) in bodies.iter().enumerate() {
+        let resting = motion(&world, *body);
+        assert!(resting.velocity.length() < 1e-6, "body {index} goes at {}", resting.velocity);
+    }
+}
+
+#[test]
+fn a_body_asked_to_start_in_the_ground_starts_resting_on_it() {
+    let mut world = World::new(DT);
+    let buried = world.add(&quad(), at(1.0, 2.0, 0.5));
+    let above = world.add(&quad(), at(10.0, 0.0, -5.0));
+    assert_eq!(motion(&world, buried).position, DVec3::new(1.0, 2.0, -0.1));
+    assert_eq!(motion(&world, above).position, DVec3::new(10.0, 0.0, -5.0));
+}
+
+#[test]
+fn a_body_asked_to_start_where_a_move_of_its_width_east_does_not_move_it_starts_there() {
+    // At 1e17 m east, a move of 0.2 m is lost to rounding: 1e17 + 0.2 is 1e17. Placing the second
+    // body must still end, and the world go on.
+    let (done, finished) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut world = World::new(DT);
+        let far = at(0.0, 1e17, -10.0);
+        let bodies = [world.add(&ball(), far), world.add(&ball(), far)];
+        let east = bodies.map(|body| motion(&world, body).position.y);
+        world.step();
+        let _ = done.send(east);
+    });
+    let east = finished.recv_timeout(Duration::from_secs(10)).expect("the world goes on");
+    assert_eq!(east, [1e17, 1e17]);
+}
+
+#[test]
+fn a_start_that_is_not_a_number_is_not_taken() {
+    let mut world = World::new(DT);
+    let other = world.add(&ball(), at(0.0, 0.0, -10.0));
+    let body = world.add(&ball(), at(0.0, 5.0, -10.0));
+    for start in [
+        Start { position: DVec3::new(f64::NAN, 0.0, -10.0), yaw: 0.0 },
+        Start { position: DVec3::new(0.0, f64::INFINITY, -10.0), yaw: 0.0 },
+        Start { position: DVec3::new(0.0, 0.0, -10.0), yaw: f64::NAN },
+    ] {
+        world.place(body, start);
+        assert_eq!(motion(&world, body).position, DVec3::new(0.0, 5.0, -10.0), "{start:?}");
+    }
+    // Made with one, it starts where a body starts by default: resting on the ground at the origin,
+    // and beside any body already there.
+    let made = world.add(&ball(), Start { position: DVec3::NAN, yaw: 0.0 });
+    let resting = world.add(&ball(), at(0.0, 0.0, 0.0));
+    assert_eq!(motion(&world, made).position, DVec3::new(0.0, 0.0, -0.1));
+    assert!(motion(&world, resting).position.y > 0.0);
+    world.step();
+    assert!(world.motion(body).is_some() && world.motion(other).is_some() && world.motion(made).is_some());
+}
+
+#[test]
+fn a_body_held_to_the_ground_starts_on_it_wherever_it_is_asked_to_start() {
+    let mut world = World::new(DT);
+    let blueprint = unicycle::blueprint(&unicycle::Settings::default()).unwrap();
+    let body = world.add(&blueprint, Start { position: DVec3::new(3.0, 4.0, -2.0), yaw: 0.5 });
+    assert_eq!(motion(&world, body).position, DVec3::new(3.0, 4.0, -0.15));
+    for _ in 0..100 {
+        world.step();
+    }
+    // Held there, it feels the ground hold it up.
+    let resting = motion(&world, body);
+    assert_eq!(resting.position, DVec3::new(3.0, 4.0, -0.15));
+    assert!((resting.specific_force - DVec3::new(0.0, 0.0, -G)).length() < 1e-9, "{}", resting.specific_force);
+}
+
+#[test]
+fn a_body_made_again_is_where_it_was_and_goes_as_it_went() {
+    let mut world = World::new(DT);
+    let body = world.add(&ball(), at(0.0, 0.0, -50.0));
+    for _ in 0..100 {
+        world.step();
+    }
+    let before = motion(&world, body);
+    let heavier = Blueprint { mass: 2.0, shape: Shape::Ball { radius: 0.2 }, ..ball() };
+    world.remake(body, &heavier);
+    let after = motion(&world, body);
+    assert_eq!((after.position, after.velocity, after.attitude), (before.position, before.velocity, before.attitude));
+    world.step();
+    // Still falling freely: no jump.
+    assert!(motion(&world, body).specific_force.length() < 1e-9);
+    // It pushes as the heavier body: 2 N lifts it at 1 m/s² less than g.
+    world.actuate(body, &wrench(DVec3::new(0.0, 0.0, -2.0), DVec3::ZERO));
+    world.step();
+    assert!((motion(&world, body).specific_force - DVec3::new(0.0, 0.0, -1.0)).length() < 1e-9);
+}
+
+#[test]
+fn a_push_that_is_not_a_number_never_reaches_the_body() {
+    let mut world = World::new(DT);
+    let body = world.add(&ball(), at(0.0, 0.0, -10.0));
+    world.actuate(body, &wrench(DVec3::new(f64::NAN, 0.0, 0.0), DVec3::ZERO));
+    world.step();
+    assert!(motion(&world, body).specific_force.length() < 1e-9);
+    let imposed = world.add(&single_integrator::blueprint(&Default::default()).unwrap(), at(0.0, 5.0, -10.0));
+    world.actuate(imposed, &Actuation::Velocity { linear: DVec3::new(f64::INFINITY, 0.0, 0.0), angular: DVec3::ZERO });
+    world.step();
+    assert_eq!(motion(&world, imposed).position, DVec3::new(0.0, 5.0, -10.0));
+}
+
+#[test]
+fn a_torque_that_is_not_a_number_takes_its_force_with_it() {
+    let mut world = World::new(DT);
+    let body = world.add(&ball(), at(0.0, 0.0, -10.0));
+    world.actuate(body, &wrench(DVec3::new(1.0, 0.0, 0.0), DVec3::new(f64::NAN, 0.0, 0.0)));
+    world.step();
+    let falling = motion(&world, body);
+    assert!(falling.specific_force.length() < 1e-9 && falling.rates == DVec3::ZERO, "{falling:?}");
+}
+
+#[test]
+fn a_body_told_its_turning_about_its_own_axes_turns_about_them() {
+    // Faced 1 rad to the right of north and told to turn about its own front: in the world's axes,
+    // that is about (cos 1, sin 1, 0), not north.
+    let mut world = World::new(DT);
+    let blueprint = single_integrator::blueprint(&single_integrator::Settings::default()).unwrap();
+    let body = world.add(&blueprint, Start { position: DVec3::new(0.0, 0.0, -1.0), yaw: 1.0 });
+    let roll = single_integrator::Command { linear: DVec3::ZERO, angular: DVec3::new(0.5, 0.0, 0.0) };
+    for _ in 0..400 {
+        world.actuate(body, &single_integrator::drive(Some(&roll)));
+        world.step();
+    }
+    let rolled = motion(&world, body);
+    assert!((rolled.rates - DVec3::new(0.5, 0.0, 0.0)).length() < 1e-12, "{}", rolled.rates);
+    let expected = DQuat::from_rotation_z(1.0) * DQuat::from_rotation_x(0.5);
+    assert!(rolled.attitude.angle_between(expected) < 1e-6, "{}", rolled.attitude);
+}
+
+#[test]
+fn a_body_whose_inertia_is_not_along_its_axes_spins_up_as_its_whole_inertia_says() {
+    // From rest, a torque τ turns a body up at J⁻¹τ, cross terms and all.
+    let inertia = DMat3::from_cols_array_2d(&[[2.0, 0.3, 0.1], [0.3, 1.0, 0.2], [0.1, 0.2, 3.0]]);
+    let mut world = World::new(DT);
+    let body = world.add(&Blueprint { inertia, weightless: true, ..ball() }, at(0.0, 0.0, -10.0));
+    let torque = DVec3::new(1.0, -2.0, 0.5);
+    world.actuate(body, &wrench(DVec3::ZERO, torque));
+    world.step();
+    let expected = inertia.inverse() * torque;
+    let spin_up = world.angular_acceleration(body).unwrap();
+    // Within the turning it does in the step: (|ω| dt) of it, a few millionths.
+    assert!((spin_up - expected).length() < 1e-4 * expected.length(), "{spin_up} against {expected}");
+}
+
+#[test]
+fn a_body_held_to_the_ground_neither_lifts_nor_tips_however_it_is_pushed() {
+    let mut world = World::new(DT);
+    let body = world.add(&unicycle::blueprint(&unicycle::Settings::default()).unwrap(), at(0.0, 0.0, 0.0));
+    let lift_and_tip = wrench(DVec3::new(0.0, 0.0, -500.0), DVec3::new(20.0, -20.0, 0.0));
+    for _ in 0..100 {
+        world.actuate(body, &lift_and_tip);
+        world.step();
+        let held = motion(&world, body);
+        assert_eq!(held.position.z, -0.15);
+        assert!((held.attitude * DVec3::Z - DVec3::Z).length() < 1e-12, "{}", held.attitude);
+    }
+}
+
+#[test]
+fn a_body_whose_motion_stops_being_a_number_is_taken_out() {
+    let inertia = DMat3::from_diagonal(DVec3::new(1.0, 2.0, 3.0));
+    let mut world = World::new(DT);
+    let body = world.add(&Blueprint { inertia, weightless: true, ..ball() }, at(0.0, 0.0, -10.0));
+    let other = world.add(&ball(), at(0.0, 5.0, -10.0));
+    // A torque this large turns it so fast that ω × Jω is more than a number can hold.
+    let wild = wrench(DVec3::ZERO, DVec3::splat(1e300));
+    for _ in 0..3 {
+        world.actuate(body, &wild);
+        world.step();
+    }
+    assert!(world.motion(body).is_none(), "{:?}", world.motion(body));
+    assert!(motion(&world, other).velocity.z > 0.0);
+}
+
+#[test]
+fn the_same_world_stepped_twice_gives_the_same_numbers() {
+    let run = || {
+        let mut world = World::new(DT);
+        let tumbling = world.add(&quad(), Start { position: DVec3::new(0.0, 0.0, -2.0), yaw: 0.3 });
+        let rolling = world.add(&ball(), at(0.3, 0.2, -3.0));
+        let mut seen = Vec::new();
+        for step in 0..800 {
+            if step < 100 {
+                world.actuate(tumbling, &wrench(DVec3::new(1.0, 0.0, 0.0), DVec3::new(0.2, 0.1, 0.0)));
+            }
+            world.step();
+            seen.push((motion(&world, tumbling), motion(&world, rolling)));
+        }
+        seen
+    };
+    assert!(run() == run());
+}
+
+#[test]
+fn a_body_is_as_large_as_the_ball_about_its_centre_that_holds_it() {
+    assert!((size(&Shape::Ball { radius: 0.1 }) - 0.2).abs() < 1e-12);
+    // Its corners are √(3² + 4² + 12²) = 13 from its centre.
+    let half = DVec3::new(3.0, 4.0, 12.0);
+    assert!((size(&Shape::Box { half }) - 26.0).abs() < 1e-12);
+    // Along its front, the half ball at each end reaches 0.5 + 0.1 from its centre.
+    assert!((size(&Shape::Capsule { half_length: 0.5, radius: 0.1 }) - 1.2).abs() < 1e-12);
+}
+
+#[test]
+fn time_is_the_steps_times_the_step() {
+    let mut world = World::new(DT);
+    for steps in 1..=1000u32 {
+        world.step();
+        assert_eq!((world.steps(), world.time()), (u64::from(steps), f64::from(steps) * DT));
+    }
+    assert_eq!(world.dt(), DT);
+}

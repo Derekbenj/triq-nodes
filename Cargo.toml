@@ -39,7 +39,9 @@ triq-algorithm-controllers = { path = "algorithms/controllers" }
 triq-algorithm-path-managers = { path = "algorithms/path-managers" }
 triq-algorithm-path-planners = { path = "algorithms/path-planners" }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+# A setting read back from the JSON it was shown as must be the number it was: without this,
+# some come back one step of rounding away, and count as a change.
+serde_json = { version = "1", features = ["float_roundtrip"] }
 rayon = "1.12"
 # Vectors and quaternions of f64: what rapier 0.36 and Bevy 0.20 are made with, so nothing is converted.
 glam = "0.33"

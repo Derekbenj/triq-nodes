@@ -13,4 +13,11 @@ triq-models.workspace = true
 rapier3d-f64.workspace = true
 glam.workspace = true
 serde.workspace = true
+
+[dev-dependencies]
+# Settings arrive as JSON: the tests give them that way, and read back those a runtime shows.
 serde_json.workspace = true
+
+# A world on a runtime of its own: `cargo run -p triq-physics-rapier`.
+[[bin]]
+name = "triq-physics-rapier"
