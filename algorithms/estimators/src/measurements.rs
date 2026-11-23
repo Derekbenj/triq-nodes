@@ -126,7 +126,8 @@ pub fn compass(field: &Vector3<f64>, roll: f64, pitch: f64, declination: f64) ->
 fn levelled(field: &Vector3<f64>, tilt: &Vector3<f64>) -> Result<Vector3<f64>, String> {
     let level = rotation(tilt) * field;
     // Not more than a millionth of the field level, or not a number: no direction to take.
-    if !(level.xy().norm() > 1e-6 * field.norm()) {
+    let level_part = level.xy().norm();
+    if level_part.is_nan() || level_part <= 1e-6 * field.norm() {
         return Err(format!("the field {field:?} has nothing level at this tilt: it gives no heading"));
     }
     Ok(level)

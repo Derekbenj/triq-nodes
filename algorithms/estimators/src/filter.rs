@@ -118,15 +118,14 @@ impl Filter {
             )));
         };
         let distance = innovation.dot(&factor.solve(innovation)).sqrt();
-        if !(distance <= gate) {
+        if distance > gate {
             return Err(Refusal::Improbable(distance));
         }
         let gain = factor.solve(&(jacobian * self.covariance)).transpose();
         let mut state = self.state + gain * innovation;
         wrap(&mut state);
         let residual = Covariance::identity() - gain * jacobian;
-        let covariance =
-            symmetric(residual * self.covariance * residual.transpose() + gain * noise * gain.transpose());
+        let covariance = symmetric(residual * self.covariance * residual.transpose() + gain * noise * gain.transpose());
         check(&state, &covariance).map_err(Refusal::Unusable)?;
         (self.state, self.covariance) = (state, covariance);
         Ok(())
