@@ -96,6 +96,36 @@ fn its_duration_is_its_estimate_grown_by_quarters_and_the_first_that_keeps_its_l
 }
 
 #[test]
+fn its_duration_grows_from_the_longest_time_any_one_limit_needs() {
+    // Each start and limits below make one term of the estimate the longest. 3 m/s and 2 m/s²
+    // throughout, and no distance, so a quintic leg's time is zero.
+    let here = still([0.0; 3], 0.0);
+    let turned = Pose { yaw: 1.0, ..Pose::default() };
+    let free = SplineLimits::default();
+    let cases = [
+        // A turn of 1 rad at 0.3 rad/s takes 3.33 s, and at 0.5 rad/s² √(1 / 0.5) = 1.41 s.
+        (here, turned, free, 1.0 / 0.3),
+        // At 2 rad/s it takes 0.5 s, and at 0.1 rad/s² √(1 / 0.1) = 3.16 s.
+        (here, turned, SplineLimits { max_yaw_rate: 2.0, max_yaw_acceleration: 0.1, ..free }, 10f64.sqrt()),
+        // Stopping from 1.5 m/s at 2 m/s² takes 0.75 s.
+        (Trajectory { velocity: [1.5, 0.0, 0.0], ..here }, Pose::default(), free, 0.75),
+        // Stopping a turn of 0.2 rad/s at 0.5 rad/s² takes 0.4 s.
+        (Trajectory { yaw_rate: 0.2, ..here }, Pose::default(), free, 0.4),
+        // Nothing to time it by but an acceleration: its limits' own time, 3 / 2 s.
+        (Trajectory { acceleration: [0.5, 0.0, 0.0], ..here }, Pose::default(), free, 1.5),
+    ];
+    for (start, finish, limits, estimate) in cases {
+        let leg = SplineLeg::new(start, finish, 3.0, 2.0, limits).unwrap();
+        let growths = (leg.duration() / estimate).ln() / 1.25f64.ln();
+        assert!(
+            (growths - growths.round()).abs() < 1e-9 && growths.round() >= 0.0,
+            "{} s from {estimate} s",
+            leg.duration()
+        );
+    }
+}
+
+#[test]
 fn it_leaves_its_start_as_it_was_moving_through_snap() {
     let start = moving();
     let leg = SplineLeg::new(start, target(), 3.0, 2.0, SplineLimits::default()).unwrap();
@@ -180,6 +210,23 @@ fn the_whole_leg_keeps_every_limit_and_its_bounds_say_no_less_than_it_reaches() 
     let tight = SplineLimits { max_jerk: 0.8, max_snap: 1.0, max_yaw_rate: 0.2, max_yaw_acceleration: 0.1 };
     for limits in [SplineLimits::default(), tight] {
         let leg = SplineLeg::new(moving(), target(), 3.0, 2.0, limits).unwrap();
+        keeps_all_limits(&leg, 3.0, 2.0, limits);
+    }
+}
+
+#[test]
+fn each_limit_alone_can_be_what_makes_the_leg_longer_and_it_keeps_each() {
+    let start = still([0.0; 3], 0.0);
+    let free = SplineLimits::default();
+    let unhurried = SplineLeg::new(start, target(), 3.0, 2.0, free).unwrap().duration();
+    for limits in [
+        SplineLimits { max_jerk: 0.05, ..free },
+        SplineLimits { max_snap: 0.05, ..free },
+        SplineLimits { max_yaw_rate: 0.05, ..free },
+        SplineLimits { max_yaw_acceleration: 0.01, ..free },
+    ] {
+        let leg = SplineLeg::new(start, target(), 3.0, 2.0, limits).unwrap();
+        assert!(leg.duration() > unhurried, "{limits:?}");
         keeps_all_limits(&leg, 3.0, 2.0, limits);
     }
 }
