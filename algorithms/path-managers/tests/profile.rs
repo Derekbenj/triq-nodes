@@ -129,7 +129,7 @@ fn moving() -> Trajectory {
 #[test]
 fn a_moving_start_brakes_as_its_profile_brakes() {
     // A quintic or trapezoidal profile matches it through acceleration, a spline through snap.
-    let quintic = Leg::Brake(Brake::quintic(&moving(), limits()).unwrap());
+    let quintic = Leg::Brake(Brake::cubic(&moving(), limits()).unwrap());
     assert_eq!(Leg::brake(Profile::Quintic, &moving(), limits()).unwrap(), quintic);
     assert_eq!(Leg::brake(Profile::Trapezoidal, &moving(), limits()).unwrap(), quintic);
     let spline = SplineLimits::default();
