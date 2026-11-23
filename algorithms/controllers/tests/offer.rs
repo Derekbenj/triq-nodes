@@ -185,3 +185,124 @@ fn new_settings_rebuild_the_controller_and_bad_ones_are_refused() -> triq::Resul
     assert_eq!(next_wrench(&listener)?.force[2], most(2.0));
     Ok(())
 }
+
+/// A runtime with a cascade node of `settings`, wired to attached nodes.
+fn started(name: &str, settings: Value) -> triq::Result<(Runtime, Vehicle, Listener)> {
+    let rt = Runtime::builder(&format!("{name}{}", std::process::id())).start()?;
+    triq_algorithm_controllers::offer(&rt)?;
+    rt.spawn_kind(CASCADE, "cascade", Placement::Dedicated, settings)?;
+    let (vehicle, listener) = wired(&rt)?;
+    Ok((rt, vehicle, listener))
+}
+
+/// The same settings, followed for `timeout` seconds.
+fn timed(timeout: f64) -> Value {
+    let mut settings = settings();
+    settings["timeout"] = json!(timeout);
+    settings
+}
+
+#[test]
+fn a_stale_command_is_not_followed_again_when_the_world_starts_again() -> triq::Result {
+    let (rt, vehicle, listener) = started("cascade-restart", settings())?;
+    vehicle.command.send(roll_at(1.0, 20.0))?;
+    for n in 0..=9 {
+        vehicle.estimate.send(at(n))?;
+    }
+    for n in 1..=8 {
+        assert_eq!(next_wrench(&listener)?.time, at(n).time);
+    }
+    // The world starts again at 0, and its clock runs on past 1 s, when the command came. Were
+    // its age counted from then again, it would be followed from 1 s to 1.5 s of the new world.
+    let again = |n: u32| Motion { time: f64::from(n) / 16.0, ..Motion::ORIGIN };
+    for n in 0..=24 {
+        vehicle.estimate.send(again(n))?;
+    }
+    wait_until_taken(&rt, 10 + 25);
+    vehicle.command.send(roll_at(1.0, 15.0))?;
+    vehicle.estimate.send(again(25))?;
+    assert_eq!(next_wrench(&listener)?, Wrench { time: again(25).time, force: [0.0, 0.0, -15.0], torque: [0.0; 3] });
+    Ok(())
+}
+
+#[test]
+fn an_estimate_whose_time_is_not_a_number_is_refused_and_changes_nothing() -> triq::Result {
+    let (rt, vehicle, listener) = started("cascade-nan", settings())?;
+    vehicle.command.send(roll_at(1.0, 20.0))?;
+    for motion in [at(0), at(1), Motion { time: f64::NAN, ..at(1) }, at(2)] {
+        vehicle.estimate.send(motion)?;
+    }
+    // The answer to the third estimate is as if the one between had never come.
+    assert_eq!(next_wrench(&listener)?, Wrench { time: at(1).time, force: [0.0, 0.0, -20.0], torque: [0.0; 3] });
+    assert_eq!(
+        next_wrench(&listener)?,
+        Wrench { time: at(2).time, force: [0.0, 0.0, -20.0], torque: [1.0 / 16.0, 0.0, 0.0] }
+    );
+    // And the node says why it refused it.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let node = rt.inventory().nodes.into_iter().find(|node| node.name == "cascade").expect("the node is there");
+        if node.last_error.as_deref().is_some_and(|problem| problem.contains("time")) {
+            return Ok(());
+        }
+        assert!(Instant::now() < deadline, "no error about the time within five seconds: {:?}", node.last_error);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+#[test]
+fn an_estimate_of_the_same_moment_as_the_last_is_passed_over() -> triq::Result {
+    // Two sources of one body, or a body that sent itself twice: the second changes nothing.
+    let (_rt, vehicle, listener) = started("cascade-twice", settings())?;
+    vehicle.command.send(roll_at(1.0, 20.0))?;
+    for n in [0, 1, 1, 2] {
+        vehicle.estimate.send(at(n))?;
+    }
+    assert_eq!(next_wrench(&listener)?, Wrench { time: at(1).time, force: [0.0, 0.0, -20.0], torque: [0.0; 3] });
+    assert_eq!(
+        next_wrench(&listener)?,
+        Wrench { time: at(2).time, force: [0.0, 0.0, -20.0], torque: [1.0 / 16.0, 0.0, 0.0] }
+    );
+    Ok(())
+}
+
+#[test]
+fn a_timeout_of_0_follows_a_command_until_a_newer_one_comes() -> triq::Result {
+    let (_rt, vehicle, listener) = started("cascade-forever", timed(0.0))?;
+    vehicle.command.send(roll_at(1.0, 20.0))?;
+    for n in 0..=16 {
+        vehicle.estimate.send(at(n))?;
+    }
+    // A second of the estimates' time, twice the default timeout, every one answered.
+    for n in 1..=16 {
+        assert_eq!(
+            next_wrench(&listener)?,
+            Wrench { time: at(n).time, force: [0.0, 0.0, -20.0], torque: [f64::from(n - 1) / 16.0, 0.0, 0.0] }
+        );
+    }
+    // And when the world starts again: its first estimate starts the loops, and the next is answered.
+    let again = |n: u32| Motion { time: f64::from(n) / 16.0, ..Motion::ORIGIN };
+    vehicle.estimate.send(again(0))?;
+    vehicle.estimate.send(again(1))?;
+    assert_eq!(next_wrench(&listener)?, Wrench { time: again(1).time, force: [0.0, 0.0, -20.0], torque: [0.0; 3] });
+    Ok(())
+}
+
+#[test]
+fn new_settings_change_the_timeout() -> triq::Result {
+    let (rt, vehicle, listener) = started("cascade-timeout", settings())?;
+    // A quarter of a second, in place of the default half.
+    rt.set_params("cascade", timed(0.25))?;
+    vehicle.command.send(roll_at(1.0, 20.0))?;
+    for n in 0..=8 {
+        vehicle.estimate.send(at(n))?;
+    }
+    for n in 1..=4 {
+        assert_eq!(next_wrench(&listener)?.time, at(n).time);
+    }
+    wait_until_taken(&rt, 9);
+    vehicle.command.send(roll_at(1.0, 15.0))?;
+    vehicle.estimate.send(at(9))?;
+    assert_eq!(next_wrench(&listener)?, Wrench { time: at(9).time, force: [0.0, 0.0, -15.0], torque: [0.0; 3] });
+    Ok(())
+}
