@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 /// A place fixed to a body, and which way it faces there: a setting of the body.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct Mount {
     /// From the body's centre of mass, along its axes.
     pub position: [f64; 3],

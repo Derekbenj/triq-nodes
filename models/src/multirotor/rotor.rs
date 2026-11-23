@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 /// One rotor: where it is on the body and which way it turns. The constants it makes thrust
 /// and torque with are the multirotor's, the same for all of its rotors.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Rotor {
     /// From the body's centre of mass, along its axes, in metres. It pushes along the body's up.
     pub position: [f64; 3],

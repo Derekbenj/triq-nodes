@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 /// A unicycle's settings.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct Settings {
     /// Kilograms.
     pub mass: f64,

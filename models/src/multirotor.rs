@@ -17,7 +17,7 @@ use std::f64::consts::FRAC_1_SQRT_2;
 /// A multirotor's settings. The default is the reference's quadrotor: ROSflight's simulated
 /// multirotor, `multirotor_dynamics.yaml`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct Settings {
     /// Kilograms.
     pub mass: f64,

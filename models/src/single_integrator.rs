@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 /// A single integrator's settings.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct Settings {
     /// Metres: it collides as a ball this size.
     pub radius: f64,
