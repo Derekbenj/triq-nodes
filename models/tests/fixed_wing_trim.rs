@@ -1,8 +1,9 @@
 //! A fixed wing trimmed for straight and level flight, and flown from there on the free rigid
 //! body: held, disturbed, and moved by each of its controls.
 use glam::{DVec3, EulerRot};
+use triq_models::earth::GRAVITY;
 use triq_models::fixed_wing::aerodynamics::Flow;
-use triq_models::fixed_wing::{self, Command, GRAVITY, Settings, Trim, propeller};
+use triq_models::fixed_wing::{self, Command, Longitudinal, Settings, Trim, propeller};
 use triq_models::{Actuation, Motion, Wrench, rigid};
 
 /// A step of the physics world that will fly it: 400 a second.
@@ -36,7 +37,7 @@ fn angles(motion: &Motion) -> (f64, f64, f64) {
 fn trimmed_at_15_20_and_25_m_s_its_wrench_and_its_weight_leave_nothing_over() {
     let settings = Settings::default();
     for airspeed in [15.0, 20.0, 25.0] {
-        let trim = fixed_wing::trim(&settings, airspeed).unwrap();
+        let trim = fixed_wing::trim(&settings, airspeed, GRAVITY).unwrap();
         let mut state = trim.state;
         let made = wrench_of(fixed_wing::step(&settings, &mut state, &trim.motion, Some(&trim.command), DT));
         let weight = trim.motion.attitude.inverse() * DVec3::new(0.0, 0.0, 4.5 * GRAVITY);
@@ -63,7 +64,7 @@ fn trimmed_at_15_20_and_25_m_s_its_wrench_and_its_weight_leave_nothing_over() {
 #[test]
 fn at_20_m_s_its_trim_is_what_a_hand_works_out() {
     let settings = Settings::default();
-    let trim = fixed_wing::trim(&settings, 20.0).unwrap();
+    let trim = fixed_wing::trim(&settings, 20.0, GRAVITY).unwrap();
     // Lengthwise, roughly: lift carries the weight and nothing pitches it, the propeller's share
     // and the drag's left out. With ½ ρ V² S = 131.89 N, m g / (½ ρ V² S) = 0.3347, and
     //   0.506 + 5.61 α + 0.13 δe = 0.3347   and   0.135 − 2.74 α − 0.99 δe = 0
@@ -99,21 +100,66 @@ fn it_cannot_be_trimmed_slower_than_it_stalls_or_faster_than_its_propeller_pushe
     // full throttle there. At 40 m/s, past the advance ratio of no thrust, it makes nothing.
     let settings = Settings::default();
     for (airspeed, why) in [(8.0, "stalled"), (31.0, "throttle"), (40.0, "balance")] {
-        let reason = fixed_wing::trim(&settings, airspeed).map(|trim| trim.command).expect_err("no trim");
+        let reason = fixed_wing::trim(&settings, airspeed, GRAVITY).map(|trim| trim.command).expect_err("no trim");
         assert!(reason.contains(&format!("cannot fly straight and level at {airspeed} m/s")), "{reason}");
         assert!(reason.contains(why), "{airspeed} m/s: {reason}");
     }
     for airspeed in [0.0, -20.0, f64::NAN, f64::INFINITY] {
-        let reason = fixed_wing::trim(&settings, airspeed).map(|trim| trim.command).expect_err("no airspeed");
+        let reason = fixed_wing::trim(&settings, airspeed, GRAVITY).map(|trim| trim.command).expect_err("no airspeed");
         assert!(reason.contains("airspeed"), "{reason}");
     }
     // At 20 m/s it needs δe = 0.236 rad, worked out above: an elevator that turns 0.1 rad is not enough.
     let small = Settings { max_elevator: 0.1, ..Settings::default() };
-    let reason = fixed_wing::trim(&small, 20.0).map(|trim| trim.command).expect_err("too little elevator");
+    let reason = fixed_wing::trim(&small, 20.0, GRAVITY).map(|trim| trim.command).expect_err("too little elevator");
     assert!(reason.contains("elevator 2.3"), "{reason}");
+    for gravity in [-9.81, f64::NAN, f64::INFINITY] {
+        let reason = fixed_wing::trim(&settings, 20.0, gravity).map(|trim| trim.command).expect_err("no gravity");
+        assert!(reason.contains("gravity"), "{reason}");
+    }
     let bad = Settings { wing_span: -2.08, ..Settings::default() };
-    let reason = fixed_wing::trim(&bad, 20.0).map(|trim| trim.command).expect_err("no aircraft");
+    let reason = fixed_wing::trim(&bad, 20.0, GRAVITY).map(|trim| trim.command).expect_err("no aircraft");
     assert!(reason.contains("wing_span"), "{reason}");
+}
+
+#[test]
+fn a_trim_at_or_past_either_stall_angle_is_a_stall_and_refused() {
+    // Below about 10.3 m/s no angle of attack short of the stall carries its weight. Past the
+    // stall the flat plate's lift grows again, to its most at 54.7°, and the propeller can hold
+    // up the rest: with the Anaconda's own XFLR5 pitching coefficients (the params folder's
+    // xflr5_anaconda_dynamics.yaml), the forces and moments balance at 8 m/s near 53°. That is
+    // not flight, and neither is the balance the defaults find from 8.1 to 8.75 m/s.
+    let xflr5 = Settings {
+        pitch: Longitudinal { zero: 0.00341, alpha: -1.04911, pitch_rate: -13.35474, elevator: -1.517 },
+        ..Settings::default()
+    };
+    let reason = fixed_wing::trim(&xflr5, 8.0, GRAVITY).map(|trim| trim.angle_of_attack).expect_err("a deep stall");
+    assert!(reason.contains("stalled"), "{reason}");
+    for airspeed in [8.1, 8.4, 8.75] {
+        let reason =
+            fixed_wing::trim(&Settings::default(), airspeed, GRAVITY).map(|trim| trim.command).expect_err("stalled");
+        assert!(reason.contains("stalled"), "{airspeed} m/s: {reason}");
+    }
+    // Either way: with its negative stall moved up to −0.02 rad, 25 m/s, which wants α near
+    // −0.058 by the hand sums above, takes it past that.
+    let shallow = Settings { negative_stall_angle: -0.02, ..Settings::default() };
+    let reason = fixed_wing::trim(&shallow, 25.0, GRAVITY).map(|trim| trim.command).expect_err("stalled below");
+    assert!(reason.contains("stalled"), "{reason}");
+    // At 20 m/s the XFLR5 coefficients trim well short of the stall, with less elevator: their
+    // C_m0 is 0.003, where the yaml's is 0.135.
+    let trim = fixed_wing::trim(&xflr5, 20.0, GRAVITY).unwrap();
+    assert!(trim.angle_of_attack.abs() < 0.05 && trim.command.elevator.abs() < 0.1, "{trim:?}");
+}
+
+#[test]
+fn trimmed_under_another_gravity_it_carries_that_weight() {
+    // On the Moon, 1.62 m/s², at 20 m/s: lift for a sixth of the weight wants α near
+    // (0.0553 − 0.5237) / 5.2502 = −0.0892 rad, by the hand sums above with m g / (½ρV²S) = 0.0553.
+    let trim = fixed_wing::trim(&Settings::default(), 20.0, 1.62).unwrap();
+    let mut state = trim.state;
+    let made = wrench_of(fixed_wing::step(&Settings::default(), &mut state, &trim.motion, Some(&trim.command), DT));
+    let weight = trim.motion.attitude.inverse() * DVec3::new(0.0, 0.0, 4.5 * 1.62);
+    assert!((made.force + weight).length() < 1e-9 && made.torque.length() < 1e-9, "{made:?}");
+    assert!((trim.angle_of_attack + 0.0892).abs() < 0.0892 * 0.03, "{}", trim.angle_of_attack);
 }
 
 #[test]
@@ -124,7 +170,7 @@ fn flown_from_trim_for_30_s_it_holds_its_height_its_speed_and_its_heading() {
     // doubles in about 11 s and could make that 7 times as much. So 10⁻⁵ m, 10⁻⁵ m/s and
     // 10⁻⁴ rad hold whatever a trim within that can do, with room, and are crossed by a trim off
     // by 10⁻⁶ N or N m, which moves it 10⁻⁴ m and turns it 2 · 10⁻³ rad in that time.
-    let trim = fixed_wing::trim(&Settings::default(), 20.0).unwrap();
+    let trim = fixed_wing::trim(&Settings::default(), 20.0, GRAVITY).unwrap();
     let end = fly(&trim, trim.motion, &trim.command, 30.0, |_, _| {});
     let (start_yaw, end_yaw) = (angles(&trim.motion).0, angles(&end).0);
     assert!((end.position.z - trim.motion.position.z).abs() < 1e-5, "{} m", end.position.z);
@@ -137,7 +183,7 @@ fn flown_from_trim_for_30_s_it_holds_its_height_its_speed_and_its_heading() {
 #[test]
 fn a_small_pitch_disturbance_dies_away_in_its_short_period_and_its_phugoid() {
     // Kicked to a pitch rate of 0.1 rad/s at 20 m/s.
-    let trim = fixed_wing::trim(&Settings::default(), 20.0).unwrap();
+    let trim = fixed_wing::trim(&Settings::default(), 20.0, GRAVITY).unwrap();
     let kicked = Motion { rates: DVec3::new(0.0, 0.1, 0.0), ..trim.motion };
     let mut seen = Vec::new();
     fly(&trim, kicked, &trim.command, 30.0, |time, motion| {
@@ -190,7 +236,7 @@ fn from_trim_each_control_moves_it_the_way_the_wire_says() {
     // A tenth more of each, against the same flight left trimmed. Positive aileron rolls it
     // right, positive elevator pitches its nose down, positive rudder turns its nose left, and
     // more throttle speeds it up; less of each does the opposite.
-    let trim = fixed_wing::trim(&Settings::default(), 20.0).unwrap();
+    let trim = fixed_wing::trim(&Settings::default(), 20.0, GRAVITY).unwrap();
     let left_alone = fly(&trim, trim.motion, &trim.command, 0.25, |_, _| {});
     let after = |change: fn(&mut Command, f64), by: f64, seconds: f64| {
         let mut command = trim.command;
