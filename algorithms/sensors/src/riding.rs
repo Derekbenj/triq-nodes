@@ -40,32 +40,36 @@ pub(crate) fn not_negative(name: &str, value: f64) -> Result<(), String> {
 
 /// When a sensor reads: `hz` times a second of the mounts' time.
 ///
-/// Its readings are on a grid of its period that starts at its first. It reads at the first
+/// Its readings are on a grid of its period that starts at its first reading. It reads the first
 /// mounts at or after each time of the grid, and so when the period is not a whole number of the
-/// world's steps its readings come as near the grid as the steps allow, and never drift from it.
-/// When the period is shorter than a step it reads every step. A time of the grid that passes
-/// with no mounts, as when they are lost, is passed over, not made up.
+/// world's steps its readings come as near the grid as the steps allow, and never drift from it:
+/// at 150 Hz on a world of 400 Hz, two readings may be 7.5 ms apart and the next two 5 ms. When
+/// the period is shorter than a step it reads every step. After a gap in the mounts, the first
+/// mounts after it is read, late, for the last time of the grid in the gap, and the others in the
+/// gap have no reading; the grid goes on from where it was.
 #[derive(Debug, Clone)]
 pub(crate) struct Clock {
     hz: f64,
     /// The time of the last mounts heard.
     heard: Option<f64>,
-    last: Option<Reading>,
+    /// None until the first reading.
+    grid: Option<Grid>,
 }
 
-/// The time a sensor last read at, and where that is on its grid.
+/// Where a sensor's readings fall.
 #[derive(Debug, Clone, Copy)]
-struct Reading {
-    /// The time of its first reading, where its grid starts.
-    first: f64,
-    time: f64,
-    /// How many periods after the first it is, rounded down.
-    period: f64,
+struct Grid {
+    /// The time of the first reading, where the grid starts.
+    start: f64,
+    /// The time of the last reading.
+    last_reading: f64,
+    /// How many whole periods after `start` the last reading was: a count, not a time.
+    periods_to_last_reading: f64,
 }
 
 impl Clock {
     pub(crate) fn new(hz: f64) -> Self {
-        Self { hz, heard: None, last: None }
+        Self { hz, heard: None, grid: None }
     }
 
     /// Whether `time` is before the mounts heard last: the world they are from started again.
@@ -76,16 +80,17 @@ impl Clock {
     /// The seconds since the last reading, if the sensor reads at `time`: 0 for its first.
     pub(crate) fn tick(&mut self, time: f64) -> Option<f64> {
         self.heard = Some(time);
-        let Some(last) = &mut self.last else {
-            self.last = Some(Reading { first: time, time, period: 0.0 });
+        let Some(grid) = &mut self.grid else {
+            self.grid = Some(Grid { start: time, last_reading: time, periods_to_last_reading: 0.0 });
             return Some(0.0);
         };
-        let period = ((time - last.first + SLACK) * self.hz).floor();
-        if period <= last.period {
+        let periods = ((time - grid.start + SLACK) * self.hz).floor();
+        if periods <= grid.periods_to_last_reading {
             return None;
         }
-        let since = time - last.time;
-        *last = Reading { time, period, ..*last };
+        let since = time - grid.last_reading;
+        grid.last_reading = time;
+        grid.periods_to_last_reading = periods;
         Some(since)
     }
 }

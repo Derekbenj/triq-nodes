@@ -96,21 +96,26 @@ impl Magnetometer {
     ///
     /// Mounts from before those heard last are from a world that started again, and start the
     /// magnetometer again, as a new magnetometer of the same settings. A body without its mount,
-    /// or a mount whose numbers are not all finite or whose attitude is no turn, is refused, and
-    /// changes nothing.
+    /// or a mount whose numbers are not all finite or whose attitude's length is not a finite number
+    /// more than 0, is refused, and changes nothing.
     pub fn read(&mut self, mounts: &wire::Mounts) -> Result<Option<wire::Magnetometer>, String> {
         let mount = ride(mounts, self.settings.mount)?;
         let attitude = DQuat::from_array(mount.attitude);
-        if attitude.length() == 0.0 {
+        // A length that overflows or underflows, as well as 0, leaves no turn to normalise.
+        let length = attitude.length();
+        if !(length.is_finite() && length > 0.0) {
             let index = self.settings.mount;
-            return Err(format!("mount {index} is not read: its attitude {:?} is no turn", mount.attitude));
+            return Err(format!(
+                "mount {index} is not read: its attitude {:?} has a length of {length}",
+                mount.attitude
+            ));
         }
         if self.clock.went_back(mount.time) {
             *self = Self::start(self.settings, self.field);
         }
         let Some(dt) = self.clock.tick(mount.time) else { return Ok(None) };
         // The field along the world's axes, turned into the mount's.
-        let field = attitude.normalize().inverse() * self.field + DVec3::from_array(self.error.step(dt));
+        let field = (attitude / length).inverse() * self.field + DVec3::from_array(self.error.step(dt));
         Ok(Some(wire::Magnetometer { time: mount.time, field: field.to_array() }))
     }
 }

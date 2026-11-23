@@ -11,6 +11,10 @@ use std::collections::VecDeque;
 use triq_message_types::{self as wire, fixes};
 use triq_models::earth::Origin;
 
+/// The longest latency, in seconds. A receiver's own is some tens to a few hundred milliseconds,
+/// and a second is more than any; so a receiver holds no more than a second of its readings.
+const LONGEST_LATENCY: f64 = 1.0;
+
 /// A receiver's settings: the mount it rides, how often it reads, where the world's origin is,
 /// its errors, and how late its readings come.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -34,7 +38,7 @@ pub struct GnssSettings {
     /// The density of the white noise on its velocity north, east and down, in m/s per √Hz: a
     /// reading's σ is this times √hz.
     pub velocity_noise_density: f64,
-    /// Seconds of the mounts' time between taking a reading and sending it.
+    /// Seconds of the mounts' time between taking a reading and sending it, up to a second.
     pub latency: f64,
 }
 
@@ -67,7 +71,10 @@ impl GnssSettings {
         not_negative("vertical_sigma", self.vertical_sigma)?;
         more_than_zero("error_time_constant", self.error_time_constant)?;
         not_negative("velocity_noise_density", self.velocity_noise_density)?;
-        not_negative("latency", self.latency)
+        if !(0.0..=LONGEST_LATENCY).contains(&self.latency) {
+            return Err(format!("latency is {} s: it must be from 0 to {LONGEST_LATENCY} s", self.latency));
+        }
+        Ok(())
     }
 }
 

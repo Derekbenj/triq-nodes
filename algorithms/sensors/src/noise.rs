@@ -64,8 +64,9 @@ impl Stream {
 /// It is given by its density N, in the reading's units per √Hz. A sample is taken to be the
 /// mean of the noise over the period it covers, 1/hz, as a sensor whose filter passes only what
 /// changes slower than its rate. Then its variance is N²·hz: the mean of white noise of density
-/// N over a time T has variance N²/T. A sensor that sampled the noise of a wider band would be
-/// noisier than this.
+/// N over a time T has variance N²/T. So N is the density of a sensor sampled at hz, and the
+/// Allan deviation of its readings averaged over a second. A density taken as one-sided over a
+/// band of hz/2, as a datasheet may give it, makes a σ √2 less than the same number does here.
 #[derive(Debug, Clone)]
 pub struct WhiteNoise<const N: usize> {
     /// The standard deviation of one sample.
