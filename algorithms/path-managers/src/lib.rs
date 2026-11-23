@@ -13,6 +13,8 @@
 //! | `quintic.rs` | [`QuinticLeg`] | rest to rest along a straight line, by ROScopter's smoothstep |
 //! | `linear.rs` | [`LinearLeg`] | a straight line at constant acceleration between two speeds |
 //! | `trapezoidal.rs` | [`TrapezoidalLeg`] | rest to rest at a speed and an acceleration limit: speed up, cruise, slow down |
+//! | `bernstein.rs` | [`bernstein::Bernstein`] | polynomials in Bernstein form, and bounds that hold over their whole time |
+pub mod bernstein;
 mod linear;
 mod pose;
 mod quintic;
