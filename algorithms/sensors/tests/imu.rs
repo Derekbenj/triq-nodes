@@ -14,12 +14,12 @@ const G: f64 = 9.81;
 /// Settings with no errors at all.
 fn perfect() -> ImuSettings {
     ImuSettings {
-        accelerometer_bias: 0.0,
-        accelerometer_walk: 0.0,
-        accelerometer_noise: 0.0,
-        gyroscope_bias: 0.0,
-        gyroscope_walk: 0.0,
-        gyroscope_noise: 0.0,
+        accelerometer_bias_range: 0.0,
+        accelerometer_bias_walk: 0.0,
+        accelerometer_noise_density: 0.0,
+        gyroscope_bias_range: 0.0,
+        gyroscope_bias_walk: 0.0,
+        gyroscope_noise_density: 0.0,
         ..ImuSettings::default()
     }
 }
@@ -120,7 +120,7 @@ fn with_no_errors_a_mount_on_a_turning_body_reads_its_rates_and_the_pull_to_the_
 
 #[test]
 fn a_constant_bias_is_the_same_in_every_reading_and_at_every_rate() -> Result<(), String> {
-    let settings = ImuSettings { accelerometer_bias: 0.6, gyroscope_bias: 0.25, ..perfect() };
+    let settings = ImuSettings { accelerometer_bias_range: 0.6, gyroscope_bias_range: 0.25, ..perfect() };
     let fast = run(&mut Imu::new(ImuSettings { hz: 400.0, ..settings })?, 400.0, 1.0)?;
     let slow = run(&mut Imu::new(ImuSettings { hz: 10.0, ..settings })?, 400.0, 1.0)?;
     let first = (fast[0].acceleration, fast[0].angular_rate);
@@ -137,7 +137,7 @@ fn each_instrument_draws_its_bias_from_its_own_range_and_its_own_stream() -> Res
     // Of 20 seeds, 60 biases of each instrument, one an axis.
     let (mut accelerometer, mut gyroscope) = (Vec::new(), Vec::new());
     for seed in 0..20 {
-        let settings = ImuSettings { seed, accelerometer_bias: 0.6, gyroscope_bias: 0.25, ..perfect() };
+        let settings = ImuSettings { seed, accelerometer_bias_range: 0.6, gyroscope_bias_range: 0.25, ..perfect() };
         let reading = Imu::new(settings)?.read(&mounts(0.0, at_rest()))?.ok_or("no reading")?;
         let (a, g) = errors(&[reading]);
         accelerometer.extend(a.into_iter().flatten());
@@ -159,7 +159,7 @@ fn white_noise_has_the_variance_its_density_gives_at_the_imus_rate() -> Result<(
     // Densities of 0.01 m/s² and 0.002 rad/s per √Hz give a variance of N²·hz per reading:
     // 0.04 and 0.0016 at 400 Hz, 0.01 and 0.0004 at 100 Hz. Of n readings, the mean square of
     // each axis has a standard error of σ²·√(2/n).
-    let settings = ImuSettings { accelerometer_noise: 0.01, gyroscope_noise: 0.002, ..perfect() };
+    let settings = ImuSettings { accelerometer_noise_density: 0.01, gyroscope_noise_density: 0.002, ..perfect() };
     let count = 8000.0;
     for hz in [400.0, 100.0] {
         let readings = run(&mut Imu::new(ImuSettings { hz, ..settings })?, 400.0, count / hz)?;
@@ -181,7 +181,7 @@ fn a_walking_bias_wanders_as_far_in_a_second_at_any_rate() -> Result<(), String>
     // number of variance q², 0.25 and 0.04, whether it is stepped 400 times a second or 20. Over
     // 600 seconds and three axes, the mean square of those moves has a standard error of
     // q²·√(2/1800).
-    let settings = ImuSettings { accelerometer_walk: 0.5, gyroscope_walk: 0.2, ..perfect() };
+    let settings = ImuSettings { accelerometer_bias_walk: 0.5, gyroscope_bias_walk: 0.2, ..perfect() };
     let seconds = 600;
     for hz in [400.0, 20.0] {
         let readings = run(&mut Imu::new(ImuSettings { hz, ..settings })?, 400.0, f64::from(seconds))?;
@@ -317,18 +317,22 @@ fn a_mount_whose_numbers_are_not_finite_is_reported_and_changes_nothing() -> Res
 }
 
 #[test]
-fn the_defaults_are_the_references_numbers_at_its_rate() {
+fn the_defaults_are_the_references_noise_at_its_rate_and_the_biases_of_a_calibrated_imu() {
     // ROSflight's standalone_sim_params.yaml, for its IMU at 400 Hz: per reading, white noise of
-    // σ 0.2 m/s² and 0.0226 rad/s, which is N·√400, and bias walks of 1e-5 m/s² and rad/s, which
-    // is q·√(1/400); bias ranges of 0.6 m/s² and 0.25 rad/s.
+    // σ 0.2 m/s² and 0.0226 rad/s, which is N·√400, and an accelerometer bias walk of 1e-5 m/s²,
+    // which is q·√(1/400).
     let defaults = ImuSettings::default();
     let per_reading = (400.0_f64).sqrt();
     assert_eq!((defaults.mount, defaults.hz, defaults.seed), (0, 400.0, 0));
-    assert!((defaults.accelerometer_noise * per_reading - 0.2).abs() < 1e-12);
-    assert!((defaults.gyroscope_noise * per_reading - 0.0226).abs() < 1e-12);
-    assert!((defaults.accelerometer_walk / per_reading - 1e-5).abs() < 1e-17);
-    assert!((defaults.gyroscope_walk / per_reading - 1e-5).abs() < 1e-17);
-    assert_eq!((defaults.accelerometer_bias, defaults.gyroscope_bias), (0.6, 0.25));
+    assert!((defaults.accelerometer_noise_density * per_reading - 0.2).abs() < 1e-12);
+    assert!((defaults.gyroscope_noise_density * per_reading - 0.0226).abs() < 1e-12);
+    assert!((defaults.accelerometer_bias_walk / per_reading - 1e-5).abs() < 1e-17);
+    // The reference's gyroscope bias does not wander. This one walks as an ADIS16448's does, whose
+    // 1.94e-5 rad/s per √s the EuRoC set gives.
+    assert_eq!(defaults.gyroscope_bias_walk, 2e-5);
+    // What is left of a bias once a calibration at rest has taken it out, not the reference's raw
+    // 0.6 m/s² and 0.25 rad/s, which its firmware calibrates away.
+    assert_eq!((defaults.accelerometer_bias_range, defaults.gyroscope_bias_range), (0.05, 0.005));
 }
 
 #[test]
@@ -345,12 +349,12 @@ fn settings_that_make_no_imu_are_refused_by_name() {
         ("hz", ImuSettings { hz: 0.0, ..ImuSettings::default() }),
         ("hz", ImuSettings { hz: f64::INFINITY, ..ImuSettings::default() }),
         ("mount", ImuSettings { mount: 8, ..ImuSettings::default() }),
-        ("accelerometer_bias", ImuSettings { accelerometer_bias: -0.1, ..ImuSettings::default() }),
-        ("accelerometer_walk", ImuSettings { accelerometer_walk: f64::NAN, ..ImuSettings::default() }),
-        ("accelerometer_noise", ImuSettings { accelerometer_noise: -1.0, ..ImuSettings::default() }),
-        ("gyroscope_bias", ImuSettings { gyroscope_bias: -0.1, ..ImuSettings::default() }),
-        ("gyroscope_walk", ImuSettings { gyroscope_walk: -0.1, ..ImuSettings::default() }),
-        ("gyroscope_noise", ImuSettings { gyroscope_noise: f64::INFINITY, ..ImuSettings::default() }),
+        ("accelerometer_bias_range", ImuSettings { accelerometer_bias_range: -0.1, ..ImuSettings::default() }),
+        ("accelerometer_bias_walk", ImuSettings { accelerometer_bias_walk: f64::NAN, ..ImuSettings::default() }),
+        ("accelerometer_noise_density", ImuSettings { accelerometer_noise_density: -1.0, ..ImuSettings::default() }),
+        ("gyroscope_bias_range", ImuSettings { gyroscope_bias_range: -0.1, ..ImuSettings::default() }),
+        ("gyroscope_bias_walk", ImuSettings { gyroscope_bias_walk: -0.1, ..ImuSettings::default() }),
+        ("gyroscope_noise_density", ImuSettings { gyroscope_noise_density: f64::INFINITY, ..ImuSettings::default() }),
     ];
     for (name, settings) in refused {
         match Imu::new(settings) {

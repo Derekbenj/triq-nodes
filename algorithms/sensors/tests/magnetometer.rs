@@ -9,7 +9,7 @@ use triq_models::earth::{self, Origin, Place};
 
 /// Settings with no error at all.
 fn perfect() -> MagnetometerSettings {
-    MagnetometerSettings { error: 0.0, ..MagnetometerSettings::default() }
+    MagnetometerSettings { error_sigma: 0.0, ..MagnetometerSettings::default() }
 }
 
 /// The mounts of a body with one mount, facing as `attitude` turns it, at `time`.
@@ -122,7 +122,7 @@ fn its_error_has_its_steady_variance_and_its_time_constant_at_any_rate() -> Resu
     // ρ²)/(n(1 - ρ²))) for the variance, and Bartlett's for the correlation at a lag of k,
     // √((1/n)((1 + ρ²)(1 - ρ^2k)/(1 - ρ²) - 2kρ^2k)).
     let (sigma, time_constant) = (200e-9, 0.2);
-    let settings = MagnetometerSettings { error: sigma, error_time_constant: time_constant, ..perfect() };
+    let settings = MagnetometerSettings { error_sigma: sigma, error_time_constant: time_constant, ..perfect() };
     for hz in [50.0, 10.0] {
         let errors = errors(&mut Magnetometer::new(MagnetometerSettings { hz, ..settings })?, 1000.0)?;
         let (n, lag) = (errors.len() as f64, (hz * time_constant).round() as usize);
@@ -206,7 +206,7 @@ fn the_defaults_are_the_references_numbers_at_its_rate() {
     assert_eq!((defaults.origin, defaults.date), (Origin::default(), 2025.0));
     let (k, period, s): (f64, f64, f64) = (7.0, 1.0 / 50.0, 3e-6);
     let steady = period * s / (1.0 - (-2.0 * k * period).exp()).sqrt();
-    assert!((defaults.error - steady).abs() < 1e-11, "{} T, not {steady} T", defaults.error);
+    assert!((defaults.error_sigma - steady).abs() < 1e-11, "{} T, not {steady} T", defaults.error_sigma);
     assert!((defaults.error_time_constant - 1.0 / k).abs() < 1e-15);
 }
 
@@ -225,7 +225,7 @@ fn settings_that_make_no_magnetometer_are_refused_by_name() {
         ("mount", MagnetometerSettings { mount: 8, ..MagnetometerSettings::default() }),
         ("date", MagnetometerSettings { date: 2031.0, ..MagnetometerSettings::default() }),
         ("date", MagnetometerSettings { date: f64::NAN, ..MagnetometerSettings::default() }),
-        ("error", MagnetometerSettings { error: -1e-7, ..MagnetometerSettings::default() }),
+        ("error_sigma", MagnetometerSettings { error_sigma: -1e-7, ..MagnetometerSettings::default() }),
         ("error_time_constant", MagnetometerSettings { error_time_constant: 0.0, ..MagnetometerSettings::default() }),
         ("pole", MagnetometerSettings { origin: at_a_pole, ..MagnetometerSettings::default() }),
     ];

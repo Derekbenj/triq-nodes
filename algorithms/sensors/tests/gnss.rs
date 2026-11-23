@@ -9,7 +9,7 @@ use triq_models::earth::{Origin, Place};
 
 /// Settings with no errors at all.
 fn perfect() -> GnssSettings {
-    GnssSettings { horizontal_error: 0.0, vertical_error: 0.0, velocity_noise: 0.0, ..GnssSettings::default() }
+    GnssSettings { horizontal_sigma: 0.0, vertical_sigma: 0.0, velocity_noise_density: 0.0, ..GnssSettings::default() }
 }
 
 /// A mount at `position` going at `velocity`, north, east and down, at `time`.
@@ -121,14 +121,14 @@ fn correlation(values: &[f64], lag: usize) -> f64 {
 
 #[test]
 fn its_position_error_has_its_steady_variance_and_its_time_constant_at_any_rate() -> Result<(), String> {
-    // A steady σ of 2 m across and 3 m up and down, and a time constant of 1 s, over 4000 s of
+    // A steady σ of 2 m north and east each, and 3 m down, and a time constant of 1 s, over 4000 s of
     // a world of 20 steps a second. Readings τ apart are e^-1 alike: at 10 Hz, 10 readings apart,
     // and at 2 Hz, 2. The standard errors are those of a first-order autoregressive process whose
     // readings are ρ = e^(-1/(hz·τ)) alike: σ²·√(2(1 + ρ²)/(n(1 - ρ²))) for the variance, and
     // Bartlett's for the correlation at a lag of k, √((1/n)((1 + ρ²)(1 - ρ^2k)/(1 - ρ²) - 2kρ^2k)).
     let time_constant = 1.0;
     let settings =
-        GnssSettings { horizontal_error: 2.0, vertical_error: 3.0, error_time_constant: time_constant, ..perfect() };
+        GnssSettings { horizontal_sigma: 2.0, vertical_sigma: 3.0, error_time_constant: time_constant, ..perfect() };
     for hz in [10.0, 2.0] {
         let errors = positions(&run(&mut Gnss::new(GnssSettings { hz, ..settings })?, 20.0, 4000.0)?)?;
         let (n, lag) = (errors.len() as f64, (hz * time_constant).round() as usize);
@@ -151,7 +151,7 @@ fn its_position_error_has_its_steady_variance_and_its_time_constant_at_any_rate(
 fn its_velocity_noise_has_the_variance_its_density_gives_at_its_rate() -> Result<(), String> {
     // A density of 0.1 m/s per √Hz gives a variance of N²·hz a reading: 0.1 (m/s)² at 10 Hz and
     // 0.05 at 5 Hz. Of n readings the mean square has a standard error of σ²·√(2/n).
-    let settings = GnssSettings { velocity_noise: 0.1, ..perfect() };
+    let settings = GnssSettings { velocity_noise_density: 0.1, ..perfect() };
     for hz in [10.0, 5.0] {
         let sent = run(&mut Gnss::new(GnssSettings { hz, ..settings })?, 20.0, 10_000.0 / hz)?;
         let variance = 0.01 * hz;
@@ -264,18 +264,18 @@ fn a_missing_mount_and_a_mount_that_is_not_finite_are_reported_and_not_read() ->
 #[test]
 fn the_defaults_are_the_references_numbers_at_its_rate() {
     // ROSflight's standalone_sim_params.yaml, for its receiver at 10 Hz: its position error steps
-    // as x ← e^(-kT)·x + T·s·n, with k = 1/1100 /s, T = 1/10 s, and s = 0.21 across and 0.4 up and
-    // down. That is a Gauss–Markov error of time constant 1/k and steady σ = T·s/√(1 - e^(-2kT)):
+    // as x ← e^(-kT)·x + T·s·n, with k = 1/1100 /s, T = 1/10 s, and s = 0.21 north and east and
+    // 0.4 down. That is a Gauss–Markov error of time constant 1/k and steady σ = T·s/√(1 - e^(-2kT)):
     // 1.557 m and 2.967 m. Its velocity noise is 0.01 m/s a reading, which is N·√10.
     let defaults = GnssSettings::default();
     assert_eq!((defaults.mount, defaults.hz, defaults.seed), (0, 10.0, 0));
     assert_eq!((defaults.origin, defaults.latency), (Origin::default(), 0.0));
     let (k, period): (f64, f64) = (1.0 / 1100.0, 0.1);
     let steady = |s: f64| period * s / (1.0 - (-2.0 * k * period).exp()).sqrt();
-    assert!((defaults.horizontal_error - steady(0.21)).abs() < 1e-4, "{} m", defaults.horizontal_error);
-    assert!((defaults.vertical_error - steady(0.4)).abs() < 1e-4, "{} m", defaults.vertical_error);
+    assert!((defaults.horizontal_sigma - steady(0.21)).abs() < 1e-4, "{} m", defaults.horizontal_sigma);
+    assert!((defaults.vertical_sigma - steady(0.4)).abs() < 1e-4, "{} m", defaults.vertical_sigma);
     assert_eq!(defaults.error_time_constant, 1100.0);
-    assert!((defaults.velocity_noise * 10.0_f64.sqrt() - 0.01).abs() < 1e-6);
+    assert!((defaults.velocity_noise_density * 10.0_f64.sqrt() - 0.01).abs() < 1e-6);
 }
 
 #[test]
@@ -291,10 +291,10 @@ fn settings_that_make_no_receiver_are_refused_by_name() {
     let refused = [
         ("hz", GnssSettings { hz: f64::NAN, ..GnssSettings::default() }),
         ("mount", GnssSettings { mount: 100, ..GnssSettings::default() }),
-        ("horizontal_error", GnssSettings { horizontal_error: -1.0, ..GnssSettings::default() }),
-        ("vertical_error", GnssSettings { vertical_error: f64::INFINITY, ..GnssSettings::default() }),
+        ("horizontal_sigma", GnssSettings { horizontal_sigma: -1.0, ..GnssSettings::default() }),
+        ("vertical_sigma", GnssSettings { vertical_sigma: f64::INFINITY, ..GnssSettings::default() }),
         ("error_time_constant", GnssSettings { error_time_constant: -1.0, ..GnssSettings::default() }),
-        ("velocity_noise", GnssSettings { velocity_noise: -0.1, ..GnssSettings::default() }),
+        ("velocity_noise_density", GnssSettings { velocity_noise_density: -0.1, ..GnssSettings::default() }),
         ("latency", GnssSettings { latency: -0.1, ..GnssSettings::default() }),
         ("latency", GnssSettings { latency: f64::NAN, ..GnssSettings::default() }),
         ("pole", GnssSettings { origin: at_a_pole, ..GnssSettings::default() }),

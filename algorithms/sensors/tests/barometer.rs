@@ -7,7 +7,7 @@ use triq_models::earth::{self, Origin};
 
 /// Settings with no errors at all.
 fn perfect() -> BarometerSettings {
-    BarometerSettings { bias: 0.0, walk: 0.0, noise: 0.0, ..BarometerSettings::default() }
+    BarometerSettings { bias_range: 0.0, bias_walk: 0.0, noise_density: 0.0, ..BarometerSettings::default() }
 }
 
 /// The mounts of a body with one mount, `up` metres above the world's origin at `time`.
@@ -77,7 +77,7 @@ fn air_the_standard_does_not_hold_is_reported_and_not_read() -> Result<(), Strin
 
 #[test]
 fn a_constant_bias_is_the_same_in_every_reading_within_its_range_and_at_every_rate() -> Result<(), String> {
-    let settings = BarometerSettings { bias: 500.0, ..perfect() };
+    let settings = BarometerSettings { bias_range: 500.0, ..perfect() };
     let fast = errors(&mut Barometer::new(settings)?, 1.0)?;
     let slow = errors(&mut Barometer::new(BarometerSettings { hz: 10.0, ..settings })?, 1.0)?;
     assert!(fast[0] != 0.0 && fast[0].abs() <= 500.0, "{} Pa", fast[0]);
@@ -89,7 +89,7 @@ fn a_constant_bias_is_the_same_in_every_reading_within_its_range_and_at_every_ra
 fn white_noise_has_the_variance_its_density_gives_at_the_barometers_rate() -> Result<(), String> {
     // A density of 0.4 Pa per √Hz gives a variance of N²·hz a reading: 16 Pa² at 100 Hz and 64 at
     // 400 Hz. Of n readings the mean square has a standard error of σ²·√(2/n).
-    let settings = BarometerSettings { noise: 0.4, ..perfect() };
+    let settings = BarometerSettings { noise_density: 0.4, ..perfect() };
     for hz in [100.0, 400.0] {
         let errors = errors(&mut Barometer::new(BarometerSettings { hz, ..settings })?, 20_000.0 / hz)?;
         let variance = 0.16 * hz;
@@ -103,7 +103,7 @@ fn white_noise_has_the_variance_its_density_gives_at_the_barometers_rate() -> Re
 fn a_walking_bias_wanders_as_far_in_a_second_at_any_rate() -> Result<(), String> {
     // A density of 1 Pa per √s moves the bias by a normal number of variance 1 Pa² each second.
     // Over 2000 seconds, the mean square of those moves has a standard error of √(2/2000).
-    let settings = BarometerSettings { walk: 1.0, ..perfect() };
+    let settings = BarometerSettings { bias_walk: 1.0, ..perfect() };
     let seconds = 2000;
     for hz in [100.0, 4.0] {
         let errors = errors(&mut Barometer::new(BarometerSettings { hz, ..settings })?, f64::from(seconds))?;
@@ -164,9 +164,9 @@ fn the_defaults_are_the_references_numbers_at_its_rate() {
     // range of 500 Pa. Its origin is the one an estimator is given by default.
     let defaults = BarometerSettings::default();
     assert_eq!((defaults.mount, defaults.hz, defaults.seed, defaults.origin), (0, 100.0, 0, Origin::default()));
-    assert!((defaults.noise * 10.0 - 4.0).abs() < 1e-12);
-    assert!((defaults.walk / 10.0 - 0.1).abs() < 1e-15);
-    assert_eq!(defaults.bias, 500.0);
+    assert!((defaults.noise_density * 10.0 - 4.0).abs() < 1e-12);
+    assert!((defaults.bias_walk / 10.0 - 0.1).abs() < 1e-15);
+    assert_eq!(defaults.bias_range, 500.0);
 }
 
 #[test]
@@ -184,9 +184,9 @@ fn settings_that_make_no_barometer_are_refused_by_name() {
     let refused = [
         ("hz", BarometerSettings { hz: -100.0, ..BarometerSettings::default() }),
         ("mount", BarometerSettings { mount: 9, ..BarometerSettings::default() }),
-        ("bias", BarometerSettings { bias: -1.0, ..BarometerSettings::default() }),
-        ("walk", BarometerSettings { walk: f64::NAN, ..BarometerSettings::default() }),
-        ("noise", BarometerSettings { noise: -0.4, ..BarometerSettings::default() }),
+        ("bias_range", BarometerSettings { bias_range: -1.0, ..BarometerSettings::default() }),
+        ("bias_walk", BarometerSettings { bias_walk: f64::NAN, ..BarometerSettings::default() }),
+        ("noise_density", BarometerSettings { noise_density: -0.4, ..BarometerSettings::default() }),
         ("altitude", BarometerSettings { origin: high, ..BarometerSettings::default() }),
     ];
     for (name, settings) in refused {

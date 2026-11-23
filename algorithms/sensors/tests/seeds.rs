@@ -48,27 +48,33 @@ fn the_errors_of_every_kind_of_sensor_of_one_seed_are_unrelated() -> Result<(), 
     let imu = ImuSettings {
         seed: SEED,
         hz: 10.0,
-        accelerometer_bias: 0.0,
-        accelerometer_walk: 0.0,
-        accelerometer_noise: 0.0,
-        gyroscope_bias: 0.0,
-        gyroscope_walk: 0.0,
-        gyroscope_noise: 0.0,
+        accelerometer_bias_range: 0.0,
+        accelerometer_bias_walk: 0.0,
+        accelerometer_noise_density: 0.0,
+        gyroscope_bias_range: 0.0,
+        gyroscope_bias_walk: 0.0,
+        gyroscope_noise_density: 0.0,
         ..ImuSettings::default()
     };
     let accelerometer =
         |reading: wire::Imu| vec![reading.acceleration[0], reading.acceleration[1], reading.acceleration[2] + 9.81];
     let gyroscope = |reading: wire::Imu| reading.angular_rate.to_vec();
-    let barometer =
-        BarometerSettings { seed: SEED, hz: 10.0, bias: 0.0, walk: 0.0, noise: 0.0, ..BarometerSettings::default() };
+    let barometer = BarometerSettings {
+        seed: SEED,
+        hz: 10.0,
+        bias_range: 0.0,
+        bias_walk: 0.0,
+        noise_density: 0.0,
+        ..BarometerSettings::default()
+    };
     let pressure = earth::air(Origin::default().altitude)?.pressure;
     let gnss = GnssSettings {
         seed: SEED,
         hz: 10.0,
-        horizontal_error: 0.0,
-        vertical_error: 0.0,
+        horizontal_sigma: 0.0,
+        vertical_sigma: 0.0,
         error_time_constant: 1e-6,
-        velocity_noise: 0.0,
+        velocity_noise_density: 0.0,
         ..GnssSettings::default()
     };
     let place = |reading: &wire::Gnss| Place {
@@ -81,27 +87,27 @@ fn the_errors_of_every_kind_of_sensor_of_one_seed_are_unrelated() -> Result<(), 
     let field = earth::magnetic_field(Place::from(Origin::default()), 2025.0)?;
 
     let mut streams: Vec<(&str, Vec<f64>)> = Vec::new();
-    let mut sensor = Imu::new(ImuSettings { accelerometer_noise: 0.01, ..imu })?;
+    let mut sensor = Imu::new(ImuSettings { accelerometer_noise_density: 0.01, ..imu })?;
     streams.push(("the accelerometer's noise", errors(|m| sensor.read(m), accelerometer)?));
-    let mut sensor = Imu::new(ImuSettings { accelerometer_walk: 0.01, ..imu })?;
+    let mut sensor = Imu::new(ImuSettings { accelerometer_bias_walk: 0.01, ..imu })?;
     streams.push(("the accelerometer's walk", moves(errors(|m| sensor.read(m), accelerometer)?, 3)));
-    let mut sensor = Imu::new(ImuSettings { gyroscope_noise: 0.01, ..imu })?;
+    let mut sensor = Imu::new(ImuSettings { gyroscope_noise_density: 0.01, ..imu })?;
     streams.push(("the gyroscope's noise", errors(|m| sensor.read(m), gyroscope)?));
-    let mut sensor = Imu::new(ImuSettings { gyroscope_walk: 0.01, ..imu })?;
+    let mut sensor = Imu::new(ImuSettings { gyroscope_bias_walk: 0.01, ..imu })?;
     streams.push(("the gyroscope's walk", moves(errors(|m| sensor.read(m), gyroscope)?, 3)));
-    let mut sensor = Barometer::new(BarometerSettings { noise: 1.0, ..barometer })?;
+    let mut sensor = Barometer::new(BarometerSettings { noise_density: 1.0, ..barometer })?;
     streams
         .push(("the barometer's noise", errors(|m| sensor.read(m), |r: wire::Barometer| vec![r.pressure - pressure])?));
-    let mut sensor = Barometer::new(BarometerSettings { walk: 1.0, ..barometer })?;
+    let mut sensor = Barometer::new(BarometerSettings { bias_walk: 1.0, ..barometer })?;
     let walked = errors(|m| sensor.read(m), |r: wire::Barometer| vec![r.pressure - pressure])?;
     streams.push(("the barometer's walk", moves(walked, 1)));
     let mut sensor = Magnetometer::new(magnetometer)?;
     let error = |r: wire::Magnetometer| (DVec3::from_array(r.field) - field).to_array().to_vec();
     streams.push(("the magnetometer's error", errors(|m| sensor.read(m), error)?));
-    let mut sensor = Gnss::new(GnssSettings { velocity_noise: 0.1, ..gnss })?;
+    let mut sensor = Gnss::new(GnssSettings { velocity_noise_density: 0.1, ..gnss })?;
     let read = |m: &wire::Mounts| sensor.read(m).map(|sent| sent.into_iter().next());
     streams.push(("the receiver's velocity noise", errors(read, |r: wire::Gnss| r.velocity.to_vec())?));
-    let mut sensor = Gnss::new(GnssSettings { horizontal_error: 1.0, vertical_error: 1.0, ..gnss })?;
+    let mut sensor = Gnss::new(GnssSettings { horizontal_sigma: 1.0, vertical_sigma: 1.0, ..gnss })?;
     let read = |m: &wire::Mounts| sensor.read(m).map(|sent| sent.into_iter().next());
     let position =
         |r: wire::Gnss| Origin::default().position(place(&r)).expect("a reading is a place").to_array().to_vec();

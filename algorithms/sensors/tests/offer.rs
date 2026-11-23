@@ -40,13 +40,13 @@ fn perfect() -> [(&'static str, Value); 4] {
             IMU,
             json!({
                 "hz": 100.0,
-                "accelerometer_bias": 0.0, "accelerometer_walk": 0.0, "accelerometer_noise": 0.0,
-                "gyroscope_bias": 0.0, "gyroscope_walk": 0.0, "gyroscope_noise": 0.0,
+                "accelerometer_bias_range": 0.0, "accelerometer_bias_walk": 0.0, "accelerometer_noise_density": 0.0,
+                "gyroscope_bias_range": 0.0, "gyroscope_bias_walk": 0.0, "gyroscope_noise_density": 0.0,
             }),
         ),
-        (GNSS, json!({ "hz": 10.0, "horizontal_error": 0.0, "vertical_error": 0.0, "velocity_noise": 0.0 })),
-        (BAROMETER, json!({ "hz": 50.0, "bias": 0.0, "walk": 0.0, "noise": 0.0 })),
-        (MAGNETOMETER, json!({ "hz": 20.0, "error": 0.0 })),
+        (GNSS, json!({ "hz": 10.0, "horizontal_sigma": 0.0, "vertical_sigma": 0.0, "velocity_noise_density": 0.0 })),
+        (BAROMETER, json!({ "hz": 50.0, "bias_range": 0.0, "bias_walk": 0.0, "noise_density": 0.0 })),
+        (MAGNETOMETER, json!({ "hz": 20.0, "error_sigma": 0.0 })),
     ]
 }
 
