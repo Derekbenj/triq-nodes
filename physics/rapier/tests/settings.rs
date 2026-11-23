@@ -10,7 +10,7 @@ use triq::prelude::*;
 use triq_message_types::{self as wire, shapes};
 use triq_models::mount::{self, Mount};
 use triq_models::{Motion, multirotor};
-use triq_physics_rapier::{DOUBLE_INTEGRATOR, MULTIROTOR, Settings, UNICYCLE, WorldSettings, offer};
+use triq_physics_rapier::{DOUBLE_INTEGRATOR, MULTIROTOR, Physics, Settings, UNICYCLE, WorldSettings, offer};
 
 /// How a body that moves as `state` says moves, as a model's motion.
 fn motion(state: &wire::Motion) -> Motion {
@@ -179,6 +179,79 @@ fn a_new_start_starts_what_the_model_remembers_again() -> triq::Result {
     // with τ = 0.02 s: thrust goes as speed squared.
     let share = 1.0 - (-DT / 0.02f64).exp();
     assert!((started.specific_force[2] + 9.81 * share * share).abs() < 1e-9, "{started:?}");
+    Ok(())
+}
+
+/// A multirotor's weight, as the wrench that holds it up.
+const WEIGHT: wire::Wrench = wire::Wrench { time: 0.0, force: [0.0, 0.0, -3.5 * 9.81], torque: [0.0; 3] };
+
+/// A multirotor called `quad`, 50 m up, and the bench that tells it its weight and hears it.
+fn hovering(runtime: &Runtime) -> triq::Result<Bench> {
+    let bench = Bench::new(runtime)?;
+    runtime.spawn_kind(MULTIROTOR, "quad", Placement::Dedicated, json!({ "position": [0.0, 0.0, -50.0] }))?;
+    runtime.connect("bench/wrench", "quad/wrench")?;
+    listen(runtime, "quad")?;
+    Ok(bench)
+}
+
+/// Tell the multirotor its weight, step, and hear how it moves.
+fn hover(physics: &mut Physics, bench: &Bench) -> triq::Result<wire::Motion> {
+    bench.wrench.send(WEIGHT)?;
+    Ok(next_state(physics, bench))
+}
+
+#[test]
+fn sending_back_the_settings_the_runtime_shows_changes_nothing() -> triq::Result {
+    // Two worlds alike in every way, but that one's multirotor is sent its settings as shown.
+    let (one, two) = (Runtime::new(&unique("shown"))?, Runtime::new(&unique("twin"))?);
+    let (mut first, mut second) = (offer(&one, WorldSettings::default())?, offer(&two, WorldSettings::default())?);
+    let (heard, twin) = (hovering(&one)?, hovering(&two)?);
+    for _ in 0..200 {
+        assert_eq!(hover(&mut first, &heard)?, hover(&mut second, &twin)?);
+    }
+    one.set_params("quad", settings(&one, "quad").expect("its settings"))?;
+    for _ in 0..50 {
+        assert_eq!(hover(&mut first, &heard)?, hover(&mut second, &twin)?);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_multirotor_made_heavier_keeps_its_rotors_turning() -> triq::Result {
+    let runtime = Runtime::new(&unique("heavier"))?;
+    let mut physics = offer(&runtime, WorldSettings::default())?;
+    let bench = hovering(&runtime)?;
+    for _ in 0..200 {
+        hover(&mut physics, &bench)?;
+    }
+    runtime.set_params("quad", json!({ "position": [0.0, 0.0, -50.0], "model": { "mass": 3.6 } }))?;
+    // Its rotors still make 3.5 kg's weight, which holds up 3.6 kg at 34.335 / 3.6 m/s².
+    let state = hover(&mut physics, &bench)?;
+    assert!((state.specific_force[2] + 3.5 * 9.81 / 3.6).abs() < 0.01, "{state:?}");
+    Ok(())
+}
+
+#[test]
+fn a_multirotor_given_other_rotors_starts_them_from_still() -> triq::Result {
+    let runtime = Runtime::new(&unique("six"))?;
+    let mut physics = offer(&runtime, WorldSettings::default())?;
+    let bench = hovering(&runtime)?;
+    for _ in 0..200 {
+        hover(&mut physics, &bench)?;
+    }
+    // Six rotors 0.25 m out, every 60° from 30°, turning each way in turn.
+    let rotors: Vec<_> = (0..6)
+        .map(|index| {
+            let angle = (30.0 + 60.0 * f64::from(index)).to_radians();
+            let spin = if index % 2 == 0 { -1.0 } else { 1.0 };
+            json!({ "position": [0.25 * angle.cos(), 0.25 * angle.sin(), 0.0], "spin": spin })
+        })
+        .collect();
+    runtime.set_params("quad", json!({ "position": [0.0, 0.0, -50.0], "model": { "rotors": rotors } }))?;
+    // From still, a step closes 1 - e^(-dt/τ) of each rotor's speed, and thrust goes as its square.
+    let share = 1.0 - (-DT / 0.02f64).exp();
+    let state = hover(&mut physics, &bench)?;
+    assert!((state.specific_force[2] + 9.81 * share * share).abs() < 0.01, "{state:?}");
     Ok(())
 }
 
