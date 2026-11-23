@@ -13,6 +13,7 @@
 //! The body is turned from the world's axes by yaw about down, then pitch about its new right,
 //! then roll about its new front. The IMU is at the body's origin, along the body's axes.
 use nalgebra::{Matrix3, SMatrix, SVector, Vector3};
+use std::f64::consts::{PI, TAU};
 use triq_models::earth::GRAVITY;
 
 pub type State = SVector<f64, 12>;
@@ -32,7 +33,7 @@ pub const YAW: usize = 8;
 /// The most pitch, either way, at which the filter works: ROScopter's `max_estimated_theta`,
 /// 80°. Roll, pitch and yaw are not defined at ±90°, and short of it their rates grow as
 /// 1/cos(pitch), 5.8 times the body's rates at 80°.
-pub const PITCH_LIMIT: f64 = 80.0 * std::f64::consts::PI / 180.0;
+pub const PITCH_LIMIT: f64 = 80.0 * PI / 180.0;
 
 /// What an IMU reads, as the filter takes it.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -41,6 +42,11 @@ pub struct ImuReading {
     pub specific_force: Vector3<f64>,
     /// The gyroscope's, in rad/s about the body's axes, bias and all.
     pub rates: Vector3<f64>,
+}
+
+/// `angle`, a whole number of turns away, from −π up to π.
+pub fn wrapped(angle: f64) -> f64 {
+    (angle + PI).rem_euclid(TAU) - PI
 }
 
 /// The turn from the body's axes to the world's for roll, pitch and yaw:
