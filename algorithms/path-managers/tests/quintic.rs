@@ -197,11 +197,14 @@ fn from_2_9_to_minus_2_9_it_turns_the_short_way_and_never_jumps() {
 
 #[test]
 fn with_nowhere_to_go_and_whole_turns_to_make_it_takes_no_time() {
-    // Whole turns are no turn, even when rounding leaves a few ulps of one.
-    for step in 0..1000 {
-        let yaw = -10.0 + 0.02 * f64::from(step);
+    // Whole turns are no turn, even when rounding leaves a few ulps of one: from these three yaws,
+    // a turn back by 2π comes back as a turn of 9e-16 or 1.8e-15 rad.
+    let rounded = [-4.898619485211566, -9.957878932977787, -5.566166674539299];
+    for yaw in (0..1000).map(|step| -10.0 + 0.02 * f64::from(step)).chain(rounded) {
         let here = at([2.0, 3.0, -4.0], yaw);
-        for finish in [here, at(here.position, yaw + TAU), at(here.position, yaw - 3.0 * TAU)] {
+        for finish in
+            [here, at(here.position, yaw + TAU), at(here.position, yaw - TAU), at(here.position, yaw - 3.0 * TAU)]
+        {
             let leg = QuinticLeg::new(here, finish, moving(3.0, 2.0)).unwrap();
             assert_eq!(leg.duration(), 0.0, "{finish:?} from {here:?}");
             assert_eq!(leg.sample(0.0).unwrap(), rest(here));
@@ -222,6 +225,14 @@ fn a_length_too_small_for_its_positions_to_hold_is_no_length() {
     let micrometre = QuinticLeg::new(start, at([1e6 + 1e-6, 0.0, 0.0], 0.0), moving(3.0, 2.0)).unwrap();
     let line = (1e6 + 1e-6) - 1e6;
     close(micrometre.duration(), (10.0 / 3f64.sqrt() * line / 2.0).sqrt());
+    // Turning there, it turns where it starts and is at its finish when it ends.
+    let turning =
+        QuinticLeg::new(start, at([1e6 + 3e-10, 0.0, 0.0], 1.0), Limits { max_yaw_rate: 0.5, ..moving(3.0, 2.0) });
+    let turning = turning.unwrap();
+    close(turning.duration(), 1.875 / 0.5);
+    let halfway = turning.sample(turning.duration() / 2.0).unwrap();
+    assert_eq!((halfway.position, halfway.velocity, halfway.acceleration), (start.position, [0.0; 3], [0.0; 3]));
+    assert_eq!(turning.sample(turning.duration()).unwrap(), rest(at([1e6 + 3e-10, 0.0, 0.0], 1.0)));
 }
 
 #[test]

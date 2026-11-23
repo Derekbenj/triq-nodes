@@ -133,16 +133,19 @@ fn its_duration_grows_by_quarters_from_the_time_its_tightest_limit_needs() {
 
 #[test]
 fn its_bounds_are_no_less_than_it_reaches_and_hardly_more() {
-    // Ten halvings bring a bound within about a millionth of the peak of these smooth curves.
-    let finish = at([4.0, 1.0, -2.0], 1.2);
-    let leg = SplineLeg::new(Pose::default(), finish, limits(), SplineLimits::default()).unwrap();
-    let (bounds, most) = (as_array(leg.bounds()), sampled(&leg));
-    for (bound, most) in bounds.into_iter().zip(most) {
-        assert!(bound >= most * (1.0 - 1e-12) && bound <= most * (1.0 + 1e-4), "{bound} beside {most}");
-    }
-    // A bound of the fraction of the way times its length can round a few ulps past its limit.
-    for (bound, limit) in bounds.into_iter().zip(limits_array(limits(), SplineLimits::default())) {
-        assert!(bound <= limit * (1.0 + 1e-12), "{bound} over {limit}");
+    // Ten halvings bring a bound within about a millionth of the peak of these smooth curves. The
+    // first leg's turn decides its time, so its speed is well inside its limit, and the second's
+    // line does, so its yaw rate is: a bound that said its limit would be far from its peak.
+    for finish in [at([4.0, 1.0, -2.0], 1.2), at([8.0, 6.0, -2.0], 0.2)] {
+        let leg = SplineLeg::new(Pose::default(), finish, limits(), SplineLimits::default()).unwrap();
+        let (bounds, most) = (as_array(leg.bounds()), sampled(&leg));
+        for (bound, most) in bounds.into_iter().zip(most) {
+            assert!(bound >= most * (1.0 - 1e-12) && bound <= most * (1.0 + 1e-4), "{bound} beside {most}");
+        }
+        // A bound of the fraction of the way times its length can round a few ulps past its limit.
+        for (bound, limit) in bounds.into_iter().zip(limits_array(limits(), SplineLimits::default())) {
+            assert!(bound <= limit * (1.0 + 1e-12), "{bound} over {limit}");
+        }
     }
 }
 
