@@ -640,6 +640,63 @@ fn a_push_that_is_not_a_number_never_reaches_the_body() {
 }
 
 #[test]
+fn a_torque_that_is_not_a_number_takes_its_force_with_it() {
+    let mut world = World::new(DT);
+    let body = world.add(&ball(), at(0.0, 0.0, -10.0));
+    world.actuate(body, &wrench(DVec3::new(1.0, 0.0, 0.0), DVec3::new(f64::NAN, 0.0, 0.0)));
+    world.step();
+    let falling = motion(&world, body);
+    assert!(falling.specific_force.length() < 1e-9 && falling.rates == DVec3::ZERO, "{falling:?}");
+}
+
+#[test]
+fn a_body_told_its_turning_about_its_own_axes_turns_about_them() {
+    // Faced 1 rad to the right of north and told to turn about its own front: in the world's axes,
+    // that is about (cos 1, sin 1, 0), not north.
+    let mut world = World::new(DT);
+    let blueprint = single_integrator::blueprint(&single_integrator::Settings::default()).unwrap();
+    let body = world.add(&blueprint, Start { position: DVec3::new(0.0, 0.0, -1.0), yaw: 1.0 });
+    let roll = single_integrator::Command { linear: DVec3::ZERO, angular: DVec3::new(0.5, 0.0, 0.0) };
+    for _ in 0..400 {
+        world.actuate(body, &single_integrator::drive(Some(&roll)));
+        world.step();
+    }
+    let rolled = motion(&world, body);
+    assert!((rolled.rates - DVec3::new(0.5, 0.0, 0.0)).length() < 1e-12, "{}", rolled.rates);
+    let expected = DQuat::from_rotation_z(1.0) * DQuat::from_rotation_x(0.5);
+    assert!(rolled.attitude.angle_between(expected) < 1e-6, "{}", rolled.attitude);
+}
+
+#[test]
+fn a_body_whose_inertia_is_not_along_its_axes_spins_up_as_its_whole_inertia_says() {
+    // From rest, a torque τ turns a body up at J⁻¹τ, cross terms and all.
+    let inertia = DMat3::from_cols_array_2d(&[[2.0, 0.3, 0.1], [0.3, 1.0, 0.2], [0.1, 0.2, 3.0]]);
+    let mut world = World::new(DT);
+    let body = world.add(&Blueprint { inertia, weightless: true, ..ball() }, at(0.0, 0.0, -10.0));
+    let torque = DVec3::new(1.0, -2.0, 0.5);
+    world.actuate(body, &wrench(DVec3::ZERO, torque));
+    world.step();
+    let expected = inertia.inverse() * torque;
+    let spin_up = world.angular_acceleration(body).unwrap();
+    // Within the turning it does in the step: (|ω| dt) of it, a few millionths.
+    assert!((spin_up - expected).length() < 1e-4 * expected.length(), "{spin_up} against {expected}");
+}
+
+#[test]
+fn a_body_held_to_the_ground_neither_lifts_nor_tips_however_it_is_pushed() {
+    let mut world = World::new(DT);
+    let body = world.add(&unicycle::blueprint(&unicycle::Settings::default()).unwrap(), at(0.0, 0.0, 0.0));
+    let lift_and_tip = wrench(DVec3::new(0.0, 0.0, -500.0), DVec3::new(20.0, -20.0, 0.0));
+    for _ in 0..100 {
+        world.actuate(body, &lift_and_tip);
+        world.step();
+        let held = motion(&world, body);
+        assert_eq!(held.position.z, -0.15);
+        assert!((held.attitude * DVec3::Z - DVec3::Z).length() < 1e-12, "{}", held.attitude);
+    }
+}
+
+#[test]
 fn a_body_whose_motion_stops_being_a_number_is_taken_out() {
     let inertia = DMat3::from_diagonal(DVec3::new(1.0, 2.0, 3.0));
     let mut world = World::new(DT);

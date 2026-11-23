@@ -286,6 +286,49 @@ fn new_settings_for_the_model_make_the_body_again_where_it_is_moving_as_it_was()
 }
 
 #[test]
+fn a_body_has_room_for_eight_mounts() -> triq::Result {
+    let runtime = Runtime::new(&unique("eight"))?;
+    let mut physics = offer(&runtime, WorldSettings::default())?;
+    let bench = Bench::new(&runtime)?;
+    let eight: Vec<Mount> =
+        (0..8).map(|index| Mount { position: [f64::from(index), 0.0, 0.0], ..Mount::default() }).collect();
+    let settings = json!({ "position": [0.0, 0.0, -10.0], "mounts": eight });
+    runtime.spawn_kind(DOUBLE_INTEGRATOR, "ball", Placement::Dedicated, settings)?;
+    listen(&runtime, "ball")?;
+    next_state(&mut physics, &bench);
+    let mounts = next_mounts(&bench);
+    assert_eq!(mounts.count, 8);
+    assert_eq!(mounts.get(7).map(|last| last.position), Some([7.0, 0.0, -10.0]));
+    assert!(problem(&runtime, "ball").is_none());
+    Ok(())
+}
+
+#[test]
+fn a_mount_on_a_body_spinning_up_feels_it_swing() -> triq::Result {
+    let runtime = Runtime::new(&unique("swing"))?;
+    let mut physics = offer(&runtime, WorldSettings::default())?;
+    let bench = Bench::new(&runtime)?;
+    let place = Mount { position: [1.0, 0.0, 0.0], ..Mount::default() };
+    let settings = json!({ "position": [0.0, 0.0, -10.0], "mounts": [place] });
+    runtime.spawn_kind(DOUBLE_INTEGRATOR, "ball", Placement::Dedicated, settings)?;
+    runtime.connect("bench/acceleration", "ball/acceleration")?;
+    listen(&runtime, "ball")?;
+    next_state(&mut physics, &bench);
+    next_mounts(&bench);
+    // Spun up about down at 2 rad/s², a mount a metre in front is pushed 2 m/s² to the right as
+    // well as in toward the middle.
+    let spin_up = wire::Acceleration { time: 0.0, linear: [0.0; 3], angular: [0.0, 0.0, 2.0] };
+    for _ in 0..40 {
+        bench.acceleration.send(spin_up)?;
+        let state = next_state(&mut physics, &bench);
+        let sent = next_mounts(&bench).mount[0];
+        let expected = mount::at(&place, &motion(&state), DVec3::new(0.0, 0.0, 2.0));
+        assert!((DVec3::from_array(sent.specific_force) - expected.specific_force).length() < 1e-9, "{sent:?}");
+    }
+    Ok(())
+}
+
+#[test]
 fn the_mounts_given_are_the_mounts_sent_in_order() -> triq::Result {
     let runtime = Runtime::new(&unique("mounts"))?;
     let mut physics = offer(&runtime, WorldSettings::default())?;
