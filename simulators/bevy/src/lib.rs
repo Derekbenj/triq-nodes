@@ -1,9 +1,11 @@
-//! A Bevy scene whose rig and cameras are triq nodes.
+//! A Bevy scene whose rig and cameras are triq nodes, and that draws the bodies of physics worlds.
 //!
 //! A program asks this crate for two things, and each is one call:
 //!
 //! - [`app`] builds the scene, with `rig` and `camera` nodes offered on the
-//!   program's runtime. It needs the `engine` feature, which is Bevy.
+//!   program's runtime, and a node of its own, `bodies`, that draws the
+//!   bodies of every physics world wired to it. It needs the `engine`
+//!   feature, which is Bevy.
 //! - [`views`] adds the views of the messages the scene sends to the
 //!   program's window of views: `frame_view` and `pose_view`. It needs the
 //!   `views` feature.
@@ -12,10 +14,11 @@
 //!
 //! This file holds the settings of the nodes, when a camera sends, and which
 //! of the mounts it has heard a camera is placed by. `rig.rs` is how a
-//! controller moves the rig, `frames.rs` is where north, east and down become
-//! Bevy's axes, and `scene.rs` is the Bevy program. The messages and their
-//! views are in `triq-message-types`, where whoever hears a camera or a rig
-//! finds them.
+//! controller moves the rig, `bodies.rs` what a body is drawn as and which
+//! bodies are drawn, `frames.rs` is where north, east and down become Bevy's
+//! axes, and `scene.rs` is the Bevy program. The messages and their views are
+//! in `triq-message-types`, where whoever hears a camera or a rig finds them.
+pub mod bodies;
 pub mod frames;
 mod rig;
 #[cfg(feature = "engine")]
@@ -23,13 +26,13 @@ mod scene;
 
 pub use rig::RigState;
 #[cfg(feature = "engine")]
-pub use scene::{CAMERA, RIG, app, overview};
+pub use scene::{BODIES, CAMERA, Drawn, RIG, app, overview};
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 use triq::prelude::*;
-use triq_message_types::{Frame, Mounts, Pose, XboxState};
+use triq_message_types::{Body, Frame, Mounts, Pose, World, XboxState};
 
 /// Add the views of what this crate sends to a window of views:
 /// `frame_view`, which draws a camera's pictures, and `pose_view`, which says
@@ -60,6 +63,14 @@ pub struct CameraPorts {
     /// Frames are large: each listener keeps only the newest two.
     #[port(queue = 2)]
     pub image: Output<[u8], Frame>,
+}
+
+/// The program's own node, which is always there: it draws the bodies of every physics world
+/// wired to it.
+#[derive(Ports)]
+pub struct BodiesPorts {
+    /// Each world's list of all its bodies, one list each time it steps.
+    pub bodies: Input<[Body], World>,
 }
 
 /// A rig's settings. All of them can be changed while it runs; a new starting

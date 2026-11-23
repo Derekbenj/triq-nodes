@@ -1,13 +1,15 @@
 //! The Bevy program: a small world, a rig that a controller drives through
-//! it, and cameras that ride on the rig and send what they see. Its window
-//! shows the world from a view of its own, which the mouse and the keys move.
-//! What the cameras see is not in it: that is for a view to show, wherever
-//! one is wanted.
+//! it, cameras that ride on the rig and send what they see, and the bodies of
+//! whatever physics worlds are wired to it. Its window shows the world from a
+//! view of its own, which the mouse and the keys move. What the cameras see is
+//! not in it: that is for a view to show, wherever one is wanted.
 //!
 //! Bevy keeps the main thread, as it must. The rig and the cameras are nodes
 //! that this program runs itself: it offers two factories, takes the ports of
-//! each node that is asked for, and uses them from ordinary Bevy systems.
-use crate::{CameraParams, CameraPorts, Heard, Pacing, RigParams, RigPorts, RigState};
+//! each node that is asked for, and uses them from ordinary Bevy systems. The
+//! node that draws bodies is its own, and is there from the start.
+use crate::bodies::{self, Part, Solid, Worlds};
+use crate::{BodiesPorts, CameraParams, CameraPorts, Heard, Pacing, RigParams, RigPorts, RigState};
 use crate::{frames, next_frame, unpad};
 use bevy::app::{AppExit, PluginsState};
 use bevy::camera::RenderTarget;
@@ -19,22 +21,28 @@ use bevy::render::gpu_readback::{Readback, ReadbackComplete};
 use bevy::render::render_resource::{TextureFormat, TextureUsages};
 use bevy::window::ExitCondition;
 use bevy::winit::{UpdateMode, WinitPlugin, WinitSettings};
+use std::collections::HashSet;
 use std::time::{Duration, Instant};
 use triq::{LocalFactory, Runtime};
-use triq_message_types::{Frame, MOUNTS, Pose, XboxState};
+use triq_message_types::{Body, Frame, MOUNTS, Pose, XboxState};
 
 /// The kinds of node this program offers.
 pub const RIG: &str = "rig";
 pub const CAMERA: &str = "camera";
 
+/// The program's own node, which draws the bodies of the physics worlds wired to its input
+/// `bodies`. It is always there.
+pub const BODIES: &str = "bodies";
+
 /// How often a rig moves and says where it is.
 const RIG_HZ: f64 = 120.0;
 
-/// What other programs ask of this one, picked up once per frame.
-/// It stays on the main thread, with Bevy.
+/// What other programs ask of this one, and what they send its `bodies` node, picked up once
+/// per frame. It stays on the main thread, with Bevy.
 struct Requests {
     rigs: LocalFactory<RigPorts, RigParams>,
     cameras: LocalFactory<CameraPorts, CameraParams>,
+    bodies: BodiesPorts,
     runtime: Runtime,
 }
 
@@ -48,6 +56,25 @@ struct Rig {
     paused: bool,
     /// The last thing heard from the controller, and when.
     heard: Option<(XboxState, Instant)>,
+}
+
+/// A body of a physics world as this program draws it: an entity whose children are its parts.
+#[derive(Component, Debug, Clone, PartialEq)]
+pub struct Drawn {
+    /// The output of the world that lists it, `runtime/node/port`, and its name in that list.
+    pub source: String,
+    pub name: String,
+    /// What it was made as. A body that is listed as another shape or size is made anew.
+    pub shape: u32,
+    pub size: f32,
+}
+
+impl Drawn {
+    /// Whether `body` is listed as this was made.
+    fn made_as(&self, body: &Body) -> bool {
+        // The size bit for bit, so that one that is not a number is not made anew at every frame.
+        self.shape == body.shape && self.size.to_bits() == body.size.to_bits()
+    }
 }
 
 /// A camera node: an entity that renders to an image and sends it.
@@ -103,9 +130,10 @@ fn keep_time(mut app: App, frame: Duration) -> AppExit {
 }
 
 /// Build the program: the scene, with `rig` and `camera` nodes offered on
-/// `runtime`. The runtime is the program's own, which may offer other kinds
-/// of node on it first. It is kept from here on, with the main thread, by
-/// Bevy: run what this returns there. `headless` runs it without a window.
+/// `runtime`, and its own node `bodies` on it. The runtime is the program's
+/// own, which may offer other kinds of node on it first. It is kept from here
+/// on, with the main thread, by Bevy: run what this returns there. `headless`
+/// runs it without a window.
 ///
 /// `fps` is how many frames a second it runs when it keeps time itself:
 /// without a window, or with its window not in front. A camera cannot send
@@ -113,7 +141,12 @@ fn keep_time(mut app: App, frame: Duration) -> AppExit {
 /// follows the display.
 pub fn app(runtime: Runtime, headless: bool, fps: f64) -> triq::Result<App> {
     let frame = Duration::from_secs_f64(1.0 / fps.clamp(1.0, 1000.0));
-    let requests = Requests { rigs: runtime.local_factory(RIG)?, cameras: runtime.local_factory(CAMERA)?, runtime };
+    let requests = Requests {
+        rigs: runtime.local_factory(RIG)?,
+        cameras: runtime.local_factory(CAMERA)?,
+        bodies: runtime.attach(BODIES)?,
+        runtime,
+    };
 
     let window = Window { title: "triq · Bevy rig and cameras".into(), resolution: (1280, 800).into(), ..default() };
     let plugins = DefaultPlugins.set(WindowPlugin {
@@ -140,7 +173,7 @@ pub fn app(runtime: Runtime, headless: bool, fps: f64) -> triq::Result<App> {
         .add_systems(Startup, build_world)
         .add_systems(PreUpdate, serve_requests)
         .add_systems(FixedUpdate, move_rigs)
-        .add_systems(Update, place_cameras)
+        .add_systems(Update, (place_cameras, draw_bodies))
         .add_systems(Last, (report_problems, stop_when_asked));
     Ok(app)
 }
@@ -386,6 +419,77 @@ fn place_cameras(mut heard: Local<Heard>, mut cameras: Query<(&mut CameraNode, &
     }
 }
 
+/// Draw the bodies of every world wired to the `bodies` node, where the newest list of each
+/// says they are. A body is known by its world and its name.
+fn draw_bodies(
+    mut commands: Commands,
+    time: Res<Time<Real>>,
+    requests: NonSend<Requests>,
+    mut worlds: Local<Worlds>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut drawn: Query<(Entity, &Drawn, &mut Transform)>,
+) {
+    let now = time.elapsed();
+    while let Ok(Some(list)) = requests.bodies.bodies.recv() {
+        worlds.hear(list.source(), &list, now);
+    }
+    worlds.forget_quiet(now);
+    // A body that is still listed as it was made moves to where the list says. The others go,
+    // and their parts with them.
+    let mut kept = HashSet::new();
+    for (entity, drawn, mut transform) in &mut drawn {
+        match worlds.body(&drawn.source, &drawn.name).filter(|body| drawn.made_as(body)) {
+            Some(body) => {
+                *transform = placed(body.position, body.attitude);
+                kept.insert((drawn.source.clone(), drawn.name.clone()));
+            }
+            None => commands.entity(entity).despawn(),
+        }
+    }
+    // A body that is listed and not drawn is made, once, however often a list names it.
+    for (source, body) in worlds.bodies() {
+        if !kept.insert((source.to_owned(), body.name().to_owned())) {
+            continue;
+        }
+        if !bodies::known(body.shape) {
+            let problem = format!(
+                "{} from {source} is of shape {}, which is not known here: it is drawn as a box",
+                body.name(),
+                body.shape
+            );
+            let _ = requests.runtime.report(BODIES, &problem);
+        }
+        let parts = bodies::parts(body.shape, f64::from(body.size));
+        let drawn =
+            Drawn { source: source.to_owned(), name: body.name().to_owned(), shape: body.shape, size: body.size };
+        commands
+            .spawn((Name::new(drawn.name.clone()), drawn, placed(body.position, body.attitude), Visibility::default()))
+            .with_children(|children| {
+                for part in &parts {
+                    children.spawn(drawing(part, &mut meshes, &mut materials));
+                }
+            });
+    }
+}
+
+/// A part as Bevy draws it: a mesh of its solid, in its colour, where it is on its body.
+fn drawing(part: &Part, meshes: &mut Assets<Mesh>, materials: &mut Assets<StandardMaterial>) -> impl Bundle {
+    let mesh = match part.solid {
+        // Lengths along the part's own axes are lengths along Bevy's, once changed as a direction
+        // is. A length has no sign.
+        Solid::Block(lengths) => meshes.add(Cuboid::from_size(Vec3::from_array(frames::position(lengths)).abs())),
+        // Bevy's cylinder is about its own y, which is the part's down.
+        Solid::Cylinder { radius, length } => {
+            meshes.add(Cylinder::new(radius as f32, length as f32).mesh().resolution(16))
+        }
+        Solid::Ball { radius } => meshes.add(Sphere::new(radius as f32).mesh().uv(16, 10)),
+    };
+    let [red, green, blue] = part.colour;
+    let colour = materials.add(Color::srgb(red, green, blue));
+    (Name::new(part.name), Mesh3d(mesh), MeshMaterial3d(colour), placed(part.place, part.turn))
+}
+
 /// Frames are sent from wherever Bevy finishes reading them. What goes wrong
 /// there is passed on here, so that it shows on the node in every tool.
 fn report_problems(requests: NonSend<Requests>, mut cameras: Query<&mut CameraNode>) {
@@ -402,7 +506,8 @@ fn stop_when_asked(requests: NonSend<Requests>, mut exit: MessageWriter<AppExit>
     }
 }
 
-/// Where Bevy puts something that is at `position`, north, east and down, with `attitude`.
+/// Where Bevy puts something that is at `position`, north, east and down, with `attitude`; or,
+/// on a body, at `position` along the body's front, right and down, turned by `attitude` from it.
 fn placed(position: [f64; 3], attitude: [f64; 4]) -> Transform {
     Transform {
         translation: Vec3::from_array(frames::position(position)),
