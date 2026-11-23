@@ -355,7 +355,7 @@ fn the_quaternion_track_recovers_from_upside_down() {
 fn the_quaternion_track_recovers_from_a_tumble_at_720_degrees_a_second() {
     // Level 20 m up and turning at 4π rad/s about (1, 2, −2)/3. Damping at the most torque
     // stops the roll and pitch in a tenth of a second; the 8.4 rad/s about down only the rotors'
-    // reaction torque stops, a little over 1 N m on 0.12 kg m², in about a second. While it turns
+    // reaction torque stops, at most 1.3 N m on 0.12 kg m², in about a second. While it turns
     // the error about down passes a half turn, where the error the short way round turns over
     // whole, and the body tilts past 90° before it is level (see the README).
     let spin = (DVec3::new(1.0, 2.0, -2.0) / 3.0 * 4.0 * PI).to_array();
