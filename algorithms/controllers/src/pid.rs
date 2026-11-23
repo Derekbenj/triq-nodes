@@ -5,35 +5,47 @@ use serde::{Deserialize, Serialize};
 /// The gains and limits of one loop. Each is in the units of the loop's output per unit of its
 /// error: per unit for `kp`, per unit-second for `ki`, per unit per second for `kd`.
 ///
-/// A loop that is given in settings is given whole: there is no default for one of its numbers.
+/// A loop that is given in settings is given whole: there is no default for one of its gains or
+/// its filter. A limit left out, or null, is no limit.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PidGains {
     pub kp: f64,
     pub ki: f64,
     pub kd: f64,
-    /// Seconds: the time constant of the filter the measurement is differentiated through.
+    /// Seconds: the time constant of the filter the measurement is differentiated through. 0 is
+    /// no filter.
     pub tau: f64,
     /// The least and the most the loop gives.
-    pub min: f64,
-    pub max: f64,
+    pub min: Option<f64>,
+    pub max: Option<f64>,
 }
 
 impl PidGains {
     /// Why these gains make no loop, if they do not.
     pub fn check(&self) -> Result<(), String> {
         let Self { kp, ki, kd, tau, min, max } = *self;
+        let (least, most) = self.limits();
         if ![kp, ki, kd].iter().all(|gain| gain.is_finite() && *gain >= 0.0) {
             Err(format!("kp, ki and kd are {kp}, {ki} and {kd}: each must be 0 or more"))
-        } else if !(tau.is_finite() && tau > 0.0) {
-            // Tustin's rule with no filter at all rings: each step undoes the last.
-            Err(format!("tau is {tau} s: it must be more than 0"))
-        } else if min.is_nan() || max.is_nan() || min > max {
-            Err(format!("min is {min} and max {max}: min must be no more than max"))
+        } else if !(tau.is_finite() && tau >= 0.0) {
+            Err(format!("tau is {tau} s: it must be 0 or more"))
+        } else if least.is_nan() || most.is_nan() || least > most {
+            Err(format!("min is {} and max {}: min must be no more than max", shown(min), shown(max)))
         } else {
             Ok(())
         }
     }
+
+    /// The least and the most, with no limit as an infinity.
+    fn limits(&self) -> (f64, f64) {
+        (self.min.unwrap_or(f64::NEG_INFINITY), self.max.unwrap_or(f64::INFINITY))
+    }
+}
+
+/// A limit as someone would have typed it.
+pub(crate) fn shown(limit: Option<f64>) -> String {
+    limit.map_or_else(|| "none".into(), |limit| limit.to_string())
 }
 
 /// One loop, and what it remembers between steps.
@@ -68,7 +80,6 @@ impl Pid {
     /// Forget the history and keep what the integral learned, for a loop that has not run for a
     /// while: the next sample is differentiated and integrated from nothing before it.
     pub fn restart(&mut self) {
-        self.derivative = 0.0;
         self.last = None;
     }
 
@@ -87,20 +98,23 @@ impl Pid {
         if !(dt.is_finite() && dt > 0.0) {
             return Err(format!("dt is {dt} s: it must be more than 0"));
         }
-        let PidGains { kp, ki, kd, tau, min, max } = self.gains;
+        let PidGains { kp, ki, kd, tau, .. } = self.gains;
+        let (min, max) = self.gains.limits();
         let last = self.last.filter(|_| dt <= 1.0);
         let derivative = match (rate, last) {
             (Some(rate), _) => rate,
-            // Tustin's rule applied to s / (τs + 1).
+            // The lag 1/(τs + 1) on the measurement's rate, which over the step is the difference
+            // quotient, held: the lag answers a held input exactly. Its factor e^(−T/τ) is
+            // between 0 and 1 for every τ and step, so it never rings, and τ = 0 makes it 0.
             (None, Some(last)) => {
-                (2.0 * tau - dt) / (2.0 * tau + dt) * self.derivative
-                    + 2.0 / (2.0 * tau + dt) * (measured - last.measured)
+                let kept = (-dt / tau).exp();
+                kept * self.derivative + (1.0 - kept) * (measured - last.measured) / dt
             }
             (None, None) => 0.0,
         };
         let integral = match last {
-            Some(last) if ki > 0.0 => self.integral + dt / 2.0 * (error + last.error),
-            _ => self.integral,
+            Some(last) => self.integral + dt / 2.0 * (error + last.error),
+            None => self.integral,
         };
         let output = |integral: f64| kp * error + ki * integral - kd * derivative;
         // An integral step that would take the output further past a limit is not taken. One that

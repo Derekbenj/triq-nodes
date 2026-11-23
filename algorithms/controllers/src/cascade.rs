@@ -61,28 +61,28 @@ impl Default for CascadeSettings {
     /// ROScopter's gains and limits as flightstack has them, for its 3.5 kg quadcopter.
     fn default() -> Self {
         let pid = |kp, ki, kd, min, max| PidGains { kp, ki, kd, tau: 0.05, min, max };
-        let free = f64::MAX;
+        let free = None;
         Self {
             mass: 3.5,
             gravity: 9.81,
             position: [
-                pid(0.5, 0.01, 0.1, -free, free),
-                pid(1.0, 0.01, 0.4, -free, free),
-                pid(1.0, 0.0, 0.4, -free, free),
+                pid(0.5, 0.01, 0.1, free, free),
+                pid(1.0, 0.01, 0.4, free, free),
+                pid(1.0, 0.0, 0.4, free, free),
             ],
             // Down: up to 1/0.65 g upward and 0.5 g downward.
             velocity: [
-                pid(0.1, 0.01, 0.1, -free, free),
-                pid(0.1, 0.01, 0.1, -free, free),
-                pid(0.4, 0.01, 0.1, -1.0 / 0.65, 0.5),
+                pid(0.1, 0.01, 0.1, free, free),
+                pid(0.1, 0.01, 0.1, free, free),
+                pid(0.4, 0.01, 0.1, Some(-1.0 / 0.65), Some(0.5)),
             ],
             attitude: [
-                pid(5.0, 0.0, 0.8, -10.0, 10.0),
-                pid(5.0, 0.0, 0.8, -10.0, 10.0),
-                pid(2.0, 0.002, 1.0, -10.0, 10.0),
+                pid(5.0, 0.0, 0.8, Some(-10.0), Some(10.0)),
+                pid(5.0, 0.0, 0.8, Some(-10.0), Some(10.0)),
+                pid(2.0, 0.002, 1.0, Some(-10.0), Some(10.0)),
             ],
-            rates: [pid(0.5, 0.0, 0.0, -10.0, 10.0); 3],
-            yaw: pid(4.0, 0.0, 2.0, -1.0, 1.0),
+            rates: [pid(0.5, 0.0, 0.0, Some(-10.0), Some(10.0)); 3],
+            yaw: pid(4.0, 0.0, 2.0, Some(-1.0), Some(1.0)),
             max_angle: [25f64.to_radians(); 2],
             max_rate: [60f64.to_radians(); 3],
             max_torque: [10.0; 3],
@@ -160,8 +160,8 @@ impl Cascade {
         let within_torque = |gains: [PidGains; 3]| {
             let limit = settings.max_torque;
             [0, 1, 2].map(|axis| PidGains {
-                min: gains[axis].min.max(-limit[axis]),
-                max: gains[axis].max.min(limit[axis]),
+                min: Some(gains[axis].min.map_or(-limit[axis], |min| min.max(-limit[axis]))),
+                max: Some(gains[axis].max.map_or(limit[axis], |max| max.min(limit[axis]))),
                 ..gains[axis]
             })
         };
