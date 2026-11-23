@@ -219,7 +219,8 @@ pub fn step(settings: &Settings, state: &mut State, motion: &Motion, command: Op
         [aileron, elevator, rudder, throttle].iter().all(|part| part.is_finite())
     };
     let command = command.filter(finite).copied().unwrap_or_default();
-    let (aimed, now, time_constant) = (aimed(settings, &command), &mut state.surfaces, settings.servo_time_constant);
+    let aimed = aimed(settings, &command);
+    let (now, time_constant) = (&mut state.surfaces, settings.servo_time_constant);
     now.aileron = follow(now.aileron, aimed.aileron, time_constant, dt);
     now.elevator = follow(now.elevator, aimed.elevator, time_constant, dt);
     now.rudder = follow(now.rudder, aimed.rudder, time_constant, dt);
