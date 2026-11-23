@@ -29,6 +29,7 @@ pub struct ImuSettings {
     pub accelerometer_walk: f64,
     /// The density of its white noise, per √Hz.
     pub accelerometer_noise: f64,
+    /// The same three, of the gyroscope.
     pub gyroscope_bias: f64,
     pub gyroscope_walk: f64,
     pub gyroscope_noise: f64,

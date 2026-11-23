@@ -24,8 +24,8 @@ pub struct GnssSettings {
     pub seed: u64,
     /// Where the world's origin is on the earth: the same as an estimator's in the same world.
     pub origin: Origin,
-    /// The steady standard deviation of its position's error north and east, in metres. The
-    /// error is a first-order Gauss–Markov process on each axis.
+    /// The steady standard deviation of its position's error, north and east each, in metres.
+    /// The error is a first-order Gauss–Markov process on each axis, unrelated to the others.
     pub horizontal_error: f64,
     /// The same, down.
     pub vertical_error: f64,
