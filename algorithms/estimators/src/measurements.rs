@@ -71,18 +71,19 @@ pub fn pressure(state: &State, anchor: &PressureAnchor) -> Expected<1> {
 /// The heading is the compass's, levelled with the state's own roll and pitch, so it is not a
 /// function of the state alone. Linearised about the state, with e the state's error and n the
 /// field's, it is yaw + G_φ·(φ̂ − φ) + G_θ·(θ̂ − θ) + G_b·n, where G is the compass's slope in
-/// roll, pitch and the field. So the heading less the state's yaw is H·e + G_b·n, with H one in
+/// roll, pitch and the field. So the heading less the state's yaw is J·e + G_b·n, with J one in
 /// yaw and −G_φ and −G_θ in roll and pitch: an error in the tilt moves the heading, and the
 /// filter knows it as uncertainty in its state. The noise G_b·n is the field's alone.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Heading {
     /// The compass's heading, in radians from −π to π.
     pub heading: f64,
-    /// H, for the heading less the state's yaw.
+    /// J, for the heading less the state's yaw.
     pub jacobian: SMatrix<f64, 1, 12>,
     /// |G_b|: how far the heading moves for each tesla of error in the field, across the field.
-    /// It is 1/H, for H the level part of the field: an error of the same size along each of the
-    /// body's axes moves the heading the same, tilted or level, since levelling is a turn.
+    /// It is 1/B_level, for B_level the length of the field's level part: an error of the same
+    /// size along each of the body's axes moves the heading the same, tilted or level, since
+    /// levelling is a turn.
     pub field_sensitivity: f64,
 }
 
@@ -104,11 +105,7 @@ pub fn heading(state: &State, field: &Vector3<f64>, declination: f64) -> Result<
     jacobian[(0, ROLL)] = -slope.dot(&(roll_slope * field));
     jacobian[(0, PITCH)] = -slope.dot(&(pitch_slope * field));
     jacobian[(0, YAW)] = 1.0;
-    Ok(Heading {
-        heading: wrapped(declination - level.y.atan2(level.x)),
-        jacobian,
-        field_sensitivity: 1.0 / squared.sqrt(),
-    })
+    Ok(Heading { heading: bearing(&level, declination), jacobian, field_sensitivity: 1.0 / squared.sqrt() })
 }
 
 /// The heading a magnetometer reading gives for a body with `roll` and `pitch`, less
@@ -119,7 +116,12 @@ pub fn heading(state: &State, field: &Vector3<f64>, declination: f64) -> Result<
 /// declination less the yaw.
 pub fn compass(field: &Vector3<f64>, roll: f64, pitch: f64, declination: f64) -> Result<f64, String> {
     let level = levelled(field, &Vector3::new(roll, pitch, 0.0))?;
-    Ok(wrapped(declination - level.y.atan2(level.x)))
+    Ok(bearing(&level, declination))
+}
+
+/// The heading of a level body whose field, in its own axes, is `level`, less `declination`.
+fn bearing(level: &Vector3<f64>, declination: f64) -> f64 {
+    wrapped(declination - level.y.atan2(level.x))
 }
 
 /// `field`, turned by the roll and pitch of `tilt` into the axes of a level body.

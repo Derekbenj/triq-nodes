@@ -12,10 +12,13 @@
 //! it moves with an IMU reading, [`measurements`] what each other sensor should read, and
 //! [`filter`] the prediction and the correction. [`Roscopter`] is ROScopter's estimator made of
 //! them, as a plain struct.
+pub mod corrections;
 pub mod filter;
 pub mod measurements;
 pub mod model;
+pub mod readings;
 mod roscopter;
+pub mod starting;
 
 pub use roscopter::{Estimate, Roscopter, RoscopterNode, RoscopterPorts, RoscopterSettings};
 
