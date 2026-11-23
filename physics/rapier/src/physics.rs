@@ -7,8 +7,14 @@ use crate::kinds::unicycle::Unicycle;
 use crate::kinds::{Bodies, Served};
 use crate::world::World;
 use crate::{WORLD, WorldSettings};
+use std::time::{Duration, Instant};
 use triq::prelude::*;
 use triq_message_types as wire;
+
+/// How far behind the wall clock the world may fall and still catch up, by stepping without
+/// waiting. Further behind, it lets the rest go: a world that cannot keep up would otherwise
+/// fall further behind with every step it races to catch up.
+const CATCH_UP: Duration = Duration::from_millis(100);
 
 /// A world whose bodies are nodes of the program's runtime, which the program steps.
 pub struct Physics<'r> {
@@ -38,6 +44,28 @@ impl<'r> Physics<'r> {
         ];
         let ports = runtime.attach(WORLD)?;
         Ok(Self { runtime, world: World::new(1.0 / settings.rate_hz), kinds, ports })
+    }
+
+    /// Step the world on the wall clock, at its rate, until the runtime is asked to stop. A step
+    /// is taken once the wall clock reaches the world's time after it. Woken late, it steps
+    /// without waiting until it has caught up, as long as it is no more than [`CATCH_UP`] behind;
+    /// further behind than that, the world's time slips behind the wall clock's.
+    pub fn run(&mut self) -> triq::Result {
+        let step = Duration::from_secs_f64(self.world.dt());
+        let mut due = Instant::now() + step;
+        while !self.runtime.stopping() {
+            let now = Instant::now();
+            if now < due {
+                std::thread::sleep(due - now);
+                continue;
+            }
+            if now - due > CATCH_UP {
+                due = now;
+            }
+            self.step()?;
+            due += step;
+        }
+        Ok(())
     }
 
     /// Seconds since the world started.
