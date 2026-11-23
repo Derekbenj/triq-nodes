@@ -11,3 +11,8 @@ triq-message-types.workspace = true
 glam.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+
+[dev-dependencies]
+# The reference vehicle as plain arithmetic, its rotors' lag and limits and its drag: what the
+# closed loops in tests/tracks.rs fly.
+triq-models.workspace = true

@@ -1,0 +1,453 @@
+//! The two tracks flying the reference vehicle at 400 Hz, each on its default settings: the
+//! trajectory follower and the cascade, and the flatness follower and the quaternion controller.
+//!
+//! The vehicle is `triq-models`' multirotor, 3.5 kg with J = diag(0.08, 0.08, 0.12) kg m², on the
+//! free rigid body: its rotors lag by 0.02 s, make from nothing to 35.9 N each, share a wrench
+//! out roll and pitch first, and drag. Each flight starts with the rotors already turning at the
+//! speed that makes the thrust the body needs.
+//!
+//! The bounds come from the followers' position loops worked out as a linear system, with the
+//! attitude taken as instant: across, 1.5 m/s² per m, 0.01 per m s, and 1.0 per m/s of velocity
+//! error; down, 4.0, 0.05 and 3.5. Neither follower knows of the air. The rotors' drag across
+//! their discs is the thrust times 0.05 s/m times the speed, so about c = 0.05·g = 0.49 m/s² per
+//! m/s near hover, and the body's own is 0.014 m/s² per (m/s)², small at these speeds. So a path
+//! at ω rad/s is followed with an error of |c·iω / (−ω² + (kd + c)·iω + kp + ki/iω)| per metre of
+//! it: 0.17 m per m across at 0.5 rad/s, and 0.31 at 1 rad/s. A step of 2 m across peaks at
+//! 2.20 m and is within 5 cm after 4.9 s; a shove of 0.5 m/s carries it 0.20 m and it is back
+//! within 2 cm after 4.4 s.
+//!
+//! With the thrust, or the torque about any one axis, the wrong way round, every flight here
+//! fails (checked by turning each round in `Vehicle::step`).
+use glam::{DMat3, DQuat, DVec3};
+use std::f64::consts::{FRAC_PI_2, PI, TAU};
+use triq_algorithm_controllers::{
+    Cascade, CascadeSettings, FlatnessFollower, FlatnessSettings, Follower, FollowerSettings, QuaternionController,
+    QuaternionSettings, attitude_reference,
+};
+use triq_message_types::{AttitudeCommand, AttitudeReference, ControlCommand, Motion, Trajectory, Wrench, modes};
+use triq_models::multirotor::{self, Command, Settings, State};
+use triq_models::{Actuation, rigid};
+
+const DT: f64 = 1.0 / 400.0;
+const GRAVITY: f64 = 9.81;
+const WEIGHT: f64 = 3.5 * GRAVITY;
+
+/// The reference vehicle: a multirotor of `triq-models` on its free rigid body.
+struct Vehicle {
+    settings: Settings,
+    state: State,
+    body: triq_models::Motion,
+    mass: f64,
+    inertia: DMat3,
+}
+
+impl Vehicle {
+    /// At `body`, with its rotors turning at the speed that makes `thrust`.
+    fn new(settings: Settings, body: triq_models::Motion, thrust: f64) -> Self {
+        let mut state = State::new(&settings).unwrap();
+        let speed = (thrust / settings.rotors.len() as f64 / settings.thrust_constant).sqrt();
+        state.speeds.iter_mut().for_each(|each| *each = speed);
+        let blueprint = multirotor::blueprint(&settings).unwrap();
+        Self { settings, state, body, mass: blueprint.mass, inertia: blueprint.inertia }
+    }
+
+    /// At `position`, moving at `velocity`, at this attitude and these rates, with hovering's
+    /// thrust.
+    fn at(position: [f64; 3], velocity: [f64; 3], attitude: DQuat, rates: [f64; 3]) -> Self {
+        let body = triq_models::Motion {
+            position: DVec3::from_array(position),
+            velocity: DVec3::from_array(velocity),
+            attitude,
+            rates: DVec3::from_array(rates),
+            specific_force: DVec3::ZERO,
+        };
+        Self::new(Settings::default(), body, WEIGHT)
+    }
+
+    /// On `trajectory` as it starts, moving and turning as it says.
+    fn on(trajectory: &Trajectory, settings: Settings) -> Self {
+        let reference = attitude_reference(trajectory, 3.5, GRAVITY).unwrap();
+        let body = triq_models::Motion {
+            position: DVec3::from_array(trajectory.position),
+            velocity: DVec3::from_array(trajectory.velocity),
+            attitude: DQuat::from_array(reference.attitude),
+            rates: DVec3::from_array(reference.rates),
+            specific_force: DVec3::ZERO,
+        };
+        Self::new(settings, body, reference.thrust)
+    }
+
+    fn motion(&self, time: f64) -> Motion {
+        let body = &self.body;
+        Motion {
+            time,
+            position: body.position.to_array(),
+            velocity: body.velocity.to_array(),
+            attitude: body.attitude.to_array(),
+            rates: body.rates.to_array(),
+            specific_force: body.specific_force.to_array(),
+        }
+    }
+
+    /// `DT` on, the rotors asked for `wrench`.
+    fn step(&mut self, wrench: &Wrench) {
+        let asked =
+            triq_models::Wrench { force: DVec3::from_array(wrench.force), torque: DVec3::from_array(wrench.torque) };
+        let command = Command { wrench: Some(asked), rotors: None };
+        let Actuation::Wrench(made) = multirotor::step(&self.settings, &mut self.state, &self.body, &command, DT)
+        else {
+            unreachable!("a multirotor is pushed")
+        };
+        self.body = rigid::step(self.mass, self.inertia, &self.body, &made, GRAVITY * DVec3::Z, DT);
+    }
+}
+
+/// The reference vehicle without the drag of the air.
+fn in_no_air() -> Settings {
+    Settings { drag_coefficient: 0.0, induced_drag: 0.0, ..Settings::default() }
+}
+
+/// A follower and the controller after it.
+trait Track {
+    fn answer(&mut self, motion: &Motion, trajectory: &Trajectory) -> Wrench;
+}
+
+struct Cascaded(Follower, Cascade);
+struct Flat(FlatnessFollower, QuaternionController);
+
+impl Track for Cascaded {
+    fn answer(&mut self, motion: &Motion, trajectory: &Trajectory) -> Wrench {
+        let command = self.0.step(motion, trajectory, DT).unwrap();
+        self.1.step(motion, &command, DT).unwrap()
+    }
+}
+
+impl Track for Flat {
+    fn answer(&mut self, motion: &Motion, trajectory: &Trajectory) -> Wrench {
+        let command = self.0.step(motion, trajectory, DT).unwrap();
+        self.1.step(motion, &command, DT).unwrap()
+    }
+}
+
+fn cascaded() -> Box<dyn Track> {
+    let follower = Follower::new(FollowerSettings::default()).unwrap();
+    Box::new(Cascaded(follower, Cascade::new(CascadeSettings::default()).unwrap()))
+}
+
+fn flat() -> Box<dyn Track> {
+    let follower = FlatnessFollower::new(FlatnessSettings::default()).unwrap();
+    Box::new(Flat(follower, QuaternionController::new(QuaternionSettings::default()).unwrap()))
+}
+
+/// Both tracks, by name.
+fn tracks() -> [(&'static str, Box<dyn Track>); 2] {
+    [("the cascade track", cascaded()), ("the quaternion track", flat())]
+}
+
+/// One moment of a flight: its time, the body then, and where it should have been.
+struct Moment {
+    time: f64,
+    body: triq_models::Motion,
+    trajectory: Trajectory,
+}
+
+impl Moment {
+    fn off(&self) -> f64 {
+        (self.body.position - DVec3::from_array(self.trajectory.position)).length()
+    }
+
+    /// The angle between the body's down axis and the world's.
+    fn tilt(&self) -> f64 {
+        (self.body.attitude * DVec3::Z).z.clamp(-1.0, 1.0).acos()
+    }
+
+    /// How far the body's heading is from the trajectory's yaw, the short way round.
+    fn heading_off(&self) -> f64 {
+        let front = self.body.attitude * DVec3::X;
+        (front.y.atan2(front.x) - self.trajectory.yaw + PI).rem_euclid(TAU) - PI
+    }
+}
+
+/// Fly `vehicle` on `track` for `seconds`, following `path`.
+fn fly(track: &mut dyn Track, vehicle: &mut Vehicle, path: &dyn Fn(f64) -> Trajectory, seconds: f64) -> Vec<Moment> {
+    let steps = (seconds / DT).round() as usize;
+    let mut flight = Vec::with_capacity(steps);
+    for n in 0..steps {
+        let time = n as f64 * DT;
+        let trajectory = Trajectory { time, ..path(time) };
+        let wrench = track.answer(&vehicle.motion(time), &trajectory);
+        assert!(wrench.force.iter().chain(&wrench.torque).all(|value| value.is_finite()), "at {time} s: {wrench:?}");
+        flight.push(Moment { time, body: vehicle.body, trajectory });
+        vehicle.step(&wrench);
+    }
+    flight
+}
+
+fn after(flight: &[Moment], seconds: f64) -> impl Iterator<Item = &Moment> {
+    flight.iter().filter(move |moment| moment.time >= seconds)
+}
+
+fn farthest(distances: impl Iterator<Item = f64>) -> f64 {
+    distances.fold(0.0, f64::max)
+}
+
+/// To stay at `position`, facing north.
+fn hold(position: [f64; 3]) -> impl Fn(f64) -> Trajectory {
+    move |_| Trajectory { position, ..Trajectory::default() }
+}
+
+/// The n-th derivative of `amplitude`·sin(`rate`·t).
+fn wave(amplitude: f64, rate: f64, t: f64, n: i32) -> f64 {
+    let (sin, cos) = (rate * t).sin_cos();
+    amplitude * rate.powi(n) * [sin, cos, -sin, -cos][(n % 4) as usize]
+}
+
+/// The n-th derivative of `amplitude`·cos(`rate`·t): sin a quarter turn on.
+fn cosine(amplitude: f64, rate: f64, t: f64, n: i32) -> f64 {
+    wave(amplitude, rate, t, n + 1) / rate
+}
+
+/// A path 10 m up, north and east as `north` and `east` say for each derivative, facing a
+/// heading that turns at `turn`.
+fn path(north: impl Fn(i32) -> f64, east: impl Fn(i32) -> f64, turn: f64, t: f64) -> Trajectory {
+    let at = |n: i32| [north(n), east(n), 0.0];
+    Trajectory {
+        position: [north(0), east(0), -10.0],
+        velocity: at(1),
+        acceleration: at(2),
+        jerk: at(3),
+        snap: at(4),
+        yaw: turn * t,
+        yaw_rate: turn,
+        ..Trajectory::default()
+    }
+}
+
+/// Round a circle of `radius` at `rate` rad/s, from the north.
+fn circle(radius: f64, rate: f64, turn: f64) -> impl Fn(f64) -> Trajectory {
+    move |t| path(|n| cosine(radius, rate, t, n), |n| wave(radius, rate, t, n), turn, t)
+}
+
+/// A figure of eight, north a·sin wt and east a/2·sin 2wt.
+fn eight(a: f64, w: f64, turn: f64) -> impl Fn(f64) -> Trajectory {
+    move |t| path(|n| wave(a, w, t, n), |n| wave(a / 2.0, 2.0 * w, t, n), turn, t)
+}
+
+#[test]
+fn each_track_holds_a_hover_after_a_shove() {
+    // Knocked moving 0.5 m/s north, west and 0.3 m/s down, tilted 5° each way, turned 0.2 rad
+    // and turning. Linear, across it goes 0.20 m for each 0.5 m/s, 0.29 m for both, and is back
+    // within 2 cm after 4.4 s; down is stiffer.
+    let here = [0.0, 0.0, -10.0];
+    let tilted = DQuat::from_rotation_y(-5f64.to_radians()) * DQuat::from_rotation_x(5f64.to_radians());
+    let knocked = DQuat::from_rotation_z(0.2) * tilted;
+    for (name, mut track) in tracks() {
+        let mut vehicle = Vehicle::at(here, [0.5, -0.5, 0.3], knocked, [0.3, -0.3, 0.2]);
+        let flight = fly(track.as_mut(), &mut vehicle, &hold(here), 15.0);
+        let far = farthest(flight.iter().map(Moment::off));
+        assert!(far < 0.4, "{name} went {far} m");
+        for moment in after(&flight, 8.0) {
+            let time = moment.time;
+            assert!(moment.off() < 0.02, "{name} at {time} s: {} m off", moment.off());
+            let turned = (moment.tilt(), moment.heading_off());
+            assert!(turned.0 < 0.01 && turned.1.abs() < 0.01, "{name} at {time} s: {turned:?}");
+        }
+    }
+}
+
+#[test]
+fn each_track_steps_two_metres_north_and_settles() {
+    // Linear, it peaks at 2.20 m and is within 5 cm after 4.9 s.
+    for (name, mut track) in tracks() {
+        let mut vehicle = Vehicle::at([0.0, 0.0, -10.0], [0.0; 3], DQuat::IDENTITY, [0.0; 3]);
+        let flight = fly(track.as_mut(), &mut vehicle, &hold([2.0, 0.0, -10.0]), 15.0);
+        let north = flight.iter().map(|moment| moment.body.position.x).fold(f64::MIN, f64::max);
+        assert!(north < 2.35, "{name} reached {north} m north");
+        for moment in &flight {
+            let (time, position) = (moment.time, moment.body.position);
+            // Tilted to go north, it holds its height, and nothing turns it east or about down.
+            assert!((position.z + 10.0).abs() < 0.05, "{name} at {time} s: {position}");
+            assert!(position.y.abs() < 1e-6 && moment.heading_off().abs() < 1e-6, "{name} at {time} s: {position}");
+            if time >= 7.0 {
+                assert!(moment.off() < 0.05, "{name} at {time} s: {position}");
+            }
+        }
+    }
+}
+
+#[test]
+fn each_track_follows_a_circle_with_a_turning_heading() {
+    // 2 m round at 0.5 rad/s, facing a heading that turns at 0.3 rad/s, so the tilt turns under
+    // the body. Linear, the air's drag leaves it 0.34 m off, at 0.17 per metre; the body's own
+    // drag adds a little more.
+    for (name, mut track) in tracks() {
+        let path = circle(2.0, 0.5, 0.3);
+        let mut vehicle = Vehicle::on(&path(0.0), Settings::default());
+        let flight = fly(track.as_mut(), &mut vehicle, &path, 30.0);
+        for moment in after(&flight, 10.0) {
+            assert!(moment.off() < 0.4, "{name} at {} s: {} m off", moment.time, moment.off());
+            assert!(moment.heading_off().abs() < 0.05, "{name} at {} s: {} rad", moment.time, moment.heading_off());
+        }
+    }
+}
+
+#[test]
+fn each_track_follows_a_figure_of_eight_with_a_turning_heading() {
+    // 2 m north and south at 0.5 rad/s and 1 m east and west at 1 rad/s, facing a heading that
+    // turns through ±π, more than once. Linear, the drag leaves it 0.34 m off north and 0.31 m
+    // east, in different phases: never more than 0.46 m. The body's own drag, and the rotors'
+    // growing with their thrust as the body tilts, add to it.
+    for (name, mut track) in tracks() {
+        let path = eight(2.0, 0.5, 0.3);
+        let mut vehicle = Vehicle::on(&path(0.0), Settings::default());
+        let flight = fly(track.as_mut(), &mut vehicle, &path, 30.0);
+        for moment in after(&flight, 10.0) {
+            assert!(moment.off() < 0.6, "{name} at {} s: {} m off", moment.time, moment.off());
+            assert!(moment.heading_off().abs() < 0.05, "{name} at {} s: {} rad", moment.time, moment.heading_off());
+        }
+    }
+}
+
+#[test]
+fn on_the_same_smooth_trajectory_the_quaternion_track_follows_more_closely() {
+    // The figure of eight above, in no air, so that what is left is what the tracks differ in.
+    // The cascade is told roll and pitch and nothing of how they change: its attitude loop, 5 N m
+    // per rad on 0.08 kg m² damped by 0.8, has ω_n = 7.9 rad/s and ζ = 0.63, and lags what it is
+    // told by about 2ζ/ω_n = 0.16 s, and the rotors by 0.02 s more. So it misses the path's jerk
+    // times 0.18 s of acceleration, which the position loop turns into 0.03 m north and 0.16 m
+    // east, up to 0.19 m. The quaternion track is fed the rates and the angular acceleration,
+    // and misses only what the rotors' lag leaves of them.
+    //
+    // Flown here: the cascade track is up to 0.18 m off, and the quaternion track 0.0004 m. In the
+    // reference vehicle's air the drag swamps both, and the cascade's lag, of the other sign,
+    // makes up a little of it: 0.41 m and 0.50 m.
+    let path = eight(2.0, 0.5, 0.3);
+    let worst = |mut track: Box<dyn Track>| {
+        let mut vehicle = Vehicle::on(&path(0.0), in_no_air());
+        farthest(after(&fly(track.as_mut(), &mut vehicle, &path, 30.0), 10.0).map(Moment::off))
+    };
+    let (cascade, quaternion) = (worst(cascaded()), worst(flat()));
+    assert!((0.1..0.25).contains(&cascade), "the cascade track was {cascade} m off");
+    assert!(quaternion < 0.005, "the quaternion track was {quaternion} m off");
+}
+
+#[test]
+fn the_quaternion_track_recovers_from_upside_down() {
+    // Turned a half turn 20 m up, about a level axis 11° to the right of its front, and facing
+    // 0.3 rad off its heading, with the rotors pushing it down at hovering's thrust. It turns
+    // over at its most torque, 10 N m on 0.08 kg m², in about half a second, pushed down all the
+    // while by gravity and at least the least thrust, 21 N: some 2 m, and 5 m/s, which the most
+    // thrust, 0.31 g up, takes 1.6 s and 4 m more to stop.
+    let over = DQuat::from_axis_angle(DVec3::new(1.0, 0.2, 0.0).normalize(), PI) * DQuat::from_rotation_z(0.3);
+    let mut vehicle = Vehicle::at([0.0, 0.0, -20.0], [0.0; 3], over, [0.0; 3]);
+    let flight = fly(flat().as_mut(), &mut vehicle, &hold([0.0, 0.0, -20.0]), 15.0);
+    let fell = farthest(flight.iter().map(|moment| moment.body.position.z + 20.0));
+    assert!(fell < 7.0, "it fell {fell} m");
+    for moment in after(&flight, 2.0) {
+        assert!(moment.tilt() < 0.1, "at {} s it is tilted {} rad", moment.time, moment.tilt());
+    }
+    for moment in after(&flight, 10.0) {
+        assert!(moment.off() < 0.05, "at {} s: {}", moment.time, moment.body.position);
+    }
+}
+
+#[test]
+fn the_quaternion_track_recovers_from_a_tumble_at_720_degrees_a_second() {
+    // Level 20 m up and turning at 4π rad/s about (1, 2, −2)/3. Damping at the most torque
+    // stops the roll and pitch in a tenth of a second; the 8.4 rad/s about down only the rotors'
+    // reaction torque stops, a little over 1 N m on 0.12 kg m², in about a second. While it turns
+    // the error about down passes a half turn, where the error the short way round turns over
+    // whole, and the body tilts past 90° before it is level (see the README).
+    let spin = (DVec3::new(1.0, 2.0, -2.0) / 3.0 * 4.0 * PI).to_array();
+    let mut vehicle = Vehicle::at([0.0, 0.0, -20.0], [0.0; 3], DQuat::IDENTITY, spin);
+    let flight = fly(flat().as_mut(), &mut vehicle, &hold([0.0, 0.0, -20.0]), 15.0);
+    let far = farthest(flight.iter().map(Moment::off));
+    assert!(far < 4.0, "it went {far} m");
+    for moment in after(&flight, 2.5) {
+        assert!(moment.body.rates.length() < 0.5, "at {} s: {} rad/s", moment.time, moment.body.rates);
+    }
+    for moment in after(&flight, 5.0) {
+        assert!(moment.tilt() < 0.1, "at {} s it is tilted {} rad", moment.time, moment.tilt());
+    }
+    for moment in after(&flight, 10.0) {
+        assert!(moment.off() < 0.05, "at {} s: {}", moment.time, moment.body.position);
+    }
+}
+
+/// A whole turn of the nose up and over in `seconds`, smooth to its angular acceleration:
+/// θ = 2π·s(t/T), with s(x) = 10x³ − 15x⁴ + 6x⁵ rising from 0 to 1 with no rate or acceleration
+/// at either end. It asks for the weight times cos θ of thrust while upright, and none upside
+/// down.
+fn flip(t: f64, seconds: f64) -> AttitudeCommand {
+    let x = (t / seconds).clamp(0.0, 1.0);
+    let pitch = TAU * (10.0 * x.powi(3) - 15.0 * x.powi(4) + 6.0 * x.powi(5));
+    let rate = TAU * (30.0 * x.powi(2) - 60.0 * x.powi(3) + 30.0 * x.powi(4)) / seconds;
+    let acceleration = TAU * (60.0 * x - 180.0 * x.powi(2) + 120.0 * x.powi(3)) / seconds.powi(2);
+    let attitude = DQuat::from_rotation_y(pitch).to_array();
+    let thrust = WEIGHT * pitch.cos().max(0.0);
+    let reference =
+        AttitudeReference { attitude, rates: [0.0, rate, 0.0], angular_acceleration: [0.0, acceleration, 0.0], thrust };
+    AttitudeCommand { time: t, reference, attitude, thrust, valid: true }
+}
+
+/// The quaternion controller of a vehicle meant to flip: no tilt limit, and no least thrust.
+fn flipping() -> QuaternionSettings {
+    QuaternionSettings { max_tilt: None, min_thrust: 0.0, ..QuaternionSettings::default() }
+}
+
+#[test]
+fn the_quaternion_controller_flies_a_flip_through_90_degrees_of_pitch() {
+    // A whole turn in a second, at up to 11.8 rad/s and 36 rad/s², which 2.9 N m makes. Fed
+    // forward, the turn needs no error to drive it: what is left is the rotors' 0.02 s of lag.
+    // Then the flatness follower takes it back to where it started. With little thrust for half
+    // a second it falls, most of ½·g·(0.5 s)², and some 3 m more as it stops.
+    let mut controller = QuaternionController::new(flipping()).unwrap();
+    let mut follower = FlatnessFollower::new(FlatnessSettings::default()).unwrap();
+    let here = [0.0, 0.0, -20.0];
+    let mut vehicle = Vehicle::at(here, [0.0; 3], DQuat::IDENTITY, [0.0; 3]);
+    let (mut most_up, mut fell) = (0.0f64, 0.0f64);
+    for n in 0..(12.0 / DT) as usize {
+        let time = n as f64 * DT;
+        let motion = vehicle.motion(time);
+        let wrench = if time < 1.0 {
+            let asked = flip(time, 1.0);
+            let off = 2.0 * (DQuat::from_array(asked.attitude).inverse() * vehicle.body.attitude).xyz().length();
+            assert!(off < 0.1, "at {time} s it is {off} rad from the flip");
+            controller.step(&motion, &asked, DT).unwrap()
+        } else {
+            let command = follower.step(&motion, &Trajectory { time, ..hold(here)(time) }, DT).unwrap();
+            controller.step(&motion, &command, DT).unwrap()
+        };
+        assert!(wrench.force.iter().chain(&wrench.torque).all(|value| value.is_finite()), "at {time} s: {wrench:?}");
+        // How far the front points up: 1 at 90° of pitch.
+        most_up = most_up.max(-(vehicle.body.attitude * DVec3::X).z);
+        fell = fell.max(vehicle.body.position.z - here[2]);
+        if time >= 8.0 {
+            let moment = Moment { time, body: vehicle.body, trajectory: hold(here)(time) };
+            assert!(moment.off() < 0.1 && moment.tilt() < 0.01, "at {time} s: {:?}", vehicle.body);
+        }
+        vehicle.step(&wrench);
+    }
+    assert!(most_up > 0.999, "its front pointed up at most {most_up}");
+    assert!(fell < 7.0, "it fell {fell} m");
+}
+
+#[test]
+fn at_90_degrees_of_pitch_the_cascade_track_refuses_and_the_quaternion_track_carries_on() {
+    // A quarter of the way through the flip, the body pitched straight up and turning over.
+    let asked = flip(0.5, 1.0);
+    let up = DQuat::from_rotation_y(FRAC_PI_2).to_array();
+    let motion = Motion { attitude: up, rates: asked.reference.rates, ..Motion::ORIGIN };
+    // Roll and yaw are not defined there, nor is a heading.
+    let follower = Follower::new(FollowerSettings::default()).unwrap().step(&motion, &Trajectory::default(), DT);
+    assert!(follower.is_err(), "{follower:?}");
+    let values = [0.0, 0.0, 0.0, WEIGHT];
+    let told = ControlCommand { time: 0.0, mode: modes::ATTITUDE_YAW_RATE_THRUST, values, valid: true };
+    let cascade = Cascade::new(CascadeSettings::default()).unwrap().step(&motion, &told, DT);
+    assert!(cascade.is_err(), "{cascade:?}");
+    // The quaternion controller and the flatness follower need none of them.
+    let wrench = QuaternionController::new(flipping()).unwrap().step(&motion, &asked, DT).unwrap();
+    assert!(wrench.force.iter().chain(&wrench.torque).all(|value| value.is_finite()), "{wrench:?}");
+    let mut follower = FlatnessFollower::new(FlatnessSettings::default()).unwrap();
+    assert!(follower.step(&motion, &Trajectory::default(), DT).is_ok());
+}
