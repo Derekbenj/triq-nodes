@@ -19,7 +19,17 @@
 //! and where it lies along the heading, which leaves the front no direction square to it nearer
 //! the heading than any other: a body pitched a quarter turn along its heading. There it
 //! refuses, and sends nothing. Near them the rates grow as one over the thrust, and as one over
-//! the sine of the angle between the down axis and the heading.
+//! the sine of the angle between the down axis and the heading. The follower refuses a
+//! trajectory that asks for less thrust than `min_thrust`, which the vehicle makes no less than.
+//! So a loop is flown with its heading square to it: one along its heading passes through the
+//! thrust along the heading, where the attitude turns a half turn about down at once.
+//!
+//! What it aims at now is the trajectory's acceleration corrected for where the body is. Where
+//! the trajectory's own thrust points up, at least `min_lift` g of the corrected force is kept
+//! upward, so a body that has fallen behind is never told to turn over to catch up; only a
+//! trajectory whose own thrust points down turns the body over. With `max_tilt`, a corrected
+//! force that leans further keeps its upward part and is shortened across, and the frame is
+//! built from it and the trajectory's yaw, so the heading is the one asked for.
 mod node;
 
 pub use node::{FlatnessNode, FlatnessPorts};
@@ -28,6 +38,7 @@ use crate::PidGains;
 use crate::position::{self, Body, Position, check_trajectory};
 use glam::{DMat3, DQuat, DVec3};
 use serde::{Deserialize, Serialize};
+use std::f64::consts::FRAC_PI_2;
 use triq_message_types::{AttitudeCommand, AttitudeReference, Motion, Trajectory};
 
 /// A flatness follower's settings.
@@ -43,15 +54,34 @@ pub struct FlatnessSettings {
     pub position: [PidGains; 3],
     /// Metres: the most below the body that the down loop is asked to go to.
     pub descent_window: f64,
+    /// The least of the corrected force kept upward, in g, where the trajectory's own thrust
+    /// points up: more than 0, and no more than 1.
+    pub min_lift: f64,
+    /// Radians: the most the corrected force may lean from upright, from more than 0 to less than
+    /// π/2. None is no limit, for a vehicle meant to turn over; with a limit, a trajectory whose
+    /// own thrust does not point up is refused.
+    pub max_tilt: Option<f64>,
+    /// Newtons: the least thrust the vehicle makes. A trajectory that asks for less is refused.
+    pub min_thrust: f64,
     /// Seconds a trajectory is followed for, in the time of the motions it answers, unless a
     /// newer one comes. 0 follows it until a newer one comes.
     pub timeout: f64,
 }
 
 impl Default for FlatnessSettings {
-    /// The trajectory follower's, for the same vehicle.
+    /// The trajectory follower's, for the same vehicle, and the quaternion controller's tilt
+    /// limit and least thrust.
     fn default() -> Self {
-        Self { mass: 3.5, gravity: 9.81, position: position::defaults(9.81), descent_window: 3.0, timeout: 0.5 }
+        Self {
+            mass: 3.5,
+            gravity: 9.81,
+            position: position::defaults(9.81),
+            descent_window: 3.0,
+            min_lift: 0.4,
+            max_tilt: Some(25f64.to_radians()),
+            min_thrust: 3.5 * 9.81 * 0.4 / 0.65,
+            timeout: 0.5,
+        }
     }
 }
 
@@ -59,6 +89,17 @@ impl FlatnessSettings {
     /// Why these settings make no follower, if they do not.
     pub fn check(&self) -> Result<(), String> {
         position::check(self.mass, self.gravity, &self.position, self.descent_window)?;
+        if !(self.min_lift > 0.0 && self.min_lift <= 1.0) {
+            return Err(format!("min_lift is {} g: it must be more than 0 and no more than 1", self.min_lift));
+        }
+        if let Some(tilt) = self.max_tilt
+            && !(tilt > 0.0 && tilt < FRAC_PI_2)
+        {
+            return Err(format!("max_tilt is {tilt} rad: it must be more than 0 and less than π/2, or null"));
+        }
+        if !(self.min_thrust.is_finite() && self.min_thrust >= 0.0) {
+            return Err(format!("min_thrust is {} N: it must be 0 or more", self.min_thrust));
+        }
         if !(self.timeout.is_finite() && self.timeout >= 0.0) {
             return Err(format!("timeout is {} s: it must be 0 or more", self.timeout));
         }
@@ -81,11 +122,10 @@ pub fn attitude_reference(trajectory: &Trajectory, mass: f64, gravity: f64) -> R
     };
     let (sin, cos) = yaw.sin_cos();
     let (ahead, aside) = (DVec3::new(cos, sin, 0.0), DVec3::new(-sin, cos, 0.0));
-    let heading = Changing {
-        now: ahead,
-        rate: yaw_rate * aside,
-        acceleration: yaw_acceleration * aside - yaw_rate * yaw_rate * ahead,
-    };
+    // The heading's second derivative is ψ̈ aside − ψ̇² ahead. Crossed with down, the second part is
+    // along down × heading itself, and making that unit length takes away exactly what is along
+    // it: only the part of ü square to u reaches ü of u = v/|v|. So it is left out.
+    let heading = Changing { now: ahead, rate: yaw_rate * aside, acceleration: yaw_acceleration * aside };
     let Some(right) = down.cross(heading).unit(1e-6) else {
         return Err(format!(
             "the thrust for {acceleration:?} m/s² is along the heading {yaw} rad: the front has no direction"
@@ -182,15 +222,46 @@ impl FlatnessFollower {
         if !(dt.is_finite() && dt > 0.0) {
             return Err(format!("dt is {dt} s: it must be more than 0"));
         }
-        let FlatnessSettings { mass, gravity, .. } = self.settings;
+        let FlatnessSettings { mass, gravity, min_lift, max_tilt, min_thrust, .. } = self.settings;
         let nominal = attitude_reference(trajectory, mass, gravity)?;
+        if nominal.thrust < min_thrust {
+            return Err(format!(
+                "the trajectory asks for {} N of thrust, less than the vehicle's least, min_thrust {min_thrust} N",
+                nominal.thrust
+            ));
+        }
+        // The force per unit of mass the thrust is to make, along the body's down axis: its z is
+        // how much of it is upward.
+        let asked = gravity * DVec3::Z - DVec3::from_array(trajectory.acceleration);
+        if max_tilt.is_some() && asked.z <= 0.0 {
+            return Err(format!(
+                "the trajectory's thrust does not point up, at {:?} m/s²: with max_tilt it cannot be flown; \
+                 a vehicle meant to turn over has max_tilt null",
+                trajectory.acceleration
+            ));
+        }
         let body = Body::new(motion)?;
         let mut next = self.clone();
         let acceleration = next.position.step(body.position, body.velocity, trajectory, dt)?;
-        // The same, of the corrected acceleration, and of nothing of how it changes: the
-        // correction is not smooth, and nothing is fed forward from it.
-        let corrected =
-            Trajectory { acceleration: acceleration.to_array(), yaw: trajectory.yaw, ..Trajectory::default() };
+        let mut force = gravity * DVec3::Z - acceleration;
+        if asked.z > 0.0 {
+            force.z = force.z.max(min_lift * gravity);
+            // Upward, as it now is, it may lean no further than the limit.
+            if let Some(most) = max_tilt {
+                let (across, upward) = (force.truncate(), force.z);
+                let room = upward * most.tan();
+                if across.length() > room {
+                    force = (across * (room / across.length())).extend(upward);
+                }
+            }
+        }
+        // The same construction, of that force, and of nothing of how it changes: the correction is
+        // not smooth, and nothing is fed forward from it.
+        let corrected = Trajectory {
+            acceleration: (gravity * DVec3::Z - force).to_array(),
+            yaw: trajectory.yaw,
+            ..Trajectory::default()
+        };
         let AttitudeReference { attitude, thrust, .. } = attitude_reference(&corrected, mass, gravity)?;
         *self = next;
         Ok(AttitudeCommand { time: motion.time, reference: nominal, attitude, thrust, valid: true })
