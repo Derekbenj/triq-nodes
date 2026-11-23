@@ -9,6 +9,7 @@
 //! their origin is its centre of mass. Lengths are metres, times seconds and angles radians.
 pub mod double_integrator;
 pub mod mount;
+pub mod multirotor;
 pub mod rigid;
 pub mod single_integrator;
 pub mod unicycle;

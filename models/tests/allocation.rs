@@ -212,7 +212,7 @@ fn rotors_that_cannot_make_some_torque_are_refused() {
     // All on the line from front to back: no rotor makes any roll.
     let in_a_line = [0.3, 0.1, -0.1, -0.3].iter().zip([-1.0, 1.0, -1.0, 1.0]);
     let rotors = in_a_line.map(|(&x, spin)| Rotor { position: [x, 0.0, 0.0], spin }).collect();
-    let reason = Allocation::new(&Settings { rotors, ..Settings::default() }).err().expect("refused");
+    let reason = Allocation::new(&Settings { rotors, ..Settings::default() }).expect_err("refused");
     assert!(reason.contains("roll"), "{reason}");
     // All turning the same way: yaw would come only with thrust.
     let rotors = quad(0.25).into_iter().map(|rotor| Rotor { spin: 1.0, ..rotor }).collect();
