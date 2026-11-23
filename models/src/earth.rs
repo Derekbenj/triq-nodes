@@ -2,9 +2,12 @@
 //!
 //! A sensor turns where a body truly is into what it would read, and an estimator turns readings
 //! back into where the body is. Both need the same earth, and this is it, as plain arithmetic.
-//! `origin.rs` puts the world's flat ground on the globe.
+//! `origin.rs` puts the world's flat ground on the globe, and `atmosphere.rs` is the standard air
+//! over it.
+mod atmosphere;
 mod origin;
 
+pub use atmosphere::{Air, air, pressure_altitude};
 pub use origin::Origin;
 
 /// What a mass weighs per kilogram, in metres per second squared. The one value everything here uses.
