@@ -425,26 +425,65 @@ fn dive(t: f64) -> Trajectory {
 
 #[test]
 fn the_quaternion_track_stays_upright_through_a_dive_it_cannot_keep_up_with() {
-    // 7 m/s² down asks for 3.5 kg times 2.81 m/s², 9.8 N, where the controller sends no less than
-    // 21.1 N: the vehicle sinks at no more than 3.77 m/s² and falls behind, above the trajectory,
-    // and the down loop asks for all it may down. A follower that knows the vehicle's least
-    // thrust refuses the dive; one told it is nothing flies it. Its corrected force would point
-    // down; where the trajectory's own points up it is kept at 0.4 g up, so the body stays level,
-    // with tilt limits or none, and catches up once the trajectory brakes. Without that, with no
-    // limits, it turns over.
-    for max_tilt in [Some(25f64.to_radians()), None] {
-        let follower = FlatnessSettings { min_thrust: 0.0, max_tilt, ..FlatnessSettings::default() };
-        let controller = QuaternionSettings { max_tilt, ..QuaternionSettings::default() };
-        let mut track = Flat(FlatnessFollower::new(follower).unwrap(), QuaternionController::new(controller).unwrap());
-        let mut vehicle = Vehicle::at([0.0, 0.0, -20.0], [0.0; 3], DQuat::IDENTITY, [0.0; 3]);
-        let flight = fly(&mut track, &mut vehicle, &dive, 10.0);
-        let most = farthest(flight.iter().map(Moment::tilt)).to_degrees();
-        assert!(most < 1.0, "with a tilt limit of {max_tilt:?} it tilted {most}°");
-        let far = farthest(flight.iter().map(Moment::off));
-        assert!(far < 1.5, "with a tilt limit of {max_tilt:?} it was {far} m off");
-        for moment in after(&flight, 7.0) {
-            assert!(moment.off() < 0.05, "at {} s: {}", moment.time, moment.body.position);
-        }
+    // On the defaults. 7 m/s² down asks for 3.5 kg times 2.81 m/s², 9.8 N, where the controller
+    // sends no less than 21.1 N: the vehicle sinks at no more than 3.77 m/s². Kept upright, the
+    // follower floors the trajectory's own thrust at that least lift, so the reference is level,
+    // and the correction, which would point down once the body is above the trajectory and the
+    // down loop asks for all it may, is held there too. The body sinks at 3.77 m/s² while the
+    // trajectory dives, falls 0.58 m and 1.9 m/s behind it in the 0.6 s, and catches up once the
+    // trajectory brakes at 3 m/s², which the vehicle can make.
+    let mut vehicle = Vehicle::at([0.0, 0.0, -20.0], [0.0; 3], DQuat::IDENTITY, [0.0; 3]);
+    let flight = fly(flat().as_mut(), &mut vehicle, &dive, 10.0);
+    let most = farthest(flight.iter().map(Moment::tilt)).to_degrees();
+    assert!(most < 1.0, "it tilted {most}°");
+    let above = farthest(flight.iter().map(|moment| moment.trajectory.position[2] - moment.body.position.z));
+    let below = farthest(flight.iter().map(|moment| moment.body.position.z - moment.trajectory.position[2]));
+    assert!(above < 1.5 && below < 0.2, "it was {above} m above and {below} m below");
+    for moment in after(&flight, 7.0) {
+        assert!(moment.off() < 0.05, "at {} s: {}", moment.time, moment.body.position);
+    }
+}
+
+/// From 10 m up, a metre down, as the path legs fly it at their default limits: a quintic,
+/// 10s³ − 15s⁴ + 6s⁵ of the way at s = t/T, whose acceleration peaks at (10/√3)/T² = 5 m/s² for
+/// T = 1.0746 s.
+fn descent(t: f64) -> Trajectory {
+    let period = (10.0 / 3f64.sqrt() / 5.0).sqrt();
+    let s = (t / period).clamp(0.0, 1.0);
+    let moving = t < period;
+    let along = [
+        10.0 * s.powi(3) - 15.0 * s.powi(4) + 6.0 * s.powi(5),
+        (30.0 * s * s - 60.0 * s.powi(3) + 30.0 * s.powi(4)) / period,
+        (60.0 * s - 180.0 * s * s + 120.0 * s.powi(3)) / period.powi(2),
+        (60.0 - 360.0 * s + 360.0 * s * s) / period.powi(3),
+        (-360.0 + 720.0 * s) / period.powi(4),
+    ];
+    let down = |n: usize| [0.0, 0.0, if moving || n == 0 { along[n] } else { 0.0 }];
+    Trajectory {
+        position: [0.0, 0.0, -10.0 + along[0]],
+        velocity: down(1),
+        acceleration: down(2),
+        jerk: down(3),
+        snap: down(4),
+        ..Trajectory::default()
+    }
+}
+
+#[test]
+fn the_quaternion_track_lands_a_metre_at_the_path_legs_default_limits() {
+    // On the defaults. The last metre of a landing peaks at 5 m/s² down, asking for 16.8 N where
+    // the vehicle makes no less than 21.1 N, and brakes at 5 m/s² up, where its most thrust,
+    // 44.9 N, makes 3.02 m/s² up, level. Kept upright, it is followed with the least lift a little
+    // behind, and then, braking at the most it has, it sinks past the end: the legs' limit is
+    // more than the vehicle makes either way. Flown, it is up to 8.9 cm off, below the end at
+    // 1.5 s, and back within 5 cm at 2.2 s, 1.1 s after the descent ends.
+    let mut vehicle = Vehicle::at([0.0, 0.0, -10.0], [0.0; 3], DQuat::IDENTITY, [0.0; 3]);
+    let flight = fly(flat().as_mut(), &mut vehicle, &descent, 5.0);
+    let far = farthest(flight.iter().map(Moment::off));
+    assert!(far < 0.12, "it was {far} m off");
+    assert!(farthest(flight.iter().map(Moment::tilt)) < 1e-6);
+    for moment in after(&flight, 2.5) {
+        assert!(moment.off() < 0.05, "at {} s: {}", moment.time, moment.body.position);
     }
 }
 
@@ -499,7 +538,7 @@ fn the_quaternion_track_flies_a_loop_with_its_heading_square_to_it() {
     // of the rotors' 143.6 N, and so a vehicle meant to turn over: no tilt limit, no least
     // thrust. In still air, fed forward the whole way, it is followed within 0.3 m (0.23 flown).
     // A loop along the heading cannot be flown: there the thrust passes along it.
-    let follower = FlatnessSettings { min_thrust: 0.0, max_tilt: None, ..FlatnessSettings::default() };
+    let follower = FlatnessSettings { max_tilt: None, ..FlatnessSettings::default() };
     let controller =
         QuaternionSettings { max_tilt: None, min_thrust: 0.0, max_thrust: 143.6, ..QuaternionSettings::default() };
     let mut track = Flat(FlatnessFollower::new(follower).unwrap(), QuaternionController::new(controller).unwrap());

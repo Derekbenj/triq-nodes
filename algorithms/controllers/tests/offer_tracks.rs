@@ -82,11 +82,9 @@ fn follower_settings() -> Value {
     json!({ "mass": 2.0, "gravity": 10.0, "position": [off(), off(), learning()] })
 }
 
-/// The same, as a flatness follower, of a vehicle that makes as little thrust as it is asked for.
+/// The same, as a flatness follower: kept upright, with the least lift of the defaults, 0.615 g.
 fn flatness_settings() -> Value {
-    let mut settings = follower_settings();
-    settings["min_thrust"] = json!(0.0);
-    settings
+    follower_settings()
 }
 
 #[derive(Ports)]
@@ -332,5 +330,28 @@ fn new_settings_change_the_flatness_followers_timeout() -> triq::Result {
     path.estimate.send(below(9))?;
     let command = next(&listener.attitude)?;
     assert_eq!((command.time, command.thrust), (at(9).time, 20.0));
+    Ok(())
+}
+
+#[test]
+fn a_trajectory_asking_for_too_little_thrust_goes_on_being_answered() -> triq::Result {
+    // Sinking at 7 m/s², it asks for 3 m/s² of thrust where the vehicle keeps 0.4/0.65 of 10:
+    // kept upright, the follower flies it with the least lift, and answers every estimate.
+    let rt = started("flatness-sinking", FLATNESS_FOLLOWER, "follower", flatness_settings())?;
+    let path: Path = rt.attach("path")?;
+    let listener: Attitudes = rt.attach("listener")?;
+    rt.connect("path/estimate", "follower/estimate")?;
+    rt.connect("path/trajectory", "follower/trajectory")?;
+    rt.connect("follower/attitude", "listener/attitude")?;
+    let sinking = Trajectory { acceleration: [0.0, 0.0, 7.0], ..above() };
+    path.trajectory.send(sinking)?;
+    for n in 0..=4 {
+        path.estimate.send(below(n))?;
+    }
+    for n in 1..=4 {
+        let command = next(&listener.attitude)?;
+        assert_eq!(command.time, at(n).time);
+        assert!((command.reference.thrust - 2.0 * 10.0 * 0.4 / 0.65).abs() < 1e-12, "{command:?}");
+    }
     Ok(())
 }
