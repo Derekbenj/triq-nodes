@@ -1,7 +1,7 @@
-//! From a moving start, through snap, to rest at a place: a degree-9 polynomial in Bernstein
-//! form, admitted only when its whole curve keeps its limits and passes its admission test.
+//! Rest to rest through snap: the degree-9 smoothstep along a line and round a turn, admitted only
+//! when its whole curve keeps its limits and passes its admission test.
 use std::f64::consts::TAU;
-use triq_algorithm_path_managers::{Error, MotionBounds, Pose, SplineLeg, SplineLimits};
+use triq_algorithm_path_managers::{Error, Limits, MotionBounds, Pose, SplineLeg, SplineLimits};
 use triq_message_types::Trajectory;
 
 fn length(vector: [f64; 3]) -> f64 {
@@ -12,26 +12,12 @@ fn close(actual: f64, expected: f64, tolerance: f64) {
     assert!((actual - expected).abs() <= tolerance, "{actual} is not {expected}");
 }
 
-fn still(position: [f64; 3], yaw: f64) -> Trajectory {
-    Trajectory { position, yaw, ..Trajectory::default() }
+fn at(position: [f64; 3], yaw: f64) -> Pose {
+    Pose { position, yaw }
 }
 
-fn moving() -> Trajectory {
-    Trajectory {
-        position: [1.0, -2.0, -3.0],
-        velocity: [0.5, 0.2, -0.1],
-        acceleration: [0.1, 0.05, 0.0],
-        jerk: [0.02, -0.01, 0.01],
-        snap: [-0.01, 0.02, 0.0],
-        yaw: 0.2,
-        yaw_rate: 0.05,
-        yaw_acceleration: -0.02,
-        ..Trajectory::default()
-    }
-}
-
-fn target() -> Pose {
-    Pose { position: [4.0, 2.0, -2.0], yaw: 0.7 }
+fn limits() -> Limits {
+    Limits { max_speed: 2.0, max_acceleration: 1.5, max_yaw_rate: 0.3, max_yaw_acceleration: 0.5 }
 }
 
 /// The `order`th derivative with u = t/T, at `u`, of S = 126u⁵ - 420u⁶ + 540u⁷ - 315u⁸ + 70u⁹.
@@ -44,25 +30,53 @@ fn smoothstep(u: f64, order: usize) -> f64 {
     (order..10).map(|power| powers[power] * falling(power) * u.powi((power - order) as i32)).sum()
 }
 
-/// Sampled finely, every rate it has is within `limits`, as is everything `bounds` says.
-fn keeps_all_limits(leg: &SplineLeg, max_speed: f64, max_acceleration: f64, limits: SplineLimits) {
-    let bounds = leg.bounds();
-    let within = |value: f64, bound: f64, limit: f64| value <= bound * (1.0 + 1e-12) && bound <= limit;
+/// How many times the duration was grown by a quarter from `estimate`, which must be a whole number.
+fn growths(duration: f64, estimate: f64) -> f64 {
+    let growths = (duration / estimate).ln() / 1.25f64.ln();
+    assert!((growths - growths.round()).abs() < 1e-9 && growths.round() >= 0.0, "{duration} s from {estimate} s");
+    growths.round()
+}
+
+/// The largest of each rate over 10 001 samples: speed, acceleration, jerk, snap, yaw rate and
+/// yaw acceleration.
+fn sampled(leg: &SplineLeg) -> [f64; 6] {
+    let mut most = [0.0f64; 6];
     for step in 0..=10_000 {
-        let sample = leg.sample(leg.duration() * f64::from(step) / 10_000.0).unwrap();
-        assert!(within(length(sample.velocity), bounds.speed, max_speed), "{sample:?} {bounds:?}");
-        assert!(within(length(sample.acceleration), bounds.acceleration, max_acceleration), "{sample:?}");
-        assert!(within(length(sample.jerk), bounds.jerk, limits.max_jerk), "{sample:?}");
-        assert!(within(length(sample.snap), bounds.snap, limits.max_snap), "{sample:?}");
-        assert!(within(sample.yaw_rate.abs(), bounds.yaw_rate, limits.max_yaw_rate), "{sample:?}");
-        assert!(within(sample.yaw_acceleration.abs(), bounds.yaw_acceleration, limits.max_yaw_acceleration));
+        let s = leg.sample(leg.duration() * f64::from(step) / 10_000.0).unwrap();
+        let rates = [
+            length(s.velocity),
+            length(s.acceleration),
+            length(s.jerk),
+            length(s.snap),
+            s.yaw_rate.abs(),
+            s.yaw_acceleration.abs(),
+        ];
+        for (most, rate) in most.iter_mut().zip(rates) {
+            *most = most.max(rate);
+        }
     }
+    most
+}
+
+fn as_array(bounds: MotionBounds) -> [f64; 6] {
+    [bounds.speed, bounds.acceleration, bounds.jerk, bounds.snap, bounds.yaw_rate, bounds.yaw_acceleration]
+}
+
+fn limits_array(limits: Limits, spline: SplineLimits) -> [f64; 6] {
+    [
+        limits.max_speed,
+        limits.max_acceleration,
+        spline.max_jerk,
+        spline.max_snap,
+        limits.max_yaw_rate,
+        limits.max_yaw_acceleration,
+    ]
 }
 
 #[test]
-fn from_rest_to_rest_it_is_the_degree_9_smoothstep_through_snap() {
-    let (start, finish) = (still([-1.0, 4.0, -3.0], -0.3), Pose { position: [5.0, -4.0, -3.0], yaw: 0.5 });
-    let leg = SplineLeg::new(start, finish, 2.0, 1.5, SplineLimits::default()).unwrap();
+fn it_is_the_degree_9_smoothstep_along_its_line_and_round_its_turn_through_snap() {
+    let (start, finish) = (at([-1.0, 4.0, -3.0], -0.3), at([5.0, -4.0, -3.0], 0.5));
+    let leg = SplineLeg::new(start, finish, limits(), SplineLimits::default()).unwrap();
     let duration = leg.duration();
     for tenth in 1..10 {
         let u = f64::from(tenth) / 10.0;
@@ -80,89 +94,93 @@ fn from_rest_to_rest_it_is_the_degree_9_smoothstep_through_snap() {
         close(sample.yaw_rate, 0.8 * smoothstep(u, 1) / duration, 1e-12);
         close(sample.yaw_acceleration, 0.8 * smoothstep(u, 2) / duration.powi(2), 1e-12);
     }
+    assert_eq!(leg.finish(), finish);
 }
 
 #[test]
-fn its_duration_is_its_estimate_grown_by_quarters_and_the_first_that_keeps_its_limits() {
-    // 10 m at 2 m/s: a quintic leg would take 1.875 × 10 / 2 = 9.375 s, longer than the turn of
-    // 0.8 rad needs at 0.3 rad/s. The smoothstep's rate peaks halfway at 630/2⁸ = 2.46, so its
-    // speed is 24.6 m / T: over 9.375 s and 9.375 × 1.25 s it is past 2 m/s, and so the duration
-    // is 9.375 s grown by a quarter at least twice.
-    let (start, finish) = (still([-1.0, 4.0, -3.0], -0.3), Pose { position: [5.0, -4.0, -3.0], yaw: 0.5 });
-    let leg = SplineLeg::new(start, finish, 2.0, 1.5, SplineLimits::default()).unwrap();
-    let growths = (leg.duration() / 9.375).ln() / 1.25f64.ln();
-    assert!((growths - growths.round()).abs() < 1e-9 && growths.round() >= 2.0, "{} s", leg.duration());
-    keeps_all_limits(&leg, 2.0, 1.5, SplineLimits::default());
-}
-
-#[test]
-fn its_duration_grows_from_the_longest_time_any_one_limit_needs() {
-    // Each start and limits below make one term of the estimate the longest. 3 m/s and 2 m/s²
-    // throughout, and no distance, so a quintic leg's time is zero.
-    let here = still([0.0; 3], 0.0);
-    let turned = Pose { yaw: 1.0, ..Pose::default() };
+fn its_duration_grows_by_quarters_from_the_time_its_tightest_limit_needs() {
+    // The smoothstep's rates peak at S' = 315/128 and S''' = 315/4 halfway; S'' = (315/8) x(1 - x²)³
+    // and S'''' = (315/2) x(1 - x²)(42x² - 18), with x = 1 - 2u, peak at x² = 1/7 and where
+    // 35x⁴ - 30x² + 3 = 0. A rate of order k over a way w, against a limit l, needs
+    // T = (S⁽ᵏ⁾ w / l)^(1/k): each case below makes a different one the longest.
+    let s2 = 315.0 / 8.0 * 216.0 / 343.0 / 7f64.sqrt();
+    let x2 = (30.0 - 480f64.sqrt()) / 70.0;
+    let s4 = 315.0 / 2.0 * x2.sqrt() * (1.0 - x2) * (18.0 - 42.0 * x2);
     let free = SplineLimits::default();
     let cases = [
-        // A turn of 1 rad at 0.3 rad/s takes 3.33 s, and at 0.5 rad/s² √(1 / 0.5) = 1.41 s.
-        (here, turned, free, 1.0 / 0.3),
-        // At 2 rad/s it takes 0.5 s, and at 0.1 rad/s² √(1 / 0.1) = 3.16 s.
-        (here, turned, SplineLimits { max_yaw_rate: 2.0, max_yaw_acceleration: 0.1, ..free }, 10f64.sqrt()),
-        // Stopping from 1.5 m/s at 2 m/s² takes 0.75 s.
-        (Trajectory { velocity: [1.5, 0.0, 0.0], ..here }, Pose::default(), free, 0.75),
-        // Stopping a turn of 0.2 rad/s at 0.5 rad/s² takes 0.4 s.
-        (Trajectory { yaw_rate: 0.2, ..here }, Pose::default(), free, 0.4),
-        // Nothing to time it by but an acceleration: its limits' own time, 3 / 2 s.
-        (Trajectory { acceleration: [0.5, 0.0, 0.0], ..here }, Pose::default(), free, 1.5),
+        // 10 m at 2 m/s: 315/128 × 10 / 2 = 12.3 s, longer than the others.
+        (at([6.0, 8.0, 0.0], 0.0), limits(), free, 315.0 / 128.0 * 10.0 / 2.0),
+        // At 0.1 m/s²: √(S'' × 10 / 0.1) = 30.6 s.
+        (at([6.0, 8.0, 0.0], 0.0), Limits { max_acceleration: 0.1, ..limits() }, free, (s2 * 10.0 / 0.1).sqrt()),
+        // At a jerk of 0.01 m/s³: ∛(315/4 × 10 / 0.01) = 42.8 s.
+        (at([6.0, 8.0, 0.0], 0.0), limits(), SplineLimits { max_jerk: 0.01, ..free }, (78.75 * 10.0 / 0.01f64).cbrt()),
+        // At a snap of 1e-4 m/s⁴: ∜(S'''' × 10 / 1e-4) = 88.8 s.
+        (at([6.0, 8.0, 0.0], 0.0), limits(), SplineLimits { max_snap: 1e-4, ..free }, (s4 * 10.0 / 1e-4).powf(0.25)),
+        // A turn of 3 rad where it stands at 0.3 rad/s: 315/128 × 3 / 0.3 = 24.6 s.
+        (at([0.0; 3], 3.0), limits(), free, 315.0 / 128.0 * 3.0 / 0.3),
+        // At 0.01 rad/s²: √(S'' × 3 / 0.01) = 53.0 s.
+        (at([0.0; 3], 3.0), Limits { max_yaw_acceleration: 0.01, ..limits() }, free, (s2 * 3.0 / 0.01).sqrt()),
     ];
-    for (start, finish, limits, estimate) in cases {
-        let leg = SplineLeg::new(start, finish, 3.0, 2.0, limits).unwrap();
-        let growths = (leg.duration() / estimate).ln() / 1.25f64.ln();
-        assert!(
-            (growths - growths.round()).abs() < 1e-9 && growths.round() >= 0.0,
-            "{} s from {estimate} s",
-            leg.duration()
-        );
-    }
-}
-
-#[test]
-fn it_leaves_its_start_as_it_was_moving_through_snap() {
-    let start = moving();
-    let leg = SplineLeg::new(start, target(), 3.0, 2.0, SplineLimits::default()).unwrap();
-    let first = leg.sample(0.0).unwrap();
-    assert_eq!((first.position, first.yaw), (start.position, start.yaw));
-    let pairs = [
-        (first.velocity, start.velocity),
-        (first.acceleration, start.acceleration),
-        (first.jerk, start.jerk),
-        (first.snap, start.snap),
-    ];
-    for (actual, expected) in pairs {
-        for axis in 0..3 {
-            close(actual[axis], expected[axis], 1e-12);
+    for (finish, limits, spline, estimate) in cases {
+        let leg = SplineLeg::new(Pose::default(), finish, limits, spline).unwrap();
+        growths(leg.duration(), estimate);
+        let (most, allowed) = (sampled(&leg), limits_array(limits, spline));
+        for (most, allowed) in most.into_iter().zip(allowed) {
+            assert!(most <= allowed * (1.0 + 1e-12), "{most} over {allowed}");
         }
     }
-    close(first.yaw_rate, start.yaw_rate, 1e-12);
-    close(first.yaw_acceleration, start.yaw_acceleration, 1e-12);
 }
 
 #[test]
-fn it_comes_to_rest_exactly_at_its_target_through_snap() {
-    let leg = SplineLeg::new(moving(), target(), 3.0, 2.0, SplineLimits::default()).unwrap();
-    let rest = still(target().position, target().yaw);
-    assert_eq!(leg.sample(leg.duration()).unwrap(), rest);
-    assert_eq!(leg.sample(leg.duration() + 1.0).unwrap(), rest);
-    // The curve itself: a millionth of the leg before its end, its snap is about five
-    // millionths of its last control point, and the rest smaller by a millionth each.
-    let last = leg.sample(leg.duration() * (1.0 - 1e-6)).unwrap();
-    assert!(length(std::array::from_fn(|axis| last.position[axis] - rest.position[axis])) < 1e-12);
-    assert!(length(last.velocity) < 1e-12 && length(last.acceleration) < 1e-12, "{last:?}");
-    assert!(length(last.jerk) < 1e-9 && length(last.snap) < 1e-3, "{last:?}");
+fn its_bounds_are_no_less_than_it_reaches_and_hardly_more() {
+    // Ten halvings bring a bound within about a millionth of the peak of these smooth curves.
+    let finish = at([4.0, 1.0, -2.0], 1.2);
+    let leg = SplineLeg::new(Pose::default(), finish, limits(), SplineLimits::default()).unwrap();
+    let (bounds, most) = (as_array(leg.bounds()), sampled(&leg));
+    for (bound, most) in bounds.into_iter().zip(most) {
+        assert!(bound >= most * (1.0 - 1e-12) && bound <= most * (1.0 + 1e-4), "{bound} beside {most}");
+    }
+    // A bound of the fraction of the way times its length can round a few ulps past its limit.
+    for (bound, limit) in bounds.into_iter().zip(limits_array(limits(), SplineLimits::default())) {
+        assert!(bound <= limit * (1.0 + 1e-12), "{bound} over {limit}");
+    }
+}
+
+#[test]
+fn each_limit_alone_can_be_what_makes_the_leg_longer_and_it_keeps_each() {
+    let free = SplineLimits::default();
+    let finish = at([4.0, 2.0, -2.0], 0.7);
+    let unhurried = SplineLeg::new(Pose::default(), finish, limits(), free).unwrap().duration();
+    for (limits, spline) in [
+        (limits(), SplineLimits { max_jerk: 0.05, ..free }),
+        (limits(), SplineLimits { max_snap: 0.05, ..free }),
+        (Limits { max_yaw_rate: 0.05, ..limits() }, free),
+        (Limits { max_yaw_acceleration: 0.01, ..limits() }, free),
+    ] {
+        let leg = SplineLeg::new(Pose::default(), finish, limits, spline).unwrap();
+        assert!(leg.duration() > unhurried, "{limits:?} {spline:?}");
+        for (most, allowed) in sampled(&leg).into_iter().zip(limits_array(limits, spline)) {
+            assert!(most <= allowed * (1.0 + 1e-12), "{most} over {allowed}");
+        }
+    }
+}
+
+#[test]
+fn its_yaw_never_turns_back() {
+    let leg = SplineLeg::new(at([1.0; 3], 2.0), at([3.0, -1.0, 0.0], -2.5), limits(), SplineLimits::default()).unwrap();
+    let mut previous = 2.0;
+    for step in 0..=2000 {
+        let sample = leg.sample(leg.duration() * f64::from(step) / 2000.0).unwrap();
+        assert!(sample.yaw >= previous && sample.yaw_rate >= 0.0, "{sample:?}");
+        previous = sample.yaw;
+    }
+    close(previous, 2.0 + (TAU - 4.5), 1e-12);
 }
 
 #[test]
 fn its_rates_are_the_derivatives_of_where_it_is_through_snap() {
-    let leg = SplineLeg::new(moving(), target(), 3.0, 2.0, SplineLimits::default()).unwrap();
+    let leg = SplineLeg::new(at([1.0, -2.0, -3.0], 0.2), at([4.0, 2.0, -2.0], 0.7), limits(), SplineLimits::default());
+    let leg = leg.unwrap();
     let step = leg.duration() * 1e-6;
     for tenth in 1..10 {
         let time = leg.duration() * f64::from(tenth) / 10.0;
@@ -185,58 +203,62 @@ fn its_rates_are_the_derivatives_of_where_it_is_through_snap() {
 }
 
 #[test]
-fn a_spline_from_the_middle_of_another_goes_on_as_smoothly_as_it_was_going() {
-    // On to a place further along, past the first's target the way it was going.
-    let first = SplineLeg::new(moving(), target(), 3.0, 2.0, SplineLimits::default()).unwrap();
-    let midway = first.sample(0.4 * first.duration()).unwrap();
-    let further = Pose { position: [7.0, 6.0, -1.0], yaw: 0.9 };
-    let joined = SplineLeg::new(midway, further, 3.0, 2.0, SplineLimits::default()).unwrap().sample(0.0).unwrap();
-    for (actual, expected) in [
-        (joined.position, midway.position),
-        (joined.velocity, midway.velocity),
-        (joined.acceleration, midway.acceleration),
-        (joined.jerk, midway.jerk),
-        (joined.snap, midway.snap),
-    ] {
-        for axis in 0..3 {
-            close(actual[axis], expected[axis], 1e-12);
+fn it_starts_and_ends_at_rest_through_snap_exactly_where_it_was_told() {
+    let (start, finish) = (at([1.0, -2.0, -3.0], 0.2), at([4.0, 2.0, -2.0], 0.7));
+    let leg = SplineLeg::new(start, finish, limits(), SplineLimits::default()).unwrap();
+    assert_eq!(
+        leg.sample(0.0).unwrap(),
+        Trajectory { position: start.position, yaw: start.yaw, ..Trajectory::default() }
+    );
+    let rest = Trajectory { position: finish.position, yaw: finish.yaw, ..Trajectory::default() };
+    assert_eq!(leg.sample(leg.duration()).unwrap(), rest);
+    assert_eq!(leg.sample(leg.duration() + 1.0).unwrap(), rest);
+    // The curve itself: a millionth of the leg before its end, its snap is about five
+    // millionths of its last control point, and the rest smaller by a millionth each.
+    let last = leg.sample(leg.duration() * (1.0 - 1e-6)).unwrap();
+    assert!(length(std::array::from_fn(|axis| last.position[axis] - rest.position[axis])) < 1e-12);
+    assert!(length(last.velocity) < 1e-12 && length(last.acceleration) < 1e-12, "{last:?}");
+    assert!(length(last.jerk) < 1e-9 && length(last.snap) < 1e-3, "{last:?}");
+}
+
+#[test]
+fn a_turn_where_it_stands_is_timed_by_its_yaw_limits_and_stays_put() {
+    // A turn of 1 rad at no more than 0.3 rad/s takes at least 1 / 0.3 s.
+    let here = at([1.0, 2.0, -3.0], 0.0);
+    let leg = SplineLeg::new(here, at(here.position, 1.0), limits(), SplineLimits::default()).unwrap();
+    assert!(leg.duration() >= 1.0 / 0.3, "{} s", leg.duration());
+    let middle = leg.sample(leg.duration() / 2.0).unwrap();
+    assert_eq!((middle.position, middle.velocity), (here.position, [0.0; 3]));
+    close(middle.yaw, 0.5, 1e-12);
+}
+
+#[test]
+fn from_2_9_to_minus_2_9_it_turns_the_short_way_and_never_jumps() {
+    for side in [1.0, -1.0] {
+        let leg = SplineLeg::new(
+            at([0.0; 3], side * 2.9),
+            at([7.0, 2.0, -3.0], -side * 2.9),
+            limits(),
+            SplineLimits::default(),
+        );
+        let leg = leg.unwrap();
+        close(leg.sample(leg.duration()).unwrap().yaw, side * (TAU - 2.9), 1e-12);
+        let mut previous = side * 2.9;
+        for step in 0..=1000 {
+            let sample = leg.sample(leg.duration() * f64::from(step) / 1000.0).unwrap();
+            assert!(side * (sample.yaw - previous) >= 0.0 && (sample.yaw - previous).abs() < 0.01, "{sample:?}");
+            previous = sample.yaw;
         }
-    }
-    close(joined.yaw_rate, midway.yaw_rate, 1e-12);
-}
-
-#[test]
-fn the_whole_leg_keeps_every_limit_and_its_bounds_say_no_less_than_it_reaches() {
-    let tight = SplineLimits { max_jerk: 0.8, max_snap: 1.0, max_yaw_rate: 0.2, max_yaw_acceleration: 0.1 };
-    for limits in [SplineLimits::default(), tight] {
-        let leg = SplineLeg::new(moving(), target(), 3.0, 2.0, limits).unwrap();
-        keeps_all_limits(&leg, 3.0, 2.0, limits);
-    }
-}
-
-#[test]
-fn each_limit_alone_can_be_what_makes_the_leg_longer_and_it_keeps_each() {
-    let start = still([0.0; 3], 0.0);
-    let free = SplineLimits::default();
-    let unhurried = SplineLeg::new(start, target(), 3.0, 2.0, free).unwrap().duration();
-    for limits in [
-        SplineLimits { max_jerk: 0.05, ..free },
-        SplineLimits { max_snap: 0.05, ..free },
-        SplineLimits { max_yaw_rate: 0.05, ..free },
-        SplineLimits { max_yaw_acceleration: 0.01, ..free },
-    ] {
-        let leg = SplineLeg::new(start, target(), 3.0, 2.0, limits).unwrap();
-        assert!(leg.duration() > unhurried, "{limits:?}");
-        keeps_all_limits(&leg, 3.0, 2.0, limits);
     }
 }
 
 #[test]
 fn an_admission_test_lengthens_the_leg_until_it_passes() {
-    let limits = SplineLimits::default();
-    let quick = SplineLeg::new(still([0.0; 3], 0.0), target(), 3.0, 2.0, limits).unwrap();
+    let free = SplineLimits::default();
+    let finish = at([4.0, 2.0, -2.0], 0.7);
+    let quick = SplineLeg::new(Pose::default(), finish, limits(), free).unwrap();
     let mut asked = Vec::new();
-    let gentle = SplineLeg::with_admission(still([0.0; 3], 0.0), target(), 3.0, 2.0, limits, |bounds| {
+    let gentle = SplineLeg::with_admission(Pose::default(), finish, limits(), free, |bounds| {
         asked.push(bounds);
         bounds.jerk <= 0.05
     })
@@ -253,99 +275,56 @@ fn an_admission_test_lengthens_the_leg_until_it_passes() {
 #[test]
 fn an_admission_test_that_passes_nothing_leaves_no_leg_after_a_bounded_search() {
     let mut asked = 0;
-    let refused = SplineLeg::with_admission(still([0.0; 3], 0.0), target(), 3.0, 2.0, SplineLimits::default(), |_| {
-        asked += 1;
-        false
-    });
+    let refused = SplineLeg::with_admission(
+        Pose::default(),
+        at([4.0, 2.0, -2.0], 0.7),
+        limits(),
+        SplineLimits::default(),
+        |_| {
+            asked += 1;
+            false
+        },
+    );
     assert_eq!(refused.unwrap_err(), Error::NoDuration);
     assert!((1..=64).contains(&asked), "asked {asked} times");
 }
 
 #[test]
 fn with_nowhere_to_go_it_stands_still_but_that_too_must_be_admitted() {
-    let here = still([1.0, 2.0, -3.0], 2.9);
-    let finish = Pose { position: here.position, yaw: 2.9 + TAU };
-    let leg = SplineLeg::new(here, finish, 3.0, 2.0, SplineLimits::default()).unwrap();
+    let here = at([1.0, 2.0, -3.0], 2.9);
+    let finish = at(here.position, 2.9 + TAU);
+    let leg = SplineLeg::new(here, finish, limits(), SplineLimits::default()).unwrap();
     assert_eq!(leg.duration(), 0.0);
     assert_eq!(leg.bounds(), MotionBounds::default());
-    assert_eq!(leg.sample(0.0).unwrap(), here);
-    let refused = SplineLeg::with_admission(here, finish, 3.0, 2.0, SplineLimits::default(), |_| false);
+    assert_eq!(leg.sample(0.0).unwrap(), Trajectory { position: here.position, yaw: 2.9, ..Trajectory::default() });
+    let refused = SplineLeg::with_admission(here, finish, limits(), SplineLimits::default(), |_| false);
     assert_eq!(refused.unwrap_err(), Error::NoDuration);
 }
 
 #[test]
-fn turning_where_it_stands_takes_as_long_as_its_yaw_limits_need() {
-    // A turn of 1 rad at no more than 0.3 rad/s takes at least 1 / 0.3 s.
-    let here = still([1.0, 2.0, -3.0], 0.0);
-    let leg = SplineLeg::new(here, Pose { position: here.position, yaw: 1.0 }, 3.0, 2.0, SplineLimits::default());
-    let leg = leg.unwrap();
-    assert!(leg.duration() >= 1.0 / 0.3, "{} s", leg.duration());
-    let middle = leg.sample(leg.duration() / 2.0).unwrap();
-    assert_eq!(middle.position, here.position);
-    close(middle.yaw, 0.5, 1e-12);
-    keeps_all_limits(&leg, 3.0, 2.0, SplineLimits::default());
-}
-
-#[test]
-fn from_2_9_to_minus_2_9_it_turns_the_short_way_and_never_jumps() {
-    for side in [1.0, -1.0] {
-        let start = Trajectory { velocity: [0.3, 0.2, 0.0], ..still([0.0; 3], side * 2.9) };
-        let finish = Pose { position: [7.0, 2.0, -3.0], yaw: -side * 2.9 };
-        let leg = SplineLeg::new(start, finish, 3.0, 2.0, SplineLimits::default()).unwrap();
-        close(leg.sample(leg.duration()).unwrap().yaw, side * (TAU - 2.9), 1e-12);
-        let mut previous = start.yaw;
-        for step in 0..=1000 {
-            let sample = leg.sample(leg.duration() * f64::from(step) / 1000.0).unwrap();
-            assert!(side * (sample.yaw - previous) >= -1e-15 && (sample.yaw - previous).abs() < 0.01, "{sample:?}");
-            previous = sample.yaw;
-        }
-    }
-}
-
-#[test]
-fn a_start_that_must_break_a_limit_whatever_the_duration_finds_none() {
-    // At its speed limit and speeding up: it is over the limit at once, however long it takes.
-    let racing = Trajectory { velocity: [3.0, 0.0, 0.0], acceleration: [0.5, 0.0, 0.0], ..Trajectory::default() };
-    assert_eq!(SplineLeg::new(racing, target(), 3.0, 2.0, SplineLimits::default()).unwrap_err(), Error::NoDuration);
-}
-
-#[test]
-fn a_start_already_past_its_limits_is_refused() {
-    let limits = SplineLimits::default();
-    for start in [
-        Trajectory { velocity: [3.01, 0.0, 0.0], ..Trajectory::default() },
-        Trajectory { acceleration: [0.0, 2.01, 0.0], ..Trajectory::default() },
-        Trajectory { jerk: [0.0, 0.0, 20.01], ..Trajectory::default() },
-        Trajectory { snap: [100.01, 0.0, 0.0], ..Trajectory::default() },
-        Trajectory { yaw_rate: -0.31, ..Trajectory::default() },
-        Trajectory { yaw_acceleration: 0.51, ..Trajectory::default() },
-    ] {
-        assert_eq!(SplineLeg::new(start, target(), 3.0, 2.0, limits).unwrap_err(), Error::StartBeyondLimits);
-    }
-}
-
-#[test]
 fn what_it_cannot_work_with_is_refused_and_says_why() {
-    let new = |start: Trajectory, limits: SplineLimits| SplineLeg::new(start, target(), 3.0, 2.0, limits);
-    let limits = SplineLimits::default();
-    assert_eq!(new(moving(), SplineLimits { max_jerk: 0.0, ..limits }).unwrap_err(), Error::NotPositive);
-    assert_eq!(new(moving(), SplineLimits { max_yaw_rate: -0.1, ..limits }).unwrap_err(), Error::NotPositive);
-    assert_eq!(new(moving(), SplineLimits { max_snap: f64::NAN, ..limits }).unwrap_err(), Error::NotFinite);
-    let bad = Trajectory { snap: [0.0, f64::INFINITY, 0.0], ..moving() };
-    assert_eq!(new(bad, limits).unwrap_err(), Error::NotFinite);
-    assert_eq!(SplineLeg::new(moving(), target(), 0.0, 2.0, limits).unwrap_err(), Error::NotPositive);
-    let leg = new(moving(), limits).unwrap();
+    let new = |limits: Limits, spline: SplineLimits| {
+        SplineLeg::new(Pose::default(), at([4.0, 2.0, -2.0], 0.7), limits, spline)
+    };
+    let spline = SplineLimits::default();
+    assert_eq!(new(limits(), SplineLimits { max_jerk: 0.0, ..spline }).unwrap_err(), Error::NotPositive);
+    assert_eq!(new(limits(), SplineLimits { max_snap: f64::NAN, ..spline }).unwrap_err(), Error::NotFinite);
+    assert_eq!(new(Limits { max_yaw_rate: -0.1, ..limits() }, spline).unwrap_err(), Error::NotPositive);
+    assert_eq!(new(Limits { max_speed: 0.0, ..limits() }, spline).unwrap_err(), Error::NotPositive);
+    let leg = new(limits(), spline).unwrap();
     assert_eq!(leg.sample(-1.0).unwrap_err(), Error::OutsideLeg);
     assert_eq!(leg.sample(f64::NAN).unwrap_err(), Error::NotFinite);
 }
 
 #[test]
-fn its_limits_are_settings_that_say_what_is_wrong_with_them() {
+fn its_limits_are_settings_that_refuse_what_they_do_not_know_and_say_what_is_wrong() {
     let limits: SplineLimits = serde_json::from_str(r#"{"max_jerk": 5}"#).unwrap();
     assert_eq!(limits, SplineLimits { max_jerk: 5.0, ..SplineLimits::default() });
+    assert!(serde_json::from_str::<SplineLimits>(r#"{"max_jrek": 5}"#).is_err());
+    assert!(serde_json::from_str::<SplineLimits>(r#"{"max_yaw_rate": 0.3}"#).is_err());
     assert_eq!(SplineLimits::default().check(), Ok(()));
     let problem = SplineLimits { max_snap: 0.0, ..SplineLimits::default() }.check().unwrap_err();
     assert_eq!(problem, "max_snap is 0: it must be more than zero");
-    let problem = SplineLimits { max_yaw_acceleration: -2.5, ..SplineLimits::default() }.check().unwrap_err();
-    assert_eq!(problem, "max_yaw_acceleration is -2.5: it must be more than zero");
+    let problem = SplineLimits { max_jerk: -2.5, ..SplineLimits::default() }.check().unwrap_err();
+    assert_eq!(problem, "max_jerk is -2.5: it must be more than zero");
 }
