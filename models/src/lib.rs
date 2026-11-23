@@ -129,7 +129,7 @@ impl Blueprint {
     }
 }
 
-/// A middling coefficient of friction, for a body whose model says nothing of friction.
+/// A middling coefficient of friction, chosen here, for a body whose model says nothing of it.
 pub(crate) const FRICTION: f64 = 0.5;
 
 /// A solid ball's inertia: 2/5 m r² about every axis.

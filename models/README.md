@@ -26,9 +26,9 @@ without a time, so whatever uses both calls the wire's `wire::Motion`.
 
 ## A model
 
-Each model has `Settings`, which arrive as JSON (anything left out keeps its default, and the
-default is a vehicle that works), `blueprint(&settings)`, which checks them and says what the body
-is, and the function that drives it:
+Each model has `Settings`, which arrive as JSON (anything left out keeps its default, a field it
+does not know is an error, and the default is a vehicle that works), `blueprint(&settings)`, which
+checks them and says what the body is, and the function that drives it:
 
 ```rust
 single_integrator::drive(command)                                   // Command { linear, angular }: velocity
@@ -40,7 +40,12 @@ multirotor::step(&settings, &mut state, &motion, &command, dt)      // Command {
 Each gives an `Actuation` for the next step. A command of `None` means nothing has been heard
 lately: the single integrator stands still, the double integrator stops accelerating, and the
 unicycle is told speed 0 and turn 0, so it brakes. A multirotor's `Command` has a wrench, a throttle
-for each rotor, both or neither; with neither its rotors spin down.
+for each rotor, both or neither; with neither its rotors spin down. A multirotor also has a `State`,
+its rotors' speeds and how they share out a wrench, made by `State::new(&settings)`, which checks the
+settings as `blueprint` does; a state is used with the settings it was made from.
+
+Input that is not a number is never an accident: a command with a part that is not a number is no
+command, a multirotor's wrench with one is no wrench, and a throttle that is not a number is 0.
 
 A test flies a model like this, with no gravity for a weightless body:
 
@@ -55,22 +60,27 @@ for _ in 0..steps {
 
 **Single integrator.** A ball whose velocity is imposed (`Freedom::Imposed`): it is told the
 velocity, along the world's axes, and the turn rates, about its own. It is weightless, and its mass,
-which nothing uses, is 1 kg.
+which nothing uses, is 1 kg. Its default radius, 0.1 m, is chosen here.
 
 **Double integrator.** A weightless free ball. It asks for the force `R⁻¹(m a)` for the
 acceleration `a` it is told along the world's axes, and the torque `I α` for the angular
 acceleration about its own. A solid ball's inertia is the same about every axis, so `ω × Iω` is
-nothing and `I α` is all the torque `α` takes.
+nothing and `I α` is all the torque `α` takes. Its default, 1 kg and 0.1 m, is chosen here.
 
 **Unicycle.** A box held to the ground plane (`Freedom::Planar`) whose collider has no friction:
 its tyre forces are the model's, worked out at its centre of mass. With `u` its forward speed, `v`
 its sideways speed and `r` its yaw rate, all along its own axes:
 
 ```
-F_x = clamp(m (speed − u) / speed_time,  ±m grip_forward)
-F_y = clamp(m (r u − v / dt),            ±m grip_sideways)
-M_z = I_zz (turn_rate − r) / turn_time
+F_x = clamp(m (speed − u) (1 − e^(−dt/speed_time)) / dt,  ±m grip_forward)
+F_y = clamp(m (r u − v / dt),                              ±m grip_sideways)
+M_z = I_zz (turn_rate − r) (1 − e^(−dt/turn_time)) / dt
 ```
+
+Its speed and its turn each follow what it is told as a first-order lag, `ẋ = (x* − x) / τ`, which
+over a step leaves `e^(−dt/τ)` of the gap. Held over the step, a push of `(x* − x)(1 − e^(−dt/τ)) / dt`
+a second lands it exactly there, whatever `τ` is and without overshoot; as `dt / τ` goes to 0 it is
+`(x* − x) / τ`, which a step of no time is given.
 
 Along axes that turn at `r`, the acceleration sideways is `v̇ + r u`, so `F_y = m (v̇ + r u)`. With
 `v̇ = −v / dt` the sideways speed is gone in one step, and `r u` is the cornering force that keeps it
@@ -81,6 +91,10 @@ At 10 m/s turning at 1.5 rad/s with a sideways grip of 6 m/s² it goes nearly tw
 in the model steers its path any more: a slide that goes on drifts across the ground rather than
 settling on a circle.
 
+Its defaults are made up, as nothing in the reference drives on wheels: 10 kg, a yaw inertia of
+0.43 kg m² (a box of 10 kg, 0.6 m by 0.4 m), grips of 4 m/s² forward and 6 m/s² sideways, a speed
+time of 0.5 s, a turn time of 0.25 s, and a box 0.6 by 0.4 by 0.3 m.
+
 **Multirotor.** A free rigid body with rotors that push it up along its own axes. Each rotor has a
 place on the body and a spin; they share a thrust constant `k_T`, a torque constant `k_Q`, a top
 speed `ω_max` and a time constant `τ`. Each step:
@@ -88,13 +102,16 @@ speed `ω_max` and a time constant `τ`. Each step:
 1. Each throttle, held from 0 to 1, asks for the thrust `k_T (u ω_max)²`. That is where the rotors
    start from: without throttles, nothing.
 2. The wrench, if there is one, is shared out on top of that (below).
-3. Each rotor closes on the speed that makes its share, `√(t / k_T)`, which is the throttle
-   `√(t / k_T) / ω_max` asking for `u ω_max`: `ω += (ω_target − ω)(1 − e^(−dt/τ))`, exact whatever
-   the step.
+3. Each rotor closes on `√(t / k_T)`, the speed at which it makes its share `t`:
+   `ω += (ω_target − ω)(1 − e^(−dt/τ))`, exact whatever the step.
 4. What the rotors then make, `k_T ω²` upward at their places and `k_Q ω²` against their spins
    about down, with the drag of still air, is the wrench on the body: `½ ρ C_d A |v| v` against the
    body's motion, and `T k_i (v_x, v_y, 0)` against its motion across the rotors' discs, with `T`
-   their thrust and `v` along the body's axes.
+   the thrust they make and `v` along the body's axes.
+
+It collides as a box, by default 0.74 by 0.74 by 0.2 m, wide enough for the reference's 0.381 m
+propellers at the ends of its arms: a size chosen here, as the reference has none. Its friction, as
+that of every body here but the unicycle, is 0.5, also chosen here.
 
 The allocation works in thrust per rotor, where everything is linear and each rotor makes from 0
 to `T_max = k_T ω_max²`. `B` is 4 by N: its rows are what each rotor's thrust makes of total thrust
@@ -105,18 +122,29 @@ roll and pitch are `r = c_x M_x + c_y M_y` and yaw `y = c_z M_z`. With `interval
 `a` that keeps every `t_i + a c_T,i` from 0 to `T_max`:
 
 ```
-k_rp = the largest k in [0, 1] with interval(base + k r) not empty            roll and pitch first
-k_y  = the largest k in [0, 1] with interval(base + k_rp r + k y) not empty   then yaw
+if interval(base + r + y) is not empty:   k_rp = k_y = 1                       all of it, if it fits
+otherwise:
+  k_rp = the largest k in [0, 1] with interval(base + k r) not empty          roll and pitch first
+  k_y  = the largest k in [0, 1] with interval(base + k_rp r + k y) not empty then yaw
 (lo, hi) = interval(base + k_rp r + k_y y)
 t = base + k_rp r + k_y y + clamp(T, lo, hi) c_T                              total thrust gives way last
 ```
 
-The `k` that fit run from 0 to some end, as the thrusts that fit make a box and so the `k` and `a`
-that keep a line of them in it a convex set; halving finds the end. So when a demand cannot be met,
-roll and pitch are kept exactly as long as they can be, yaw next, and total thrust is what gives.
-Clipping each rotor on its own would lose attitude first. No thrust with some torque asked still
-spins rotors, so a landed controller sends no torque, or nothing. Rotors whose `BBᵀ` is singular,
-that cannot make thrust and the three torques each on its own, are refused by `blueprint`.
+If some `k` fits, every smaller one does (halfway between thrusts that fit, every rotor is still in
+range), so halving finds the largest. So a wrench whose least-squares share fits on top of the
+throttles is made exactly; one that does not keeps roll and pitch first, yaw next, and lets total
+thrust give way. Clipping each rotor on its own would lose attitude first. No thrust with some torque
+asked still spins rotors, so a landed controller sends no torque, or nothing.
+
+Two things fall short of the best that could be done. When not everything fits, roll and pitch get
+as much as fits with no yaw, which can be less than the most that some yaw would leave room for. And
+only the least-squares share is tried: with more than four rotors, other thrusts make the same
+wrench, so total thrust can give way although some of those would have made all of it. (A hexarotor
+asked for what rotor 0 makes alone at full thrust makes the torques, and three times the thrust.)
+
+`blueprint` refuses rotors whose `BBᵀ` is singular, that cannot make thrust and the three torques
+each on its own, and rotors that cannot lift without turning the body: where some rotor's share of
+total thrust, in `c_T`, is not more than 0, as when they are all ahead of the centre of mass.
 
 ### The rotor constants
 
@@ -141,9 +169,20 @@ What this leaves out of the reference's rotor: the motor's electrical equation, 
 the throttle times `ω_max`, where there it is the root of the quadratic at the voltage the throttle
 gives (the throttle that hovers is 0.489 here and 0.480 there); thrust and torque coefficients that
 fall as air comes through the disc faster, so that here a climbing rotor loses no thrust; the
-reference's floors on speed and on the coefficients; wind; and ground effect. The time constant has
-no value in the reference. It is 0.02 s, a choice: about what the reference's motor, turning a
-rotor of 0.0004 kg m² as flightstack's are, takes to settle about hover,
+reference's floors on speed and on the coefficients; wind, here and in the body's drag, which
+ROSflight works out from the airspeed; and ground effect.
+
+It also leaves out the rotors' inertia. A rotor that changes speed pushes the body back about its
+axis with `J ω̇`. flightstack's example configurations give a rotor 0.0004 kg m²
+(`config/noisy-rectangle-rotors.toml` and the other `config/noisy-*.toml`; its tests use the same);
+nothing in ROSflight does. A 10% step in speed at hover, 38.8 rad/s closed with τ = 0.02 s, starts
+at `J Δω / τ = 0.78 N m`, against the 0.16 N m of one rotor's reaction at hover, `k_Q ω²`. So a yaw
+is answered sooner, and harder at first, than this model says. Left out with it is the gyroscopic
+torque of rotors spinning while the body turns, which cancels between rotors of opposite spin at the
+same speed.
+
+The time constant has no value in the reference. It is 0.02 s, a choice: about what the reference's
+motor, turning a rotor of that 0.0004 kg m², takes to settle about hover,
 `J / (K_Q² / R + 2 k_Q ω) = 0.019 s`.
 
 ## What was checked and changed
@@ -190,16 +229,21 @@ body's axes, `p̈` gives the body's own specific force `f`, so the mount's is
 `q_m⁻¹(f + α × r + ω × (ω × r))`. Pinned by central differences of a mount's place, velocity and
 attitude on a pushed, tumbling body.
 
-**The unicycle.** Derived as above. A slide goes wider than `v / ω` on its first half turn; after
-that, as its turn is not held to its grip, it does not settle.
+**The unicycle.** Derived as above. Its speed and turn laws are each a first-order lag taken exactly
+over a step, as the rotor's is: `(x* − x) / τ` held over a step overshoots when `τ` is less than the
+step, and runs away when it is less than half of it. Pinned by a turn that closes without overshoot
+for turn times from a hundredth of the step to a hundred steps. A slide goes wider than `v / ω` on
+its first half turn; after that, as its turn is not held to its grip, it does not settle.
 
 **The allocation** is new. flightstack's `motor.rs:180-207` inverts a 4 × 4 matrix in squared speed
 with no limits, and `rotor_allocation.rs` finds the bounded least-squares answer offline; neither
 keeps attitude first. Rotors are refused when, with each row of `B` scaled to length 1, `BBᵀ` has a
-determinant under 10⁻⁶ (1 for rows at right angles): a threshold chosen here.
+determinant under 10⁻⁶ (1 for rows at right angles): a threshold chosen here. Pinned by a pitch
+that fits only with the yaw asked beside it, by a hexarotor asked for what three neighbouring rotors
+make at full thrust, and by many thrusts in range asked for what they make.
 
 **The plan's suspects** ("Math to check while porting") are all in controllers, estimators,
 sensors and the fixed wing: none touches this crate's four models.
 
 Left out of flightstack's models as its own machinery: tilted rotors, rotor faults and their
-performance factors, rotor inertia, the ground contact of `step_with_ground`, and its error type.
+performance factors, the ground contact of `step_with_ground`, and its error type.

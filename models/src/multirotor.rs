@@ -61,8 +61,9 @@ impl Default for Settings {
             thrust_constant: 5.707498068750692e-5,
             torque_constant: 1.0676952664346183e-6,
             top_speed: 793.4918487973138,
-            // The reference has none. Its motor turning a rotor of 0.0004 kg m², as flightstack's
-            // are, settles about hover in J / (K_Q² / R + 2 k_Q ω) = 0.019 s.
+            // Chosen here, as the reference has none. Its motor turning a rotor of 0.0004 kg m², the
+            // inertia flightstack's example configurations give one, settles about hover in
+            // J / (K_Q² / R + 2 k_Q ω) = 0.019 s.
             time_constant: 0.02,
             air_density: 1.225,
             drag_coefficient: 2.05,
