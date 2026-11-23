@@ -50,9 +50,21 @@ pub fn nearest_heading(from: f64, heading: f64) -> Result<f64, Error> {
     Ok(from + shortest)
 }
 
-/// Two numbers closer than this times the larger are a few of the smallest steps apart that
-/// numbers so large can take: four, as such a step is at most twice `f64::EPSILON` times the number.
-const RESOLUTION: f64 = 8.0 * f64::EPSILON;
+/// A difference no more than this times the larger of two numbers is between 4 and 8 of the
+/// smallest steps that numbers so large can take, as one such step is between half and all of
+/// `f64::EPSILON` times the number: a difference their rounding can make.
+const RESOLUTION: f64 = 4.0 * f64::EPSILON;
+
+/// A length, turn or rate no more than this, in metres, radians and seconds, is too small to time:
+/// a trillionth, far below what a vehicle can tell, and large enough that the times worked out
+/// from it under any limits a vehicle has are ordinary numbers.
+const NEGLIGIBLE: f64 = 1e-12;
+
+/// Whether `size` is too small to be anything: no more than [`NEGLIGIBLE`], or no more than its
+/// numbers' rounding where they are as large as `scale`.
+pub(crate) fn is_negligible(size: f64, scale: f64) -> bool {
+    size <= NEGLIGIBLE.max(RESOLUTION * scale)
+}
 
 /// The way from one pose to another that a leg from rest to rest goes: along the straight line
 /// between them, and round the short way from one heading to the other.
@@ -62,9 +74,10 @@ const RESOLUTION: f64 = 8.0 * f64::EPSILON;
 /// while s' ≤ min(v / L, ω / |turn|), and its accelerations likewise: whichever of the line and the
 /// turn is the tighter holds it back, and a way with no length is a turn where it stands.
 ///
-/// A line shorter than its positions can tell apart has no positions along it, and is no line: a
-/// leg along it stays at its start and is at its finish when it ends, a few steps of the positions
-/// away. A turn its headings cannot tell apart, as rounding leaves of whole turns, is no turn.
+/// A line too short to hold or to time is no line: one its positions cannot tell apart has no
+/// positions along it, and one of no more than a trillionth of a metre takes no time worth
+/// timing. A leg along it stays at its start and is at its finish when it ends. A turn likewise
+/// is no turn, which is what rounding leaves of whole turns.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Way {
     start: Pose,
@@ -88,10 +101,10 @@ impl Way {
             return Err(Error::NotFinite);
         }
         let farthest = start.position.iter().chain(&finish.position).fold(0.0, |far: f64, value| far.max(value.abs()));
-        let length = if length <= RESOLUTION * farthest { 0.0 } else { length };
+        let length = if is_negligible(length, farthest) { 0.0 } else { length };
         let heading = nearest_heading(start.yaw, finish.yaw)?;
         let (turn, heading) = match heading - start.yaw {
-            turn if turn.abs() <= RESOLUTION * start.yaw.abs().max(finish.yaw.abs()) => (0.0, start.yaw),
+            turn if is_negligible(turn.abs(), start.yaw.abs().max(finish.yaw.abs())) => (0.0, start.yaw),
             turn => (turn, heading),
         };
         Ok(Self { start, finish: Pose { yaw: heading, ..finish }, line, length, turn })
