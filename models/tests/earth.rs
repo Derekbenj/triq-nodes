@@ -496,6 +496,38 @@ fn the_magnetic_field_is_what_noaa_publishes_for_wmm2025() -> Result<(), String>
     Ok(())
 }
 
+/// NOAA/NCEI and BGS's hundred test values for WMM2025, ten places at each half year from 2025.0
+/// to 2029.5, the field to a millionth of a nanotesla. The file's header says what each column is.
+const WMM2025_TEST_VALUES_FILE: &str = include_str!("earth/WMM2025_TestValues.txt");
+
+#[test]
+fn the_magnetic_field_is_what_noaa_computes_for_wmm2025_to_a_hundredth_of_a_nanotesla() -> Result<(), String> {
+    let mut checked = 0;
+    for line in WMM2025_TEST_VALUES_FILE.lines().filter(|line| !line.starts_with('#')) {
+        let numbers: Vec<f64> = line
+            .split_whitespace()
+            .map(str::parse)
+            .collect::<Result<_, _>>()
+            .map_err(|error| format!("{line}: {error}"))?;
+        let [year, height, latitude, longitude, declination, inclination, _, north, east, down, ..] = numbers[..]
+        else {
+            return Err(format!("{line}: too few columns"));
+        };
+        let field = earth::magnetic_field(place(latitude, longitude, height * 1000.0), year)?;
+        let published = DVec3::new(north, east, down) * 1e-9;
+        let off = (field - published).abs().max_element();
+        assert!(off <= 0.01e-9, "{field} T at {latitude}°, {longitude}°, {height} km in {year}: {off} T off");
+        // The angles are published to a hundredth of a degree.
+        let declination_off = (earth::declination(field).to_degrees() - declination).abs();
+        let inclination_off = (earth::inclination(field).to_degrees() - inclination).abs();
+        assert!(declination_off <= 0.005, "declination {declination_off}° off at {latitude}°, {longitude}°");
+        assert!(inclination_off <= 0.005, "inclination {inclination_off}° off at {latitude}°, {longitude}°");
+        checked += 1;
+    }
+    assert_eq!(checked, 100);
+    Ok(())
+}
+
 #[test]
 fn the_magnetic_field_points_down_in_the_north_and_up_in_the_south() -> Result<(), String> {
     // The dip equator, where the field is level, is never more than about 15° from the equator.
