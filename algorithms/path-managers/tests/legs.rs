@@ -51,7 +51,7 @@ fn distance(start: Pose, finish: Pose) -> f64 {
 /// It starts exactly at `start` and ends exactly at `finish`, its yaw turned the short way.
 fn ends_where_told(start: Pose, finish: Pose, first: Trajectory, last: Trajectory) {
     assert_eq!((first.position, first.yaw), (start.position, start.yaw));
-    assert_eq!((last.position, last.yaw), (finish.position, nearest_heading(start.yaw, finish.yaw)));
+    assert_eq!((last.position, last.yaw), (finish.position, nearest_heading(start.yaw, finish.yaw).unwrap()));
     assert_eq!(first.time, 0.0);
 }
 

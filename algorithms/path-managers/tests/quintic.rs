@@ -164,6 +164,8 @@ fn what_it_cannot_work_with_is_refused_and_says_why() {
         new(at([-f64::MAX, 0.0, 0.0], 0.0), at([f64::MAX, 0.0, 0.0], 0.0), 3.0, 2.0).unwrap_err(),
         Error::NotFinite
     );
+    // Two finite headings whose difference is not.
+    assert_eq!(new(at([0.0; 3], 1.7e308), at([1.0, 0.0, 0.0], -1.7e308), 3.0, 2.0).unwrap_err(), Error::NotFinite);
     let leg = new(start, finish, 3.0, 2.0).unwrap();
     assert_eq!(leg.sample(-0.001).unwrap_err(), Error::OutsideLeg);
     assert_eq!(leg.sample(f64::NAN).unwrap_err(), Error::NotFinite);
