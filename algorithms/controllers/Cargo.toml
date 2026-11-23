@@ -11,7 +11,3 @@ triq-message-types.workspace = true
 glam.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-
-[dev-dependencies]
-# The tests fly a controller on a model of what it controls.
-triq-models.workspace = true

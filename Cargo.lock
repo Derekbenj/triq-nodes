@@ -7257,7 +7257,6 @@ dependencies = [
  "serde_json",
  "triq",
  "triq-message-types",
- "triq-models",
 ]
 
 [[package]]
