@@ -7,6 +7,7 @@
 //!
 //! The world's axes are north, east and down. A body's own axes are front, right and down, and
 //! their origin is its centre of mass. Lengths are metres, times seconds and angles radians.
+pub mod mount;
 pub mod rigid;
 
 use glam::{DMat3, DQuat, DVec3};
