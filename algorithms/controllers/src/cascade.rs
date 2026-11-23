@@ -11,6 +11,10 @@
 //! A mode enters the chain where its values are, and a throttle becomes a thrust on the way.
 //! Inside, the attitude is roll, pitch and yaw, as ROScopter has it, so the modes with angles
 //! cannot work at ±90° of pitch, where roll and yaw are not defined: they are refused there.
+mod node;
+
+pub use node::{CascadeNode, CascadePorts};
+
 use crate::{Pid, PidGains};
 use glam::{DMat3, DQuat, DVec3};
 use serde::{Deserialize, Serialize};

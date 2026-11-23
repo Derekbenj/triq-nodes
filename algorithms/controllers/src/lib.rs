@@ -4,9 +4,23 @@
 //! the force and torque to hold it with. It takes the truth from a body or an estimate from
 //! an estimator alike.
 //!
-//! [`Pid`] is one loop, and [`Cascade`] ROScopter's chain of them.
+//! [`offer`] puts this crate's kinds of node on a program's runtime:
+//!
+//! - `controller_cascade`, [`CascadeNode`]: hears `estimate` and `command`, sends `wrench`.
+//!
+//! The arithmetic is in plain structs: [`Pid`] is one loop, and [`Cascade`] ROScopter's chain
+//! of them.
 mod cascade;
 mod pid;
 
-pub use cascade::{Cascade, CascadeSettings};
+pub use cascade::{Cascade, CascadeNode, CascadePorts, CascadeSettings};
 pub use pid::{Pid, PidGains};
+
+/// The kind of node a [`Cascade`] is.
+pub const CASCADE: &str = "controller_cascade";
+
+/// Offer this crate's kinds of node on `runtime`. The runtime runs each on the thread it is
+/// placed on: nothing here needs a thread of the program's.
+pub fn offer(runtime: &triq::Runtime) -> triq::Result {
+    runtime.register::<CascadeNode>(CASCADE)
+}
