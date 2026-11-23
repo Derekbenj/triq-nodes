@@ -38,6 +38,9 @@ fn a_profile_refuses_what_it_does_not_know() {
     // A misspelt limit is an error, not a default.
     assert!(read(r#"{"spline": {"max_jrek": 5}}"#).is_err());
     assert!(read(r#"{"spline": {}, "quintic": null}"#).is_err());
+    // Two names at once is said as that, not as a trailing comma.
+    let both = read(r#"{"spline": {}, "trapezoidal": null}"#).unwrap_err().to_string();
+    assert!(both.contains("a profile is one name, or a spline with its limits"), "{both}");
 }
 
 #[test]
