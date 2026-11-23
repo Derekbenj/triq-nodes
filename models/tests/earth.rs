@@ -373,6 +373,21 @@ fn the_altitude_at_a_pressure_is_where_the_air_has_that_pressure() -> Result<(),
 }
 
 #[test]
+fn the_air_says_how_fast_its_pressure_falls_with_height() -> Result<(), String> {
+    // Against a central difference over a metre either way, whose own error is a few 1e-8 Pa/m.
+    for step in 0..=16 {
+        let altitude = -4000.0 + 900.0 * f64::from(step);
+        let slope = earth::air(altitude)?.pressure_slope;
+        let difference = (earth::air(altitude + 1.0)?.pressure - earth::air(altitude - 1.0)?.pressure) / 2.0;
+        assert!((slope - difference).abs() < 1e-6, "{slope} Pa/m at {altitude} m, not {difference}");
+    }
+    // At sea level it is the weight of a cubic metre of the standard's air: 1.2250 × 9.806 65 N.
+    let sea_level = earth::air(0.0)?.pressure_slope;
+    assert!((sea_level + 12.013).abs() < 0.001, "{sea_level} Pa/m");
+    Ok(())
+}
+
+#[test]
 fn air_outside_the_troposphere_is_refused() {
     // The troposphere's formula ends at 11 km, and the standard's tables start 5 km below sea level.
     for altitude in [11_000.1, -5000.1, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
