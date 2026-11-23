@@ -1,6 +1,10 @@
 //! What the messages can tell about themselves. No runtime involved.
 use std::f32::consts::FRAC_PI_2;
-use triq_message_types::{Depth, Frame, Mounts, Pose, XboxState, buttons};
+use triq_message_types::{
+    Acceleration, AttitudeCommand, Barometer, Body, ControlCommand, Depth, Drive, EstimatorStatus, Frame, Gnss, Imu,
+    Magnetometer, Mission, Motion, Mounts, Navigation, Pose, Rotors, Surfaces, Trajectory, Velocity, Waypoint, Wrench,
+    XboxState, buttons, modes, phases, shapes,
+};
 
 fn close(a: [f32; 3], b: [f32; 3]) -> bool {
     a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-4)
@@ -44,6 +48,126 @@ fn cameras_mount_on_a_row_of_points_that_turns_with_the_rig() {
     assert!(close(turned.point(1).unwrap().translation, [10.0, 2.0, 0.0]));
     assert!(close(turned.point(2).unwrap().translation, [10.0, 2.0, -1.0]));
     assert_eq!(turned.point(1).unwrap().rotation, turned.rig.rotation);
+}
+
+#[test]
+fn a_motion_starts_at_the_origin_level_facing_north_and_still() {
+    let motion = Motion::default();
+    assert_eq!(motion, Motion::ORIGIN);
+    // The quaternion that turns nothing: x, y and z are zero, and w is one.
+    assert_eq!(motion.attitude, [0.0, 0.0, 0.0, 1.0]);
+    assert_eq!((motion.time, motion.position, motion.velocity), (0.0, [0.0; 3], [0.0; 3]));
+    assert_eq!((motion.rates, motion.specific_force), ([0.0; 3], [0.0; 3]));
+}
+
+#[test]
+fn a_body_is_listed_by_the_name_of_its_node() {
+    let body = Body::new("q1.body", shapes::MULTIROTOR, 0.5, [1.0, 2.0, -3.0], Motion::ORIGIN.attitude);
+    assert_eq!(body.name(), "q1.body");
+    assert_eq!((body.shape, body.size, body.position), (shapes::MULTIROTOR, 0.5, [1.0, 2.0, -3.0]));
+    // A node's name is at most 32 characters, and all 32 fit.
+    let longest = "a".repeat(32);
+    assert_eq!(Body::new(&longest, shapes::BALL, 1.0, [0.0; 3], Motion::ORIGIN.attitude).name(), longest);
+    // A body that is nothing yet has no name, and faces north as a motion does.
+    assert_eq!(Body::default().name(), "");
+    assert_eq!(Body::default().attitude, Motion::ORIGIN.attitude);
+    // No two shapes are the same number.
+    let all = [shapes::BALL, shapes::BOX, shapes::UNICYCLE, shapes::MULTIROTOR, shapes::FIXED_WING];
+    assert!(all.iter().enumerate().all(|(index, shape)| !all[..index].contains(shape)));
+}
+
+#[test]
+fn a_controller_is_commanded_in_the_modes_roscopter_numbers() {
+    // The numbers are those of ROScopter's `ControllerCommand`, so that a log of one reads as the other.
+    let numbered = [
+        modes::POSITION_YAW,
+        modes::VELOCITY_ALTITUDE_YAW_RATE,
+        modes::ACCELERATION_YAW_RATE,
+        modes::VELOCITY_YAW_RATE,
+        modes::POSITION_VERTICAL_VELOCITY_YAW,
+        modes::ATTITUDE_YAW_THROTTLE,
+        modes::ATTITUDE_YAW_RATE_THROTTLE,
+        modes::BODY_RATES_THROTTLE,
+        modes::WRENCH,
+        modes::ATTITUDE_YAW_THRUST,
+        modes::ATTITUDE_YAW_RATE_THRUST,
+        modes::BODY_RATES_THRUST,
+    ];
+    assert_eq!(numbered, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+    assert_eq!(modes::name(modes::ATTITUDE_YAW_RATE_THRUST), Some("attitude, yaw rate, thrust"));
+    assert_eq!(modes::name(12), None);
+    // A command that says nothing is not one to follow.
+    assert!(!ControlCommand::default().valid && !AttitudeCommand::default().valid);
+    assert_eq!(AttitudeCommand::default().attitude, Motion::ORIGIN.attitude);
+    assert_eq!(AttitudeCommand::default().reference.attitude, Motion::ORIGIN.attitude);
+}
+
+#[test]
+fn a_path_manager_says_which_phase_it_is_in() {
+    let all = [
+        phases::IDLE,
+        phases::FLYING,
+        phases::HOLDING,
+        phases::RETURNING,
+        phases::LANDING,
+        phases::LANDED,
+        phases::WAITING,
+        phases::TAKING_OFF,
+        phases::TAKEOFF_HOLDING,
+    ];
+    assert_eq!(all, [0, 1, 2, 3, 4, 5, 6, 7, 8]);
+    assert_eq!(phases::name(phases::RETURNING), Some("returning"));
+    assert_eq!(phases::name(9), None);
+    // With no mission it is idle, and on its way to no waypoint.
+    assert_eq!((Navigation::default().phase, Navigation::default().waypoint), (phases::IDLE, -1));
+}
+
+#[test]
+fn the_messages_of_bodies_and_flight_stacks_are_called_by_their_own_names() {
+    use triq::Payload;
+    fn name<T: Payload>() -> String {
+        T::message_type::<()>().to_string()
+    }
+    let names = [
+        name::<Motion>(),
+        name::<Velocity>(),
+        name::<Acceleration>(),
+        name::<Drive>(),
+        name::<Surfaces>(),
+        name::<Wrench>(),
+        name::<Rotors>(),
+        name::<ControlCommand>(),
+        name::<AttitudeCommand>(),
+        name::<Imu>(),
+        name::<Gnss>(),
+        name::<Barometer>(),
+        name::<Magnetometer>(),
+        name::<EstimatorStatus>(),
+        name::<Trajectory>(),
+        name::<Navigation>(),
+    ];
+    let expected = [
+        "Motion",
+        "Velocity",
+        "Acceleration",
+        "Drive",
+        "Surfaces",
+        "Wrench",
+        "Rotors",
+        "ControlCommand",
+        "AttitudeCommand",
+        "Imu",
+        "Gnss",
+        "Barometer",
+        "Magnetometer",
+        "EstimatorStatus",
+        "Trajectory",
+        "Navigation",
+    ];
+    assert_eq!(names, expected);
+    // A world's bodies are a list, and a mission is its waypoints with what it is beside them.
+    assert_eq!(<[Body] as Payload>::message_type::<()>().to_string(), "Body[]");
+    assert_eq!(<[Waypoint] as Payload>::message_type::<Mission>().to_string(), "Waypoint[] + Mission");
 }
 
 #[test]
