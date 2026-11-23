@@ -14,3 +14,7 @@ triq-models.workspace = true
 nalgebra.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+
+[dev-dependencies]
+# The tests build the truth of a motion, and the readings of it, with the earth's own vectors.
+glam.workspace = true
