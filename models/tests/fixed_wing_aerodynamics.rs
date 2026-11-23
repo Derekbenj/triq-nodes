@@ -47,7 +47,7 @@ fn level_at_20_m_s_the_lift_and_drag_are_the_books_from_the_yaml() {
     // ½ ρ V² S = ½ · 1.2682 · 20² · 0.52 = 131.8928 N. Lift: · C_L0 = 0.506 is 66.7378 N.
     // AR = b² / S = 8.32, so C_D = C_Dp + C_L0² / (π e AR) = 0.043 + 0.256036 / 23.5242 = 0.053884,
     // and drag is 7.1069 N. The pitching moment is ½ ρ V² S c C_m0 = 131.8928 · 0.235 · 0.135
-    // = 4.1843 N m. At α = 0 the stall blend takes 2e^(−M α₀) = 3 · 10⁻⁸ of the lift away.
+    // = 4.1843 N m. At α = 0 the stall blend takes e^(−M α₊) + e^(M α₋) = 1.5 · 10⁻⁸ of the lift away.
     let pressure: f64 = 0.5 * 1.2682 * 400.0 * 0.52;
     assert!((pressure - 131.8928).abs() < 1e-9);
     let (lift, drag) = (pressure * 0.506, pressure * (0.043 + 0.506 * 0.506 / (PI * 0.9 * 2.08 * 2.08 / 0.52)));
