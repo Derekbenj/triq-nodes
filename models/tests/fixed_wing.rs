@@ -1,6 +1,7 @@
 //! A fixed wing: its settings, what it is for whatever moves it, its state, and a step of it:
 //! its surfaces following what it is told, and the wrench of the air and its propeller.
 use glam::{DMat3, DQuat, DVec3};
+use std::f64::consts::FRAC_PI_2;
 use triq_models::fixed_wing::{
     self, Command, Deflections, Drag, Lateral, Longitudinal, Settings, State, aerodynamics, propeller,
 };
@@ -99,8 +100,16 @@ fn impossible_settings_are_refused_with_a_reason() {
         (Settings { wing_span: -2.08, ..fine.clone() }, "wing_span"),
         (Settings { wing_chord: f64::NAN, ..fine.clone() }, "wing_chord"),
         (Settings { stall_angle: 0.0, ..fine.clone() }, "stall_angle"),
+        // Stalled at a right angle or beyond is not stalling at all: the air is from behind.
+        (Settings { stall_angle: FRAC_PI_2, ..fine.clone() }, "stall_angle"),
+        (Settings { negative_stall_angle: 0.0, ..fine.clone() }, "negative_stall_angle"),
+        (Settings { negative_stall_angle: 0.1, ..fine.clone() }, "negative_stall_angle"),
+        (Settings { negative_stall_angle: -FRAC_PI_2, ..fine.clone() }, "negative_stall_angle"),
         (Settings { stall_sharpness: -1.0, ..fine.clone() }, "stall_sharpness"),
+        (Settings { drag: Drag { parasitic: -0.01, ..fine.drag }, ..fine.clone() }, "parasitic"),
+        // The Oswald factor is how near the wing comes to the least drag of making lift: 1 at most.
         (Settings { drag: Drag { oswald_efficiency: 0.0, ..fine.drag }, ..fine.clone() }, "oswald_efficiency"),
+        (Settings { drag: Drag { oswald_efficiency: 1.2, ..fine.drag }, ..fine.clone() }, "oswald_efficiency"),
         (Settings { roll: nan_roll, ..fine.clone() }, "roll"),
         (Settings { lift: infinite_lift, ..fine.clone() }, "lift"),
         (Settings { propeller_diameter: 0.0, ..fine.clone() }, "propeller_diameter"),
@@ -114,6 +123,9 @@ fn impossible_settings_are_refused_with_a_reason() {
         (Settings { max_aileron: 0.0, ..fine.clone() }, "max_aileron"),
         (Settings { max_elevator: -0.1, ..fine.clone() }, "max_elevator"),
         (Settings { max_rudder: f64::INFINITY, ..fine.clone() }, "max_rudder"),
+        // A surface turned a right angle or more is no surface.
+        (Settings { max_aileron: FRAC_PI_2, ..fine.clone() }, "max_aileron"),
+        (Settings { max_elevator: 2.0, ..fine.clone() }, "max_elevator"),
         (Settings { servo_time_constant: 0.0, ..fine.clone() }, "servo_time_constant"),
         (Settings { radius: 0.0, ..fine.clone() }, "radius"),
         (Settings { length: 0.15, ..fine.clone() }, "length"),
@@ -124,6 +136,21 @@ fn impossible_settings_are_refused_with_a_reason() {
         // A state is made for settings an aircraft can have, and no others.
         assert_eq!(State::new(&settings).map(|_| ()), Err(reason));
     }
+}
+
+#[test]
+fn the_edges_of_what_makes_sense_are_allowed() {
+    // An elliptic wing's Oswald factor of 1, no parasitic drag, and stall angles and surfaces a
+    // hair short of a right angle.
+    let fine = Settings::default();
+    let edges = Settings {
+        drag: Drag { parasitic: 0.0, oswald_efficiency: 1.0, ..fine.drag },
+        stall_angle: FRAC_PI_2 - 1e-9,
+        negative_stall_angle: -FRAC_PI_2 + 1e-9,
+        max_aileron: FRAC_PI_2 - 1e-9,
+        ..fine
+    };
+    assert_eq!(fixed_wing::blueprint(&edges).map(|_| ()), Ok(()));
 }
 
 #[test]

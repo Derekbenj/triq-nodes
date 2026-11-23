@@ -33,12 +33,13 @@ fn close(got: DVec3, expected: DVec3, tolerance: f64) -> bool {
     (got - expected).length() <= tolerance
 }
 
-/// The book's blending function σ(α), eq. 4.10, as the book writes it: 0 well below the stall,
-/// 1 well past it.
+/// The book's blending function σ(α), eq. 4.10, as the book writes it, but with a stall angle of
+/// its own on each side, α₊ and α₋, where the book has α₀ and −α₀: 0 well between them, 1 well past
+/// either.
 fn sigma(settings: &Settings, alpha: f64) -> f64 {
-    let (m, stall) = (settings.stall_sharpness, settings.stall_angle);
-    let (below, above) = ((-m * (alpha - stall)).exp(), (m * (alpha + stall)).exp());
-    (1.0 + below + above) / ((1.0 + below) * (1.0 + above))
+    let (m, above, below) = (settings.stall_sharpness, settings.stall_angle, settings.negative_stall_angle);
+    let (first, second) = ((-m * (alpha - above)).exp(), (m * (alpha - below)).exp());
+    (1.0 + first + second) / ((1.0 + first) * (1.0 + second))
 }
 
 #[test]
@@ -120,9 +121,33 @@ fn lift_stops_growing_short_of_the_stall_angle_and_falls_to_a_flat_plates() {
     let lift = lift_coefficient(&settings, past);
     assert!((lift - 2.0 * past.sin().powi(2) * past.cos()).abs() < 1e-3 && lift < most / 8.0, "{lift}");
     // Well past it, either way, the wing is the plate to the last digit, signed with α.
-    let plate = 2.0 * 0.5_f64.sin().powi(2) * 0.5_f64.cos();
-    assert!((lift_coefficient(&settings, 0.5) - plate).abs() < 1e-12);
-    assert!((lift_coefficient(&settings, -0.5) + plate).abs() < 1e-12);
+    let plate = |alpha: f64| 2.0 * alpha.sin() * alpha.sin().abs() * alpha.cos();
+    assert!((lift_coefficient(&settings, 0.5) - plate(0.5)).abs() < 1e-12);
+    assert!((lift_coefficient(&settings, -0.7) - plate(-0.7)).abs() < 1e-12);
+}
+
+#[test]
+fn a_cambered_wing_holds_on_further_below_its_angle_of_no_lift_than_the_books_blend_would_let_it() {
+    // Its lift is nothing at α = −C_L0 / C_Lα = −0.0902 rad, −5.17°. The book's blend, symmetric
+    // about α = 0, would stall it 4° below that. With its own negative stall angle of −0.30 rad it
+    // goes on to its least lift, about −0.97, near −15.7°: 10.5° below its angle of no lift, and less
+    // lift upside down than the 1.29 it makes the right way up.
+    let settings = Settings::default();
+    assert_eq!(settings.negative_stall_angle, -0.30);
+    let (mut least, mut at) = (f64::INFINITY, 0.0);
+    for step in 0..=6000 {
+        let alpha = -(step as f64) * 1e-4;
+        let lift = lift_coefficient(&settings, alpha);
+        if lift < least {
+            (least, at) = (lift, alpha);
+        }
+    }
+    assert!((least + 0.97).abs() < 0.01, "{least} at {at}");
+    assert!(at > settings.negative_stall_angle && (at.to_degrees() + 15.7).abs() < 0.2, "{least} at {at}");
+    // A tenth of a radian past it, the wing is a flat plate.
+    let past: f64 = settings.negative_stall_angle - 0.1;
+    let plate = 2.0 * past.sin() * past.sin().abs() * past.cos();
+    assert!((lift_coefficient(&settings, past) - plate).abs() < 1e-3, "{}", lift_coefficient(&settings, past));
 }
 
 #[test]
