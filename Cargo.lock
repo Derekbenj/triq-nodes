@@ -7289,6 +7289,7 @@ dependencies = [
  "serde",
  "serde_json",
  "triq",
+ "triq-algorithm-path-managers",
  "triq-message-types",
 ]
 

@@ -1,0 +1,17 @@
+//! `triq-algorithm-path-planners [runtime name]`: a runtime that offers `path_planner` nodes.
+//! Each sends the mission its settings are on `mission`, once a second.
+use triq::Runtime;
+use triq_algorithm_path_planners::PLANNER;
+
+fn main() -> triq::Result {
+    let name = std::env::args().nth(1).unwrap_or_else(|| "path-planners".into());
+    let rt = Runtime::new(&name)?;
+    triq_algorithm_path_planners::offer(&rt)?;
+    println!("runtime {name} offers {PLANNER}");
+    println!(
+        "  triq spawn {name} {PLANNER} planner --params '{{\"waypoints\": [{{\"position\": [4, 0, -2]}}, {{\"position\": [4, 4, -2]}}]}}'"
+    );
+    println!("  triq connect {name}/planner/mission <manager>/mission");
+    rt.wait();
+    Ok(())
+}
