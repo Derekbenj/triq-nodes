@@ -81,9 +81,14 @@ fn near_the_origin_a_degree_of_latitude_is_as_long_as_on_the_wgs84_ellipsoid() -
     // metre, and a degree's arc is longer than the local length times one degree by at most
     // 3 cm (the meridian's radius curves by 3·a(1-e²)e²·cos 2φ per radian squared, over 1°³/24).
     // A sphere of the equator's radius would make every one of them 111 319 m.
-    for (latitude, metres) in
-        [(0.0, 110_574.0), (15.0, 110_649.0), (30.0, 110_852.0), (45.0, 111_132.0), (60.0, 111_412.0), (75.0, 111_618.0)]
-    {
+    for (latitude, metres) in [
+        (0.0, 110_574.0),
+        (15.0, 110_649.0),
+        (30.0, 110_852.0),
+        (45.0, 111_132.0),
+        (60.0, 111_412.0),
+        (75.0, 111_618.0),
+    ] {
         let degree = degree_of_latitude(&origin(latitude, 10.0, 0.0))?;
         assert!((degree - metres).abs() <= 0.53, "at {latitude}° a degree of latitude is {degree} m, not {metres} m");
     }
@@ -114,6 +119,19 @@ fn at_the_equator_a_degree_of_longitude_is_a_360th_of_a_circle_as_high_as_the_or
     for altitude in [0.0, 1000.0] {
         let degree = degree_of_longitude(&origin(0.0, 0.0, altitude))?;
         let circle = TAU * (SEMI_MAJOR_AXIS + altitude) / 360.0;
+        assert!((degree - circle).abs() < 1e-6, "{degree} m at {altitude} m, not {circle} m");
+    }
+    Ok(())
+}
+
+#[test]
+fn at_the_equator_a_degree_of_latitude_is_a_360th_of_the_meridians_circle_raised_to_the_origin() -> Result<(), String> {
+    // A meridian is an ellipse of semi-axes a and b, and where it crosses the equator its curve
+    // has the radius b²/a = a(1 - e²), e² = f(2 - f). A place above it is on a circle that much larger.
+    let squared_eccentricity = FLATTENING * (2.0 - FLATTENING);
+    for altitude in [0.0, 1000.0] {
+        let degree = degree_of_latitude(&origin(0.0, 0.0, altitude))?;
+        let circle = TAU * (SEMI_MAJOR_AXIS * (1.0 - squared_eccentricity) + altitude) / 360.0;
         assert!((degree - circle).abs() < 1e-6, "{degree} m at {altitude} m, not {circle} m");
     }
     Ok(())
@@ -195,7 +213,9 @@ fn an_origin_that_is_not_on_the_earth_is_refused() {
 
 #[test]
 fn a_position_that_is_not_a_number_is_refused() {
-    for position in [DVec3::new(f64::NAN, 0.0, 0.0), DVec3::new(0.0, f64::INFINITY, 0.0), DVec3::new(0.0, 0.0, f64::NAN)] {
+    for position in
+        [DVec3::new(f64::NAN, 0.0, 0.0), DVec3::new(0.0, f64::INFINITY, 0.0), DVec3::new(0.0, 0.0, f64::NAN)]
+    {
         assert!(Origin::default().place(position).is_err(), "{position}");
     }
 }
