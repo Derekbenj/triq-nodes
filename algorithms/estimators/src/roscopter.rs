@@ -6,6 +6,10 @@
 //! their time, and then put in, in time order, each at its own time: the filter predicts to it
 //! with that IMU reading, corrects, and goes on to the IMU reading's time. At one time the
 //! magnetometer goes first, then the barometer, then the fix, as ROScopter has them.
+mod node;
+
+pub use node::{RoscopterNode, RoscopterPorts};
+
 use crate::filter::{Filter, ProcessNoise};
 use crate::measurements::{self, PressureAnchor};
 use crate::model::{ANGLES, Covariance, GYRO_BIAS, ImuReading, PITCH, ROLL, State, VELOCITY, YAW, rotation, wrapped};
