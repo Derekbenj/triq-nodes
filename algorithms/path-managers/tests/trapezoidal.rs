@@ -206,13 +206,13 @@ fn a_length_too_small_for_its_positions_to_hold_takes_no_time_and_one_just_large
 fn what_it_cannot_work_with_is_refused_and_says_why() {
     let new = TrapezoidalLeg::new;
     let limits = moving(1.0, 1.0);
-    assert_eq!(new(Pose::default(), east(2.0), Limits { max_speed: 0.0, ..limits }).unwrap_err(), Error::NotPositive);
+    let none = new(Pose::default(), east(2.0), Limits { max_speed: 0.0, ..limits }).unwrap_err();
+    assert_eq!(none, Error::Limit { name: "max_speed", value: 0.0 });
     let negative = Limits { max_yaw_acceleration: -1.0, ..limits };
-    assert_eq!(new(Pose::default(), east(2.0), negative).unwrap_err(), Error::NotPositive);
-    assert_eq!(
-        new(Pose::default(), east(2.0), Limits { max_speed: f64::NAN, ..limits }).unwrap_err(),
-        Error::NotFinite
-    );
+    let negative = new(Pose::default(), east(2.0), negative).unwrap_err();
+    assert_eq!(negative, Error::Limit { name: "max_yaw_acceleration", value: -1.0 });
+    let nan = new(Pose::default(), east(2.0), Limits { max_speed: f64::NAN, ..limits }).unwrap_err();
+    assert!(matches!(nan, Error::Limit { name: "max_speed", value } if value.is_nan()), "{nan:?}");
     assert_eq!(
         new(Pose::default(), east(f64::MAX), Limits { max_speed: f64::MIN_POSITIVE, ..limits }).unwrap_err(),
         Error::NotFinite

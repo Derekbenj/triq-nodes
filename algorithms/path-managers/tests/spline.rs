@@ -310,10 +310,18 @@ fn what_it_cannot_work_with_is_refused_and_says_why() {
         SplineLeg::new(Pose::default(), at([4.0, 2.0, -2.0], 0.7), limits, spline)
     };
     let spline = SplineLimits::default();
-    assert_eq!(new(limits(), SplineLimits { max_jerk: 0.0, ..spline }).unwrap_err(), Error::NotPositive);
-    assert_eq!(new(limits(), SplineLimits { max_snap: f64::NAN, ..spline }).unwrap_err(), Error::NotFinite);
-    assert_eq!(new(Limits { max_yaw_rate: -0.1, ..limits() }, spline).unwrap_err(), Error::NotPositive);
-    assert_eq!(new(Limits { max_speed: 0.0, ..limits() }, spline).unwrap_err(), Error::NotPositive);
+    assert_eq!(
+        new(limits(), SplineLimits { max_jerk: 0.0, ..spline }).unwrap_err(),
+        Error::Limit { name: "max_jerk", value: 0.0 }
+    );
+    let nan = new(limits(), SplineLimits { max_snap: f64::NAN, ..spline }).unwrap_err();
+    assert!(matches!(nan, Error::Limit { name: "max_snap", value } if value.is_nan()), "{nan:?}");
+    let negative = new(Limits { max_yaw_rate: -0.1, ..limits() }, spline).unwrap_err();
+    assert_eq!(negative, Error::Limit { name: "max_yaw_rate", value: -0.1 });
+    assert_eq!(
+        new(Limits { max_speed: 0.0, ..limits() }, spline).unwrap_err(),
+        Error::Limit { name: "max_speed", value: 0.0 }
+    );
     let leg = new(limits(), spline).unwrap();
     assert_eq!(leg.sample(-1.0).unwrap_err(), Error::OutsideLeg);
     assert_eq!(leg.sample(f64::NAN).unwrap_err(), Error::NotFinite);
@@ -327,7 +335,7 @@ fn its_limits_are_settings_that_refuse_what_they_do_not_know_and_say_what_is_wro
     assert!(serde_json::from_str::<SplineLimits>(r#"{"max_yaw_rate": 0.3}"#).is_err());
     assert_eq!(SplineLimits::default().check(), Ok(()));
     let problem = SplineLimits { max_snap: 0.0, ..SplineLimits::default() }.check().unwrap_err();
-    assert_eq!(problem, "max_snap is 0: it must be more than zero");
+    assert_eq!(problem.to_string(), "max_snap is 0: it must be a number more than zero");
     let problem = SplineLimits { max_jerk: -2.5, ..SplineLimits::default() }.check().unwrap_err();
-    assert_eq!(problem, "max_jerk is -2.5: it must be more than zero");
+    assert_eq!(problem.to_string(), "max_jerk is -2.5: it must be a number more than zero");
 }

@@ -45,7 +45,13 @@ fn a_profile_says_what_is_wrong_with_it() {
     assert_eq!(Profile::Quintic.check(), Ok(()));
     assert_eq!(Profile::Spline(SplineLimits::default()).check(), Ok(()));
     let bad = Profile::Spline(SplineLimits { max_snap: 0.0, ..SplineLimits::default() });
-    assert_eq!(bad.check().unwrap_err(), "max_snap is 0: it must be more than zero");
+    assert_eq!(bad.check().unwrap_err().to_string(), "max_snap is 0: it must be a number more than zero");
+}
+
+#[test]
+fn a_bare_spline_is_the_spline_with_its_default_limits() {
+    let read = |text: &str| serde_json::from_str::<Profile>(text);
+    assert_eq!(read(r#""spline""#).unwrap(), Profile::Spline(SplineLimits::default()));
 }
 
 #[test]
@@ -81,9 +87,12 @@ fn a_leg_lasts_is_sampled_and_ends_as_the_leg_it_is() {
 #[test]
 fn what_a_leg_cannot_be_made_of_is_refused_as_its_kind_refuses_it() {
     let slow = Limits { max_speed: 0.0, ..limits() };
-    assert_eq!(Leg::new(Profile::Quintic, here(), there(), slow).unwrap_err(), Error::NotPositive);
+    assert_eq!(
+        Leg::new(Profile::Quintic, here(), there(), slow).unwrap_err(),
+        Error::Limit { name: "max_speed", value: 0.0 }
+    );
     let bad = Profile::Spline(SplineLimits { max_jerk: -1.0, ..SplineLimits::default() });
-    assert_eq!(Leg::new(bad, here(), there(), limits()).unwrap_err(), Error::NotPositive);
+    assert_eq!(Leg::new(bad, here(), there(), limits()).unwrap_err(), Error::Limit { name: "max_jerk", value: -1.0 });
     let lost = Pose { yaw: f64::NAN, ..there() };
     assert_eq!(Leg::new(Profile::Trapezoidal, here(), lost, limits()).unwrap_err(), Error::NotFinite);
 }

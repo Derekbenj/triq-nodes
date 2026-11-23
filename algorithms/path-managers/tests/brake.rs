@@ -284,7 +284,10 @@ fn a_start_beyond_its_limits_or_not_finite_is_refused() {
     let lost = Trajectory { snap: [f64::INFINITY, 0.0, 0.0], ..Trajectory::default() };
     assert_eq!(Brake::spline(&lost, limits(), spline).unwrap_err(), Error::NotFinite);
     let slow = Limits { max_speed: 0.0, ..limits() };
-    assert_eq!(Brake::quintic(&Trajectory::default(), slow).unwrap_err(), Error::NotPositive);
+    assert_eq!(
+        Brake::quintic(&Trajectory::default(), slow).unwrap_err(),
+        Error::Limit { name: "max_speed", value: 0.0 }
+    );
     let brake = Brake::quintic(&Trajectory { velocity: [1.0, 0.0, 0.0], ..Trajectory::default() }, limits()).unwrap();
     assert_eq!(brake.sample(-1.0).unwrap_err(), Error::OutsideLeg);
 }

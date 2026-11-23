@@ -242,11 +242,17 @@ fn what_it_cannot_work_with_is_refused_and_says_why() {
     let new = QuinticLeg::new;
     assert_eq!(new(at([f64::NAN, 0.0, 0.0], 0.0), finish, limits).unwrap_err(), Error::NotFinite);
     assert_eq!(new(start, at([1.0, 0.0, 0.0], f64::INFINITY), limits).unwrap_err(), Error::NotFinite);
-    assert_eq!(new(start, finish, Limits { max_speed: f64::INFINITY, ..limits }).unwrap_err(), Error::NotFinite);
-    assert_eq!(new(start, finish, Limits { max_speed: 0.0, ..limits }).unwrap_err(), Error::NotPositive);
-    assert_eq!(new(start, finish, Limits { max_acceleration: -2.0, ..limits }).unwrap_err(), Error::NotPositive);
-    assert_eq!(new(start, finish, Limits { max_yaw_rate: 0.0, ..limits }).unwrap_err(), Error::NotPositive);
-    assert_eq!(new(start, finish, Limits { max_yaw_acceleration: f64::NAN, ..limits }).unwrap_err(), Error::NotFinite);
+    // A limit that is not a finite number more than zero is refused by its name and value.
+    let infinite = new(start, finish, Limits { max_speed: f64::INFINITY, ..limits }).unwrap_err();
+    assert_eq!(infinite, Error::Limit { name: "max_speed", value: f64::INFINITY });
+    let none = new(start, finish, Limits { max_speed: 0.0, ..limits }).unwrap_err();
+    assert_eq!(none, Error::Limit { name: "max_speed", value: 0.0 });
+    let negative = new(start, finish, Limits { max_acceleration: -2.0, ..limits }).unwrap_err();
+    assert_eq!(negative, Error::Limit { name: "max_acceleration", value: -2.0 });
+    let none = new(start, finish, Limits { max_yaw_rate: 0.0, ..limits }).unwrap_err();
+    assert_eq!(none, Error::Limit { name: "max_yaw_rate", value: 0.0 });
+    let nan = new(start, finish, Limits { max_yaw_acceleration: f64::NAN, ..limits }).unwrap_err();
+    assert!(matches!(nan, Error::Limit { name: "max_yaw_acceleration", value } if value.is_nan()), "{nan:?}");
     let far = new(at([-f64::MAX, 0.0, 0.0], 0.0), at([f64::MAX, 0.0, 0.0], 0.0), limits);
     assert_eq!(far.unwrap_err(), Error::NotFinite);
     // Two finite headings whose difference is not.
