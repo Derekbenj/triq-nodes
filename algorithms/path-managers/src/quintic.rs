@@ -1,5 +1,5 @@
 //! Rest to rest along a straight line, as ROScopter's path manager flies a leg.
-use crate::pose::{check, check_time};
+use crate::error::{check, check_time};
 use crate::{Error, Pose, nearest_heading};
 use glam::DVec3;
 use triq_message_types::Trajectory;
@@ -24,7 +24,7 @@ impl QuinticLeg {
     /// accelerates no harder than `max_acceleration`.
     pub fn new(start: Pose, finish: Pose, max_speed: f64, max_acceleration: f64) -> Result<Self, Error> {
         check(&start, &finish, &[max_speed, max_acceleration])?;
-        let finish = Pose { yaw: nearest_heading(start.yaw, finish.yaw), ..finish };
+        let finish = Pose { yaw: nearest_heading(start.yaw, finish.yaw)?, ..finish };
         let length = DVec3::from(start.position).distance(DVec3::from(finish.position));
         if length == 0.0 && finish.yaw != start.yaw {
             return Err(Error::NoLength);

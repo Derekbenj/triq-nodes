@@ -1,5 +1,5 @@
 //! A straight line at constant acceleration between two speeds.
-use crate::pose::{check, check_time};
+use crate::error::{check, check_time};
 use crate::{Error, Pose, nearest_heading};
 use glam::DVec3;
 use triq_message_types::Trajectory;
@@ -36,7 +36,7 @@ impl LinearLeg {
         if start_speed < 0.0 || finish_speed < 0.0 {
             return Err(Error::NotPositive);
         }
-        let finish = Pose { yaw: nearest_heading(start.yaw, finish.yaw), ..finish };
+        let finish = Pose { yaw: nearest_heading(start.yaw, finish.yaw)?, ..finish };
         let line = DVec3::from(finish.position) - DVec3::from(start.position);
         let length = line.length();
         if !length.is_finite() {

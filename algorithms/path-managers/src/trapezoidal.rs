@@ -1,5 +1,5 @@
 //! Rest to rest at a speed and an acceleration limit: speed up, cruise, slow down.
-use crate::pose::{check, check_time};
+use crate::error::{check, check_time};
 use crate::{Error, LinearLeg, Pose, nearest_heading};
 use glam::DVec3;
 use triq_message_types::Trajectory;
@@ -27,7 +27,7 @@ impl TrapezoidalLeg {
     /// accelerates no harder than `max_acceleration`.
     pub fn new(start: Pose, finish: Pose, max_speed: f64, max_acceleration: f64) -> Result<Self, Error> {
         check(&start, &finish, &[max_speed, max_acceleration])?;
-        let finish = Pose { yaw: nearest_heading(start.yaw, finish.yaw), ..finish };
+        let finish = Pose { yaw: nearest_heading(start.yaw, finish.yaw)?, ..finish };
         let line = DVec3::from(finish.position) - DVec3::from(start.position);
         let length = line.length();
         if !length.is_finite() {

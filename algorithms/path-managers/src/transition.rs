@@ -1,6 +1,6 @@
 //! From a moving start to rest at a place, as a quintic in Bernstein form.
 use crate::bernstein::{Bernstein, Value};
-use crate::pose::{check, check_time};
+use crate::error::{check, check_time};
 use crate::{Error, Pose, nearest_heading, quintic};
 use glam::DVec3;
 use triq_message_types::Trajectory;
@@ -43,7 +43,7 @@ impl QuinticTransition {
         if start_velocity.length() > max_speed || start_acceleration.length() > max_acceleration {
             return Err(Error::StartBeyondLimits);
         }
-        let finish = Pose { yaw: nearest_heading(start.yaw, finish.yaw), ..finish };
+        let finish = Pose { yaw: nearest_heading(start.yaw, finish.yaw)?, ..finish };
         let line = DVec3::from(finish.position) - DVec3::from(start.position);
         let estimate = quintic::duration(line.length(), max_speed, max_acceleration)
             .max(start_velocity.length() / max_acceleration);

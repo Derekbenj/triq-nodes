@@ -9,7 +9,8 @@
 //!
 //! | File | Leg | What it is |
 //! | --- | --- | --- |
-//! | `pose.rs` | [`Pose`], [`nearest_heading`], [`Error`] | where a leg starts and ends, and the short way to a heading |
+//! | `error.rs` | [`Error`] | what can be wrong with a leg |
+//! | `pose.rs` | [`Pose`], [`nearest_heading`] | where a leg starts and ends, and the short way to a heading |
 //! | `quintic.rs` | [`QuinticLeg`] | rest to rest along a straight line, by ROScopter's smoothstep |
 //! | `linear.rs` | [`LinearLeg`] | a straight line at constant acceleration between two speeds |
 //! | `trapezoidal.rs` | [`TrapezoidalLeg`] | rest to rest at a speed and an acceleration limit: speed up, cruise, slow down |
@@ -18,6 +19,7 @@
 //! | `spline.rs` | [`SplineLeg`], [`SplineLimits`], [`MotionBounds`] | from a moving start to rest through snap, admitted only when its whole curve keeps its limits |
 //! | `profile.rs` | [`Profile`], [`Leg`] | which kind of leg a mission flies, as a setting, and one type that is any kind of leg |
 pub mod bernstein;
+mod error;
 mod linear;
 mod pose;
 mod profile;
@@ -26,8 +28,9 @@ mod spline;
 mod transition;
 mod trapezoidal;
 
+pub use error::Error;
 pub use linear::LinearLeg;
-pub use pose::{Error, Pose, nearest_heading};
+pub use pose::{Pose, nearest_heading};
 pub use profile::{Leg, Profile};
 pub use quintic::QuinticLeg;
 pub use spline::{MotionBounds, SplineLeg, SplineLimits};

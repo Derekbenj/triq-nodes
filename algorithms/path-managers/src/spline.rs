@@ -1,6 +1,6 @@
 //! From a moving start, through snap, to rest at a place: a degree-9 polynomial in Bernstein form.
 use crate::bernstein::{Bernstein, Value};
-use crate::pose::{check, check_time};
+use crate::error::{check, check_time};
 use crate::transition::search;
 use crate::{Error, Pose, nearest_heading, quintic};
 use glam::DVec3;
@@ -127,7 +127,7 @@ impl SplineLeg {
         {
             return Err(Error::StartBeyondLimits);
         }
-        let finish = Pose { yaw: nearest_heading(start.yaw, finish.yaw), ..finish };
+        let finish = Pose { yaw: nearest_heading(start.yaw, finish.yaw)?, ..finish };
         let line = DVec3::from(finish.position) - DVec3::from(start.position);
         let turn = finish.yaw - start.yaw;
         let still = leaving.iter().all(|value| *value == DVec3::ZERO) && turning == [0.0; 2];
