@@ -273,3 +273,9 @@ fn settings_arrive_as_json_and_what_is_left_out_keeps_its_default() {
     let settings: Settings = serde_json::from_str(r#"{ "grip_sideways": 8, "size": [1, 0.5, 0.4] }"#).unwrap();
     assert_eq!(settings, Settings { grip_sideways: 8.0, size: [1.0, 0.5, 0.4], ..Settings::default() });
 }
+
+#[test]
+fn a_misspelled_setting_is_refused_and_not_left_at_its_default() {
+    let reason = serde_json::from_str::<Settings>(r#"{ "grip_sideway": 8 }"#).expect_err("refused").to_string();
+    assert!(reason.contains("grip_sideway"), "{reason}");
+}

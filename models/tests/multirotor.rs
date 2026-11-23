@@ -400,3 +400,16 @@ fn nothing_that_is_not_a_number_reaches_its_rotors_or_the_wrench_it_makes() {
         assert!(made.force.is_finite() && made.torque.is_finite(), "{made:?}");
     }
 }
+
+#[test]
+fn a_misspelled_setting_is_refused_and_not_left_at_its_default() {
+    let reason = serde_json::from_str::<Settings>(r#"{ "mas": 3.5 }"#).expect_err("refused").to_string();
+    assert!(reason.contains("mas"), "{reason}");
+}
+
+#[test]
+fn a_rotor_with_a_misspelled_field_is_refused() {
+    let json = r#"{ "position": [0.2, 0.2, 0], "spin": -1, "spinn": 1 }"#;
+    let reason = serde_json::from_str::<Rotor>(json).expect_err("refused").to_string();
+    assert!(reason.contains("spinn"), "{reason}");
+}

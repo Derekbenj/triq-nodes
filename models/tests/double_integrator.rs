@@ -110,3 +110,9 @@ fn settings_arrive_as_json_and_what_is_left_out_keeps_its_default() {
     let settings: Settings = serde_json::from_str(r#"{ "mass": 2.5 }"#).unwrap();
     assert_eq!(settings, Settings { mass: 2.5, ..Settings::default() });
 }
+
+#[test]
+fn a_misspelled_setting_is_refused_and_not_left_at_its_default() {
+    let reason = serde_json::from_str::<Settings>(r#"{ "mas": 3.5 }"#).expect_err("refused").to_string();
+    assert!(reason.contains("mas"), "{reason}");
+}

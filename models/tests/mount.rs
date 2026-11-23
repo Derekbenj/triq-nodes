@@ -133,3 +133,9 @@ fn a_mount_is_a_setting_in_json_and_what_is_left_out_is_zero() {
     let mount: Mount = serde_json::from_str(r#"{ "position": [0.1, 0, -0.05], "pitch": -0.5 }"#).unwrap();
     assert_eq!(mount, Mount { position: [0.1, 0.0, -0.05], roll: 0.0, pitch: -0.5, yaw: 0.0 });
 }
+
+#[test]
+fn a_misspelled_setting_is_refused_and_not_left_at_its_default() {
+    let reason = serde_json::from_str::<Mount>(r#"{ "pich": 0.5 }"#).expect_err("refused").to_string();
+    assert!(reason.contains("pich"), "{reason}");
+}

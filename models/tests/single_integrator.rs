@@ -68,3 +68,9 @@ fn settings_arrive_as_json() {
     let settings: Settings = serde_json::from_str("{}").unwrap();
     assert_eq!(settings, Settings::default());
 }
+
+#[test]
+fn a_misspelled_setting_is_refused_and_not_left_at_its_default() {
+    let reason = serde_json::from_str::<Settings>(r#"{ "raduis": 0.2 }"#).expect_err("refused").to_string();
+    assert!(reason.contains("raduis"), "{reason}");
+}
