@@ -75,7 +75,7 @@ impl Default for FlatnessSettings {
         Self {
             mass: 3.5,
             gravity: 9.81,
-            position: position::defaults(9.81),
+            position: position::defaults(),
             descent_window: 3.0,
             min_lift: 0.4,
             max_tilt: Some(25f64.to_radians()),

@@ -7,17 +7,13 @@ use triq_message_types::{Motion, Trajectory};
 
 /// flightstack's `FollowerConfig` loops, from north, east and down position to acceleration in
 /// m/s² per m, each held, as the cascade holds its velocity loops, to what the reference
-/// vehicle's limits make level: its 25° of tilt, g·tan 25° either way across, and its throttle
-/// from 0.4 to 0.85 where 0.65 hovers, from 0.31 g up to 0.38 g down.
-pub(crate) fn defaults(gravity: f64) -> [PidGains; 3] {
-    let across = gravity * 25f64.to_radians().tan();
-    let level = |throttle: f64| gravity * (1.0 - throttle / 0.65);
+/// vehicle's limits make level under 9.81 m/s²: its 25° of tilt, 9.81·tan 25° = 4.57 m/s² either
+/// way across, and its throttle from 0.4 to 0.85 where 0.65 hovers, from 9.81·(1 − 0.85/0.65) =
+/// −3.02 to 9.81·(1 − 0.4/0.65) = 3.77 m/s² down. Plain numbers: a follower told another gravity,
+/// or flying a vehicle with other limits, gives its loops its own.
+pub(crate) fn defaults() -> [PidGains; 3] {
     let pid = |kp, ki, kd, min, max| PidGains { kp, ki, kd, tau: 0.05, min: Some(min), max: Some(max) };
-    [
-        pid(1.5, 0.01, 1.0, -across, across),
-        pid(1.5, 0.01, 1.0, -across, across),
-        pid(4.0, 0.05, 3.5, level(0.85), level(0.4)),
-    ]
+    [pid(1.5, 0.01, 1.0, -4.57, 4.57), pid(1.5, 0.01, 1.0, -4.57, 4.57), pid(4.0, 0.05, 3.5, -3.02, 3.77)]
 }
 
 /// Why a vehicle, its position loops and its window make no follower, if they do not.

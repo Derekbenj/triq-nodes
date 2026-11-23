@@ -55,7 +55,7 @@ impl Default for FollowerSettings {
         Self {
             mass: 3.5,
             gravity: 9.81,
-            position: position::defaults(9.81),
+            position: position::defaults(),
             // Held to the cascade's 60°/s of yaw rate.
             yaw: PidGains { kp: 2.0, ki: 0.0, kd: 1.0, tau: 0.05, min: Some(-most), max: Some(most) },
             descent_window: 3.0,
