@@ -3,11 +3,16 @@
 //!
 //! Every loop is inert until a test gives it a gain, and the body and the reference are still
 //! unless a test moves them, so most torques are a gain times an error.
+//!
+//! The error is split: with p = q⁻¹ ⊗ q_t the turn from the body to the target in the body's axes,
+//! and d = p·ẑ the target's down axis in them, p_tilt is the shortest arc from ẑ to d and p_yaw what
+//! is left, a turn about ẑ. The error is −2·(p_tilt.x, p_tilt.y, sign(p_yaw.w)·p_yaw.z). About one
+//! of the body's axes it is −2 sin(φ/2) the short way round, as the whole quaternion's would be.
 use glam::{DMat3, DQuat, DVec3};
 use serde_json::json;
 use std::f64::consts::{FRAC_PI_2, PI, SQRT_2};
-use triq_algorithm_controllers::{PidGains, QuaternionController, QuaternionSettings};
-use triq_message_types::{AttitudeCommand, AttitudeReference, Motion, Wrench};
+use triq_algorithm_controllers::{PidGains, QuaternionController, QuaternionSettings, attitude_reference};
+use triq_message_types::{AttitudeCommand, AttitudeReference, Motion, Trajectory, Wrench};
 
 const DT: f64 = 0.01;
 const OFF: PidGains = PidGains { kp: 0.0, ki: 0.0, kd: 0.0, tau: 0.05, min: None, max: None };
@@ -79,65 +84,88 @@ fn a_small_error_about_each_axis_turns_the_body_back_toward_the_target() {
 
 #[test]
 fn for_a_small_error_it_is_lees_torque_to_first_order() {
-    // 0.01 rad about an axis that is none of the body's, from a target yawed, pitched and rolled.
-    // Lee's error is sin φ about the axis and this one 2 sin(φ/2): they part by φ³/8, a part in
-    // φ²/8 = 1.25e-5 of either.
+    // φ about an axis that is none of the body's, from a target yawed, pitched and rolled. Lee's
+    // error is sin φ about the axis. Split into a tilt and a turn about down, this one is the same
+    // to first order: they part by a few φ², so that a tenth of the turn parts them a hundredth as
+    // much.
     let gains = QuaternionSettings { attitude: [kp(3.0); 3], ..settings() };
     let target = DQuat::from_rotation_z(1.0) * DQuat::from_rotation_y(0.3) * DQuat::from_rotation_x(-0.2);
     let axis = DVec3::new(1.0, 2.0, -2.0) / 3.0;
-    let body = target * DQuat::from_axis_angle(axis, 0.01);
-    let ours = torque(&step(gains, &at(body), &command(target, 10.0)));
-    let lees = -3.0 * lee(target, body);
-    assert_near(lees, -3.0 * 0.01f64.sin() * axis, 1e-14);
-    assert!((ours - lees).length() <= 2e-5 * lees.length(), "{ours} against Lee's {lees}");
-    assert_near(ours, -3.0 * 2.0 * 0.005f64.sin() * axis, 1e-14);
+    let apart = |angle: f64| {
+        let body = target * DQuat::from_axis_angle(axis, angle);
+        let lees = -3.0 * lee(target, body);
+        assert_near(lees, -3.0 * angle.sin() * axis, 1e-14);
+        (torque(&step(gains.clone(), &at(body), &command(target, 10.0))) - lees).length()
+    };
+    let (near, nearer) = (apart(0.01), apart(0.001));
+    assert!(near < 3e-4 && nearer < 3e-6, "{near} and {nearer}");
 }
 
 #[test]
 fn at_179_degrees_it_turns_hard_where_lees_error_is_nearly_none() {
-    // Lee's error, sin 179° = 0.0175 about the axis, would turn the body back at a hundredth of
-    // the strength this one does, 2 sin 89.5° = 1.99992.
+    // Tilted 179° about the front, or turned 179° about down: Lee's error, sin 179° = 0.0175 about
+    // the axis, would turn the body back at a hundredth of the strength this one does,
+    // 2 sin 89.5° = 1.99992.
     let gains = QuaternionSettings { attitude: [kp(1.0); 3], ..settings() };
-    let axis = DVec3::new(2.0, -1.0, 2.0) / 3.0;
-    let body = DQuat::from_axis_angle(axis, 179f64.to_radians());
-    let ours = torque(&step(gains, &at(body), &command(DQuat::IDENTITY, 10.0)));
-    assert_near(ours, -2.0 * 89.5f64.to_radians().sin() * axis, 1e-12);
-    assert_near(lee(DQuat::IDENTITY, body), 179f64.to_radians().sin() * axis, 1e-12);
-    assert!(lee(DQuat::IDENTITY, body).length() < 0.018);
+    for axis in [DVec3::X, DVec3::Z] {
+        let body = DQuat::from_axis_angle(axis, 179f64.to_radians());
+        let ours = torque(&step(gains.clone(), &at(body), &command(DQuat::IDENTITY, 10.0)));
+        assert_near(ours, -2.0 * 89.5f64.to_radians().sin() * axis, 1e-12);
+        assert_near(lee(DQuat::IDENTITY, body), 179f64.to_radians().sin() * axis, 1e-12);
+    }
 }
 
 #[test]
 fn past_a_half_turn_it_turns_the_short_way() {
     // 181° about the front one way is 179° the other: the body is turned back the other way.
+    // And so about down.
     let gains = QuaternionSettings { attitude: [kp(1.0); 3], ..settings() };
-    let body = DQuat::from_rotation_x(181f64.to_radians());
-    let ours = torque(&step(gains, &at(body), &command(DQuat::IDENTITY, 10.0)));
-    assert_near(ours, 2.0 * 89.5f64.to_radians().sin() * DVec3::X, 1e-12);
+    for axis in [DVec3::X, DVec3::Z] {
+        let body = DQuat::from_axis_angle(axis, 181f64.to_radians());
+        let ours = torque(&step(gains.clone(), &at(body), &command(DQuat::IDENTITY, 10.0)));
+        assert_near(ours, 2.0 * 89.5f64.to_radians().sin() * axis, 1e-12);
+    }
 }
 
 #[test]
-fn at_exactly_a_half_turn_it_turns_all_it_can_about_the_axis_the_quaternion_has() {
-    // Both ways round are as short. A quaternion of (1, 0, 0, 0) is a half turn about the front:
-    // the error is 2 about the front, the most there is, and its sign is the quaternion's.
+fn the_tilt_is_turned_back_the_same_way_however_far_the_heading_is_off() {
+    // Rolled 30° and turned 170°, or 190°, about down from a level target. The turn about down
+    // goes the short way, which changes at a half turn; the tilt is turned back the same way in
+    // both, by 2 sin 15°. Taken whole, the quaternion's w, cos(β/2)·cos(α/2), changes sign
+    // between the two, and the roll would be pushed the wrong way in one of them.
+    let gains = QuaternionSettings { attitude: [kp(1.0); 3], ..settings() };
+    for (turned, about_down) in [(170.0f64, -1.0), (190.0, 1.0)] {
+        let body = DQuat::from_rotation_z(turned.to_radians()) * DQuat::from_rotation_x(30f64.to_radians());
+        let ours = torque(&step(gains.clone(), &at(body), &command(DQuat::IDENTITY, 10.0)));
+        let expected = DVec3::new(-2.0 * 15f64.to_radians().sin(), 0.0, about_down * 2.0 * 85f64.to_radians().sin());
+        assert_near(ours, expected, 1e-12);
+    }
+}
+
+#[test]
+fn at_exactly_a_half_turn_of_tilt_it_turns_back_about_its_front_whatever_the_quaternions_sign() {
+    // Upside down, every level axis is the shortest way back: it takes its own front. The error
+    // is 2 about it, the most there is, and a quaternion of either sign gives the same torque.
     let gains = QuaternionSettings { attitude: [kp(1.0); 3], ..settings() };
     let half = |x: f64| Motion { attitude: [x, 0.0, 0.0, 0.0], ..Motion::ORIGIN };
-    assert_eq!(step(gains.clone(), &half(1.0), &command(DQuat::IDENTITY, 10.0)).torque, [-2.0, 0.0, 0.0]);
+    assert_eq!(step(gains.clone(), &half(1.0), &command(DQuat::IDENTITY, 10.0)).torque, [2.0, 0.0, 0.0]);
     assert_eq!(step(gains, &half(-1.0), &command(DQuat::IDENTITY, 10.0)).torque, [2.0, 0.0, 0.0]);
 }
 
 #[test]
 fn pitched_straight_up_it_still_turns_to_a_target_yawed_and_rolled() {
-    // A body pitched a quarter turn up, facing north, and a target level and facing east. The turn
-    // from the target to the body, Rz(−90°)·Ry(90°), is the quaternion with w = 1/2 and
-    // (x, y, z) = (1/2, 1/2, −1/2): a third of a turn about (1, 1, −1)/√3. The error is
-    // (1, 1, −1).
+    // A body pitched a quarter turn up, facing north, and a target level and facing east. In the
+    // body's axes the target's down axis is (−1, 0, 0): the shortest arc to it from the body's
+    // down is a quarter turn about −y, p_tilt = (0, −1/√2, 0, 1/√2), and what is left of
+    // p = Ry(−90°)·Rz(90°) = (−½, −½, ½, ½) is a quarter turn about down, p_yaw = (0, 0, 1/√2, 1/√2).
+    // The error is (0, √2, −√2): pitch the nose down a quarter turn, and turn right a quarter.
     let gains = QuaternionSettings { attitude: [kp(1.0); 3], ..settings() };
     let up = DQuat::from_rotation_y(FRAC_PI_2);
     let east = DQuat::from_rotation_z(FRAC_PI_2);
-    assert_near(torque(&step(gains.clone(), &at(up), &command(east, 10.0))), DVec3::new(-1.0, -1.0, 1.0), 1e-14);
+    assert_near(torque(&step(gains.clone(), &at(up), &command(east, 10.0))), DVec3::new(0.0, -SQRT_2, SQRT_2), 1e-14);
     // The same target rolled a quarter turn to the right has its down axis to the north and its
     // right axis down; the body's down is to the north too, and its front up. The turn between
-    // is a quarter turn about down, w = −z = 1/√2: an error of −√2 about down.
+    // is a quarter turn about down alone, and its error √2 about it.
     let rolled = east * DQuat::from_rotation_x(FRAC_PI_2);
     assert_near(torque(&step(gains, &at(up), &command(rolled, 10.0))), DVec3::new(0.0, 0.0, SQRT_2), 1e-14);
 }
@@ -154,6 +182,27 @@ fn the_damping_is_of_the_rate_error_so_the_motion_asked_for_is_not_held_back() {
     // turning, ω × Jω, is nothing about one axis of a diagonal inertia.
     let turning = Motion { rates: [0.0, 0.0, 0.5], ..at(DQuat::IDENTITY) };
     assert_near(torque(&step(gains, &turning, &asked)), DVec3::ZERO, 1e-15);
+}
+
+#[test]
+fn the_references_rates_are_carried_into_the_bodys_axes_with_the_reference_not_the_target() {
+    // The body, the reference and the target each face their own way, and the body and the
+    // reference turn. Damping alone, 2 N m per rad/s, works on ω − R⁻¹R_d ω_d, worked out here
+    // with rotation matrices; what is fed forward, with no angular acceleration asked, is
+    // ω × Jω − J(ω × ω_r).
+    let gains = QuaternionSettings { attitude: [PidGains { kd: 2.0, ..OFF }; 3], inertia: COUPLED, ..settings() };
+    let body = DQuat::from_rotation_z(0.4) * DQuat::from_rotation_x(0.3);
+    let reference = DQuat::from_rotation_y(-0.5) * DQuat::from_rotation_z(-1.0);
+    let target = DQuat::from_rotation_x(0.2);
+    let (rates, reference_rates) = (DVec3::new(0.1, 0.2, -0.3), DVec3::new(0.3, -0.6, 0.9));
+    let mut asked = command(target, 10.0);
+    asked.reference.attitude = reference.to_array();
+    asked.reference.rates = reference_rates.to_array();
+    let carried = DMat3::from_quat(body).transpose() * DMat3::from_quat(reference) * reference_rates;
+    let inertia = DMat3::from_cols_array_2d(&COUPLED).transpose();
+    let expected = -2.0 * (rates - carried) + rates.cross(inertia * rates) - inertia * rates.cross(carried);
+    let motion = Motion { rates: rates.to_array(), ..at(body) };
+    assert_near(torque(&step(gains, &motion, &asked)), expected, 1e-14);
 }
 
 /// A rigid body's inertia with products of inertia, as a body that is not symmetric has.
@@ -218,16 +267,42 @@ fn a_target_tilted_past_the_limit_is_turned_toward_level_keeping_its_heading_and
 
 #[test]
 fn a_target_upside_down_is_turned_back_about_its_front_to_the_limit() {
-    // Rolled a half turn, its front is north: turned back about it to 25° of level either way, a
-    // level body is 25° from it about the front and no other axis.
+    // Facing 0.7 rad and rolled a half turn: turned back about its own front to 25° of level
+    // either way, a level body facing 0.7 rad is 25° from it about the front and no other axis.
     let gains = QuaternionSettings { attitude: [kp(1.0); 3], max_tilt: Some(25f64.to_radians()), ..settings() };
-    let upside_down = DQuat::from_array([1.0, 0.0, 0.0, 0.0]);
-    let wrench = step(gains, &at(DQuat::IDENTITY), &command(upside_down, 40.0));
+    let upside_down = DQuat::from_rotation_z(0.7) * DQuat::from_array([1.0, 0.0, 0.0, 0.0]);
+    let wrench = step(gains, &at(DQuat::from_rotation_z(0.7)), &command(upside_down, 40.0));
     let error = 2.0 * 12.5f64.to_radians().sin();
     assert!((wrench.torque[0].abs() - error).abs() < 1e-12, "{:?}", wrench.torque);
-    assert_eq!(&wrench.torque[1..], [0.0, 0.0]);
+    assert!(wrench.torque[1].abs() < 1e-12 && wrench.torque[2].abs() < 1e-12, "{:?}", wrench.torque);
     // Asked to push down, it gets no thrust: none of a downward push can be kept at 25°.
     assert_eq!(wrench.force, [0.0; 3]);
+}
+
+#[test]
+fn the_tilt_limit_keeps_the_turn_about_down_not_the_heading_a_flatness_target_was_built_for() {
+    // Targets built by the flatness follower facing north, their thrust leaning 45° off north by
+    // 30°, 45° and 60°, each turned back to 25° about the level axis square to its tilt. The
+    // limit keeps what is left once the tilt is taken off the shortest way, the turn about down:
+    // a body there has nothing to turn to. The heading the flatness follower would need to build
+    // that attitude is off north, by 1.30°, 7.04° and 16.11° (worked out by the same
+    // construction in a separate script). The flatness follower's own limit keeps the heading.
+    let gains = QuaternionSettings { attitude: [kp(1.0); 3], max_tilt: Some(25f64.to_radians()), ..settings() };
+    for (tilt, off) in [(30.0f64, 1.30f64), (45.0, 7.04), (60.0, 16.11)] {
+        let (tilt, lean) = (tilt.to_radians(), 45f64.to_radians());
+        let down = DVec3::new(tilt.sin() * lean.cos(), tilt.sin() * lean.sin(), tilt.cos());
+        let force = down * (9.81 / tilt.cos());
+        let leaning = Trajectory { acceleration: (9.81 * DVec3::Z - force).to_array(), ..Trajectory::default() };
+        let target = DQuat::from_array(attitude_reference(&leaning, 3.5, 9.81).unwrap().attitude);
+        let turned = DQuat::from_axis_angle(down.cross(DVec3::Z).normalize(), tilt - 25f64.to_radians()) * target;
+        let wrench = step(gains.clone(), &at(turned), &command(target, 40.0));
+        assert_near(torque(&wrench), DVec3::ZERO, 1e-12);
+        // The level direction whose part square to the turned down axis is the turned front.
+        let (front, down) = (turned * DVec3::X, turned * DVec3::Z);
+        let heading = front - front.z / down.z * down;
+        let heading = heading.y.atan2(heading.x).to_degrees();
+        assert!((heading.abs() - off).abs() < 0.01, "tilted {tilt}: the heading is {heading}°");
+    }
 }
 
 #[test]
@@ -277,23 +352,53 @@ fn the_torque_is_limited_about_each_axis() {
 #[test]
 fn a_torque_past_the_limit_is_not_learned_by_the_loop_that_asks_for_it() {
     // Loops that may ask for 10 N m, on a body given 0.4, 0.1 and 0.2 about its front, right and
-    // down. Held 1.2 rad from the target, about an axis equally far from each of the body's, the
-    // error about each is 2 sin 0.6 / √3 = 0.65: at 1 N m per unit of it, and as much again each
-    // second, for twenty seconds, each loop asks for more than it is given.
+    // down. Held 1.2 rad from the target about each axis in turn, the error about it is
+    // 2 sin 0.6 = 1.13: at 1 N m per unit of it, and as much again each second, for twenty
+    // seconds, the loop asks for more than it is given.
     let learning = PidGains { kp: 1.0, ki: 1.0, kd: 0.0, tau: 0.05, min: Some(-10.0), max: Some(10.0) };
-    let limit = [0.4, 0.1, 0.2];
-    let mut controller =
-        QuaternionController::new(QuaternionSettings { attitude: [learning; 3], max_torque: limit, ..settings() })
-            .unwrap();
-    let away = at(DQuat::from_scaled_axis(DVec3::splat(-1.2 / 3f64.sqrt())));
-    for _ in 0..2000 {
-        assert_eq!(controller.step(&away, &command(DQuat::IDENTITY, 10.0), DT).unwrap().torque, limit);
+    let limit = DVec3::new(0.4, 0.1, 0.2);
+    for axis in [DVec3::X, DVec3::Y, DVec3::Z] {
+        let held = QuaternionSettings { attitude: [learning; 3], max_torque: limit.to_array(), ..settings() };
+        let mut controller = QuaternionController::new(held).unwrap();
+        let away = at(DQuat::from_axis_angle(axis, -1.2));
+        for _ in 0..2000 {
+            let wrench = controller.step(&away, &command(DQuat::IDENTITY, 10.0), DT).unwrap();
+            assert_near(torque(&wrench), limit * axis, 1e-15);
+        }
+        // On the target, it lets go at once: what is left is the half trapezoid down from the
+        // error it had, 0.005 of it. Twenty seconds learned would be 40 times it.
+        let wrench = controller.step(&at(DQuat::IDENTITY), &command(DQuat::IDENTITY, 10.0), DT).unwrap();
+        assert_near(torque(&wrench), 0.005 * 2.0 * 0.6f64.sin() * axis, 1e-12);
     }
-    // On the target, each lets go at once: what is left is the half trapezoid down from the
-    // error it had, 0.005 of it. Twenty seconds learned would be 40 times it.
-    let error = 2.0 * 0.6f64.sin() / 3f64.sqrt();
+}
+
+#[test]
+fn a_loop_has_the_room_left_by_what_is_fed_forward_and_learns_nothing_past_it() {
+    // 1 N m about the front, 0.4 of it asked by the reference's angular acceleration, 4 rad/s² on
+    // 0.1 kg m². Held 1.2 rad off, a loop that only integrates, 1 per unit each second, rises to
+    // the 0.6 left and no further. With what is fed forward gone and the body on the target, it
+    // asks for what it learned, the 0.6 and the half trapezoid down, 0.005 · 1.13. Had it learned
+    // up to its own limit of 1 N m it would ask for all of it.
+    let learning = PidGains { ki: 1.0, ..OFF };
+    let held = QuaternionSettings { attitude: [learning, OFF, OFF], max_torque: [1.0, 100.0, 100.0], ..settings() };
+    let mut controller = QuaternionController::new(held).unwrap();
+    let mut asked = command(DQuat::IDENTITY, 10.0);
+    asked.reference.angular_acceleration = [4.0, 0.0, 0.0];
+    let away = at(DQuat::from_rotation_x(-1.2));
+    for _ in 0..2000 {
+        let wrench = controller.step(&away, &asked, DT).unwrap();
+        assert!(wrench.torque[0] <= 1.0 + 1e-12, "{:?}", wrench.torque);
+    }
     let wrench = controller.step(&at(DQuat::IDENTITY), &command(DQuat::IDENTITY, 10.0), DT).unwrap();
-    assert_near(torque(&wrench), DVec3::splat(0.005 * error), 1e-12);
+    let left = wrench.torque[0] - 0.005 * 2.0 * 0.6f64.sin();
+    assert!(left > 0.6 - 0.012 && left <= 0.6 + 1e-12, "it learned {left} N m");
+    // What is fed forward past the limit is held to it first, and the loop still has its room:
+    // asked for 20 rad/s², 2 N m, and by the loop for −0.5 N m, it sends 1 − 0.5.
+    let pushed = QuaternionSettings { attitude: [kp(1.0), OFF, OFF], max_torque: [1.0, 100.0, 100.0], ..settings() };
+    let mut asked = command(DQuat::IDENTITY, 10.0);
+    asked.reference.angular_acceleration = [20.0, 0.0, 0.0];
+    let half = DQuat::from_rotation_x(2.0 * 0.25f64.asin());
+    assert_near(torque(&step(pushed, &at(half), &asked)), DVec3::new(0.5, 0.0, 0.0), 1e-12);
 }
 
 #[test]
@@ -395,14 +500,22 @@ fn a_reset_controller_steps_as_a_new_one_does() {
 
 #[test]
 fn the_defaults_are_for_the_reference_vehicle() {
-    // flightstack's ControllerConfig: its attitude loops, 10 N m about each axis, a throttle of
-    // 0.4 to 0.85 where 0.65 hovers the 3.5 kg vehicle, and 25° of tilt.
+    // flightstack's ControllerConfig: its attitude loops, 10 N m about the front and the right, a
+    // throttle of 0.4 to 0.85 where 0.65 hovers the 3.5 kg vehicle, and 25° of tilt. About down,
+    // 0.39 N m, a little under what the reference quad makes without raising its thrust at the
+    // least thrust this sends, κ·T = (k_Q/k_T)·min_thrust = 0.0187 m · 21.1 N = 0.395 N m.
     let defaults = QuaternionSettings::default();
     assert_eq!(defaults.inertia, [[0.08, 0.0, 0.0], [0.0, 0.08, 0.0], [0.0, 0.0, 0.12]]);
-    let loop_ = |kp, ki, kd| PidGains { kp, ki, kd, tau: 0.05, min: Some(-10.0), max: Some(10.0) };
-    assert_eq!(defaults.attitude, [loop_(5.0, 0.0, 0.8), loop_(5.0, 0.0, 0.8), loop_(2.0, 0.002, 1.0)]);
-    assert_eq!(defaults.max_torque, [10.0; 3]);
+    let loop_ = |kp, ki, kd, most: f64| PidGains { kp, ki, kd, tau: 0.05, min: Some(-most), max: Some(most) };
+    assert_eq!(
+        defaults.attitude,
+        [loop_(5.0, 0.0, 0.8, 10.0), loop_(5.0, 0.0, 0.8, 10.0), loop_(2.0, 0.002, 1.0, 0.39)]
+    );
+    assert_eq!(defaults.max_torque, [10.0, 10.0, 0.39]);
     let weight = 3.5 * 9.81;
+    let kappa = 1.0676952664346183e-6 / 5.707498068750692e-5;
+    let least = kappa * defaults.min_thrust;
+    assert!(defaults.max_torque[2] < least && least < 0.4, "{least}");
     assert!((defaults.min_thrust - weight * 0.4 / 0.65).abs() < 1e-12);
     assert!((defaults.max_thrust - weight * 0.85 / 0.65).abs() < 1e-12);
     assert_eq!(defaults.max_tilt, Some(25f64.to_radians()));
@@ -440,6 +553,8 @@ fn settings_that_make_no_controller_are_refused_by_name() {
             QuaternionSettings { inertia: [[0.08, 0.0, 0.0], [0.0, 0.08, 0.0], [0.0, 0.0, f64::NAN]], ..fine() },
             "inertia",
         ),
+        // Its determinant is more than 0, and it is no inertia.
+        (QuaternionSettings { inertia: [[-0.08, 0.0, 0.0], [0.0, -0.08, 0.0], [0.0, 0.0, 0.12]], ..fine() }, "inertia"),
         (QuaternionSettings { max_torque: [1.0, 0.0, 1.0], ..fine() }, "max_torque"),
         (QuaternionSettings { max_torque: [1.0, 1.0, f64::INFINITY], ..fine() }, "max_torque"),
         (QuaternionSettings { min_thrust: -1.0, ..fine() }, "min_thrust"),

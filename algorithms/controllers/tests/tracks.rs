@@ -353,24 +353,50 @@ fn the_quaternion_track_recovers_from_upside_down() {
 
 #[test]
 fn the_quaternion_track_recovers_from_a_tumble_at_720_degrees_a_second() {
-    // Level 20 m up and turning at 4π rad/s about (1, 2, −2)/3. Damping at the most torque
-    // stops the roll and pitch in a tenth of a second; the 8.4 rad/s about down only the rotors'
-    // reaction torque stops, at most 1.3 N m on 0.12 kg m², in about a second. While it turns
-    // the error about down passes a half turn, where the error the short way round turns over
-    // whole, and the body tilts past 90° before it is level (see the README).
-    let spin = (DVec3::new(1.0, 2.0, -2.0) / 3.0 * 4.0 * PI).to_array();
-    let mut vehicle = Vehicle::at([0.0, 0.0, -20.0], [0.0; 3], DQuat::IDENTITY, spin);
-    let flight = fly(flat().as_mut(), &mut vehicle, &hold([0.0, 0.0, -20.0]), 15.0);
-    let far = farthest(flight.iter().map(Moment::off));
-    assert!(far < 4.0, "it went {far} m");
-    for moment in after(&flight, 2.5) {
-        assert!(moment.body.rates.length() < 0.5, "at {} s: {} rad/s", moment.time, moment.body.rates);
+    // Level 20 m up and turning at 4π rad/s about (1, 2, −2)/3, or about (1, 0, 1)/√2. Roll and
+    // pitch, 9.4 and 8.9 rad/s, the most torque, 10 N m on 0.08 kg m², stops in under a tenth of a
+    // second and some 0.35 rad. The turn about down, 8.4 and 8.9 rad/s, it stops at 0.39 N m on
+    // 0.12 kg m², 3.25 rad/s², in under 3 s; meanwhile the tilt is turned back the same way
+    // however the heading turns under it, and the body tilts 35° at most. The 0.39 N m about down
+    // raises no thrust, and what the roll and pitch take at the least thrust lifts it half a metre.
+    for axis in [DVec3::new(1.0, 2.0, -2.0) / 3.0, DVec3::new(1.0, 0.0, 1.0).normalize()] {
+        let spin = (axis * 4.0 * PI).to_array();
+        let mut vehicle = Vehicle::at([0.0, 0.0, -20.0], [0.0; 3], DQuat::IDENTITY, spin);
+        let flight = fly(flat().as_mut(), &mut vehicle, &hold([0.0, 0.0, -20.0]), 15.0);
+        let most = farthest(flight.iter().map(Moment::tilt)).to_degrees();
+        assert!(most < 40.0, "turning about {axis} it tilted {most}°");
+        let climbed = farthest(flight.iter().map(|moment| -20.0 - moment.body.position.z));
+        assert!(climbed < 1.0, "turning about {axis} it climbed {climbed} m");
+        let far = farthest(flight.iter().map(Moment::off));
+        assert!(far < 1.5, "turning about {axis} it went {far} m");
+        for moment in after(&flight, 2.0) {
+            assert!(moment.tilt() < 0.1, "at {} s it is tilted {} rad", moment.time, moment.tilt());
+        }
+        for moment in after(&flight, 4.0) {
+            assert!(moment.body.rates.length() < 0.5, "at {} s: {} rad/s", moment.time, moment.body.rates);
+        }
+        for moment in after(&flight, 10.0) {
+            assert!(moment.off() < 0.05, "at {} s: {}", moment.time, moment.body.position);
+        }
     }
-    for moment in after(&flight, 5.0) {
-        assert!(moment.tilt() < 0.1, "at {} s it is tilted {} rad", moment.time, moment.tilt());
-    }
-    for moment in after(&flight, 10.0) {
-        assert!(moment.off() < 0.05, "at {} s: {}", moment.time, moment.body.position);
+}
+
+#[test]
+fn each_track_turns_a_half_turn_in_place_without_climbing() {
+    // Hovering and asked to face south. Neither asks for more torque about down than the rotors
+    // make at the thrust they have, so none of the thrust is traded for it: the height is held
+    // to a centimetre. Asked for 10 N m about down, the allocation would raise the thrust to make
+    // what it can of it, and the body would climb.
+    let south = |_| Trajectory { position: [0.0, 0.0, -10.0], yaw: PI, ..Trajectory::default() };
+    for (name, mut track) in tracks() {
+        let mut vehicle = Vehicle::at([0.0, 0.0, -10.0], [0.0; 3], DQuat::IDENTITY, [0.0; 3]);
+        let flight = fly(track.as_mut(), &mut vehicle, &south, 12.0);
+        let off = farthest(flight.iter().map(Moment::off));
+        assert!(off < 0.01, "{name} went {off} m");
+        // The cascade turns at its most 60°/s, the quaternion controller at its most torque.
+        for moment in after(&flight, 8.0) {
+            assert!(moment.heading_off().abs() < 0.01, "{name} at {} s: {} rad", moment.time, moment.heading_off());
+        }
     }
 }
 
