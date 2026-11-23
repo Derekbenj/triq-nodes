@@ -1,4 +1,8 @@
 //! A magnetometer: the earth's magnetic field along its mount's axes.
+mod node;
+
+pub use node::{MagnetometerNode, MagnetometerPorts};
+
 use crate::noise::{GaussMarkov, Process, Stream};
 use crate::riding::{Clock, check_riding, more_than_zero, not_negative, ride};
 use glam::{DQuat, DVec3};

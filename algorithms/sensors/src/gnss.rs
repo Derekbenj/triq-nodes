@@ -1,4 +1,8 @@
 //! A satellite receiver: where its mount is on the earth, and how fast it goes over it.
+mod node;
+
+pub use node::{GnssNode, GnssPorts};
+
 use crate::noise::{GaussMarkov, Process, Stream, WhiteNoise};
 use crate::riding::{Clock, SLACK, check_riding, more_than_zero, not_negative, ride};
 use glam::DVec3;

@@ -1,4 +1,8 @@
 //! A barometer: the pressure of the standard air at its mount's altitude, and its temperature.
+mod node;
+
+pub use node::{BarometerNode, BarometerPorts};
+
 use crate::noise::{Process, RandomWalk, Stream, WhiteNoise, constant_bias};
 use crate::riding::{Clock, check_riding, not_negative, ride};
 use serde::{Deserialize, Serialize};

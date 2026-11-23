@@ -1,4 +1,8 @@
 //! An inertial measurement unit: an accelerometer and a gyroscope on three axes, the mount's.
+mod node;
+
+pub use node::{ImuNode, ImuPorts};
+
 use crate::noise::{Process, RandomWalk, Stream, WhiteNoise, constant_bias};
 use crate::riding::{Clock, check_riding, not_negative, ride};
 use glam::DVec3;
