@@ -1,0 +1,193 @@
+//! A fixed-wing aircraft: a rigid body pushed by the air and by its propeller, as Beard and
+//! McLain model it ("Small Unmanned Aircraft", chapter 4) and ROSflight's simulator implements
+//! it.
+//!
+//! The air's force and moment are in `aerodynamics.rs`, the motor and propeller in
+//! `propeller.rs`, and what holds it in straight and level flight in `trim.rs`. The air is still.
+pub mod aerodynamics;
+
+pub use aerodynamics::{Deflections, Drag, Lateral, Longitudinal};
+
+use crate::{Blueprint, FRICTION, Freedom, Shape, not_negative, positive};
+use glam::DMat3;
+use serde::{Deserialize, Serialize};
+
+/// A fixed wing's settings. The default is ROSflight's Anaconda, `anaconda_dynamics.yaml`; what
+/// is not from it says so.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Settings {
+    /// Kilograms.
+    pub mass: f64,
+    /// The inertia tensor about the centre of mass along the body's axes, in kilogram square
+    /// metres, row by row. Its products are the tensor's own: the book's Jxz = ∫ x z dm enters
+    /// it as −Jxz.
+    pub inertia: [[f64; 3]; 3],
+    /// Kilograms a cubic metre.
+    pub air_density: f64,
+    /// Square metres: S.
+    pub wing_area: f64,
+    /// Metres from tip to tip: b.
+    pub wing_span: f64,
+    /// Metres from front to back: c.
+    pub wing_chord: f64,
+    /// Radians: the angle of attack α₀ either way past which the flow leaves the wing, and its
+    /// lift gives way to a flat plate's.
+    pub stall_angle: f64,
+    /// Per radian: the book's M, how sharply it stalls.
+    pub stall_sharpness: f64,
+    pub lift: Longitudinal,
+    pub drag: Drag,
+    /// The pitching moment.
+    pub pitch: Longitudinal,
+    pub side: Lateral,
+    pub roll: Lateral,
+    pub yaw: Lateral,
+    /// Metres.
+    pub propeller_diameter: f64,
+    /// C_T0, C_T1 and C_T2: the propeller's thrust coefficient at the advance ratio J is
+    /// C_T0 + C_T1 J + C_T2 J².
+    pub thrust_coefficients: [f64; 3],
+    /// C_Q0, C_Q1 and C_Q2, for its torque coefficient in the same way.
+    pub torque_coefficients: [f64; 3],
+    /// Volts: what the motor is given at a throttle of 1.
+    pub battery_voltage: f64,
+    /// Ohms: the motor's.
+    pub motor_resistance: f64,
+    /// Amperes: what the motor draws turning nothing.
+    pub no_load_current: f64,
+    /// K_Q, newton metres an ampere: the motor's torque for its current, and in SI units also
+    /// its back EMF in volts for its speed in radians a second.
+    pub motor_constant: f64,
+    /// Radians: how far each surface turns at a command of 1 either way.
+    pub max_aileron: f64,
+    pub max_elevator: f64,
+    pub max_rudder: f64,
+    /// Seconds: each surface closes on where it is told to be at the difference over this.
+    pub servo_time_constant: f64,
+    /// Metres from end to end, and metres thick: it collides as a capsule this size along its
+    /// front.
+    pub length: f64,
+    pub radius: f64,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        // The yaml's Jx, Jy, Jz and Jxz, in the book's terms.
+        let (jx, jy, jz, jxz) = (0.24855, 0.3784, 0.618, 0.06);
+        let lateral = |zero, sideslip, roll_rate, yaw_rate, aileron, rudder| Lateral {
+            zero,
+            sideslip,
+            roll_rate,
+            yaw_rate,
+            aileron,
+            rudder,
+        };
+        let most = 40f64.to_radians();
+        Self {
+            mass: 4.5,
+            inertia: [[jx, 0.0, -jxz], [0.0, jy, 0.0], [-jxz, 0.0, jz]],
+            air_density: 1.2682,
+            wing_area: 0.52,
+            wing_span: 2.08,
+            wing_chord: 0.235,
+            // Chosen here: the yaml's 3° is no stall angle, and the reference blends nothing.
+            // Its most lift is then 1.29, at 8.5°: what a cambered wing of this size makes at
+            // its Reynolds number of about 3 · 10⁵. See the crate's README.
+            stall_angle: 0.18,
+            stall_sharpness: 100.0,
+            lift: Longitudinal { zero: 0.506, alpha: 5.61, pitch_rate: 7.95, elevator: 0.13 },
+            // The yaml's C_D_p, which the reference reads as its parasitic drag, and the 0.9 that
+            // the reference writes into its drag as the Oswald factor.
+            drag: Drag { parasitic: 0.043, oswald_efficiency: 0.9, pitch_rate: 0.0, elevator: 0.0135 },
+            pitch: Longitudinal { zero: 0.135, alpha: -2.74, pitch_rate: -38.21, elevator: -0.99 },
+            side: lateral(0.0, -0.98, 0.0, 0.0, 0.075, 0.19),
+            roll: lateral(0.0, -0.13, -0.51, 0.25, 0.17, 0.0024),
+            yaw: lateral(0.0, 0.1301, -0.0364, -0.1541, -0.011, -0.069),
+            propeller_diameter: 0.381,
+            thrust_coefficients: [0.06288743, -0.02704452, -0.31320732],
+            torque_coefficients: [0.00614891, -0.0106795, -0.011779],
+            battery_voltage: 24.0,
+            motor_resistance: 0.042,
+            no_load_current: 1.5,
+            motor_constant: 0.01705,
+            max_aileron: most,
+            max_elevator: most,
+            max_rudder: most,
+            servo_time_constant: 0.01,
+            // Chosen here, as the reference has no shape: about its fuselage.
+            length: 1.2,
+            radius: 0.1,
+        }
+    }
+}
+
+/// What a fixed wing remembers from one step to the next: where its surfaces are.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct State {
+    pub surfaces: Deflections,
+}
+
+impl State {
+    /// A fixed wing with its surfaces centred, or why these settings cannot be one: the reasons
+    /// `blueprint` gives.
+    pub fn new(settings: &Settings) -> Result<Self, String> {
+        blueprint(settings)?;
+        Ok(Self::default())
+    }
+}
+
+/// What a fixed wing is, or why these settings cannot be one.
+pub fn blueprint(settings: &Settings) -> Result<Blueprint, String> {
+    for (name, value) in [
+        ("air_density", settings.air_density),
+        ("wing_area", settings.wing_area),
+        ("wing_span", settings.wing_span),
+        ("wing_chord", settings.wing_chord),
+        ("stall_angle", settings.stall_angle),
+        ("stall_sharpness", settings.stall_sharpness),
+        ("the drag's oswald_efficiency", settings.drag.oswald_efficiency),
+        ("propeller_diameter", settings.propeller_diameter),
+        // The motor's speed is a root of a quadratic whose first coefficient goes with this.
+        ("the first of the torque_coefficients", settings.torque_coefficients[0]),
+        ("battery_voltage", settings.battery_voltage),
+        ("motor_resistance", settings.motor_resistance),
+        ("motor_constant", settings.motor_constant),
+        ("max_aileron", settings.max_aileron),
+        ("max_elevator", settings.max_elevator),
+        ("max_rudder", settings.max_rudder),
+        ("servo_time_constant", settings.servo_time_constant),
+        ("radius", settings.radius),
+    ] {
+        positive(name, value)?;
+    }
+    not_negative("no_load_current", settings.no_load_current)?;
+    for (name, parts) in [
+        ("lift", &settings.lift.parts()[..]),
+        ("drag", &settings.drag.parts()),
+        ("pitch", &settings.pitch.parts()),
+        ("side", &settings.side.parts()),
+        ("roll", &settings.roll.parts()),
+        ("yaw", &settings.yaw.parts()),
+        ("thrust_coefficients", &settings.thrust_coefficients),
+        ("torque_coefficients", &settings.torque_coefficients),
+    ] {
+        if !parts.iter().all(|part| part.is_finite()) {
+            return Err(format!("the {name} coefficients {parts:?} must all be numbers"));
+        }
+    }
+    let (length, radius) = (settings.length, settings.radius);
+    if !(length >= 2.0 * radius && length.is_finite()) {
+        return Err(format!("length is {length} m: it must be at least twice the radius, {radius} m"));
+    }
+    Blueprint {
+        mass: settings.mass,
+        // The settings list it row by row.
+        inertia: DMat3::from_cols_array_2d(&settings.inertia).transpose(),
+        shape: Shape::Capsule { half_length: length / 2.0 - radius, radius },
+        friction: FRICTION,
+        freedom: Freedom::Free,
+        weightless: false,
+    }
+    .checked()
+}
