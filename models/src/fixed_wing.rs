@@ -6,8 +6,10 @@
 //! `propeller.rs`, and what holds it in straight and level flight in `trim.rs`. The air is still.
 pub mod aerodynamics;
 pub mod propeller;
+mod trim;
 
 pub use aerodynamics::{Deflections, Drag, Lateral, Longitudinal};
+pub use trim::{GRAVITY, Trim, trim};
 
 use crate::{Actuation, Blueprint, FRICTION, Freedom, Motion, Shape, Wrench, not_negative, positive};
 use glam::{DMat3, DVec3};
