@@ -5,6 +5,7 @@
 //! The air's force and moment are in `aerodynamics.rs`, the motor and propeller in
 //! `propeller.rs`, and what holds it in straight and level flight in `trim.rs`. The air is still.
 pub mod aerodynamics;
+pub mod propeller;
 
 pub use aerodynamics::{Deflections, Drag, Lateral, Longitudinal};
 
