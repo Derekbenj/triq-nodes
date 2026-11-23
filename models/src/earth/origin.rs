@@ -41,7 +41,7 @@ pub struct Origin {
     pub longitude: f64,
     /// Metres above mean sea level, from 1 km below it to 11 km above it: where both the standard
     /// air and the magnetic model hold. That takes in all the earth's land, from the shore of the
-    /// Dead Sea, 430 m below sea level, to the top of Everest, 8 849 m above it.
+    /// Dead Sea, about 430 m below sea level, to the top of Everest, 8 849 m above it.
     pub altitude: f64,
 }
 

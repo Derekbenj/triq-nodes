@@ -451,7 +451,7 @@ fn air_outside_the_troposphere_is_refused() {
 
 #[test]
 fn a_pressure_the_troposphere_does_not_have_is_refused() {
-    // 22 000 Pa is above 11 km, and 180 000 Pa is more than 5 km below sea level (177 693 Pa).
+    // 22 000 Pa is above 11 km, and 180 000 Pa is more than 5 km below sea level (177 687 Pa).
     for pressure in [22_000.0, 180_000.0, 0.0, -1.0, f64::NAN, f64::INFINITY] {
         assert!(earth::pressure_altitude(pressure).is_err(), "{pressure} Pa");
     }
@@ -530,7 +530,7 @@ fn the_magnetic_field_is_what_noaa_computes_for_wmm2025_to_a_hundredth_of_a_nano
 
 #[test]
 fn the_magnetic_field_points_down_in_the_north_and_up_in_the_south() -> Result<(), String> {
-    // The dip equator, where the field is level, is never more than about 15° from the equator.
+    // The dip equator, where the field is level, is nowhere more than 12.3° from the equator in WMM2025.
     for latitude in [30.0, 60.0] {
         for step in 0..12 {
             let longitude = -180.0 + 30.0 * f64::from(step);

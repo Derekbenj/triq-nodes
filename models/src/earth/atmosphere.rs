@@ -23,7 +23,7 @@ const STANDARD_GRAVITY: f64 = 9.806_65;
 /// The mean molar mass of dry air, in kilograms per mole.
 const MOLAR_MASS: f64 = 0.028_964_4;
 /// The gas constant, in joules per mole per kelvin, as the standard fixes it (not the newer
-/// 8.314 462 6, which would move the pressure at 11 km by 0.5 Pa).
+/// 8.314 462 618, which would move the pressure at 11 km by 0.58 Pa).
 const GAS_CONSTANT: f64 = 8.314_32;
 /// Where the troposphere ends, and the lowest altitude the standard's tables give, in metres.
 const TROPOPAUSE: f64 = 11_000.0;

@@ -47,9 +47,10 @@ type Harmonics = [[f64; DEGREE + 1]; DEGREE + 1];
 /// every [`Place`] is.
 ///
 /// The model measures height above the WGS84 ellipsoid, and a place's altitude is above mean sea
-/// level; it is taken as the height above the ellipsoid. The two differ by the geoid, at most
-/// about 100 m, which changes the field by 3·100 m/6 371 km at most, about 3 nT: far less than the
-/// model's own error.
+/// level; it is taken as the height above the ellipsoid. The two differ by the geoid's height,
+/// from about -106 m to +86 m over the earth. Over 106 m of height the model's field changes by
+/// at most 3.7 nT, near 60° S, 131° E, and at the default origin it changes by 0.025 nT a metre:
+/// far less than the model's own error.
 pub fn magnetic_field(place: Place, year: f64) -> Result<DVec3, String> {
     place.check()?;
     if !(EPOCH..EPOCH + YEARS).contains(&year) {
@@ -65,9 +66,9 @@ pub fn magnetic_field(place: Place, year: f64) -> Result<DVec3, String> {
     let above_equator = (normal * (1.0 - SQUARED_ECCENTRICITY) + place.altitude) * sin_latitude;
     let radius = from_axis.hypot(above_equator);
     // At a pole the latitude in radians is a hair short of π/2, and so is never quite on the
-    // axis: sin θ is a few 1e-17, not zero, and the field there is the limit beside it.
+    // axis: sin θ is about 6e-17, not zero, and the field there is the limit beside it.
     let (sin_colatitude, cos_colatitude) = (from_axis / radius, above_equator / radius);
-    let (p, slope) = schmidt_legendre(sin_colatitude, cos_colatitude);
+    let (p, p_slope) = schmidt_legendre(sin_colatitude, cos_colatitude);
 
     let years = year - EPOCH;
     let longitude = place.longitude.to_radians();
@@ -78,13 +79,13 @@ pub fn magnetic_field(place: Place, year: f64) -> Result<DVec3, String> {
         let (sin, cos) = (m as f64 * longitude).sin_cos();
         // (a/r)ⁿ⁺²: the potential's (a/r)ⁿ⁺¹, and one more 1/r from its slope.
         let fade = (REFERENCE_RADIUS / radius).powi(n as i32 + 2);
-        // How the term goes round in longitude, and its slope in longitude over -m.
-        let in_longitude = g * cos + h * sin;
-        let slope_in_longitude = g * sin - h * cos;
+        // The term's factor in longitude, g cos mλ + h sin mλ, and that factor's slope in λ.
+        let longitude_factor = g * cos + h * sin;
+        let longitude_factor_slope = m as f64 * (h * cos - g * sin);
         // North is -B_θ = (1/r) ∂V/∂θ; east is B_λ = -(1/(r sin θ)) ∂V/∂λ; down is -B_r = ∂V/∂r.
-        field.x += fade * in_longitude * slope[n][m];
-        field.y += fade * m as f64 * slope_in_longitude * p[n][m] / sin_colatitude;
-        field.z -= fade * (n + 1) as f64 * in_longitude * p[n][m];
+        field.x += fade * longitude_factor * p_slope[n][m];
+        field.y -= fade * longitude_factor_slope * p[n][m] / sin_colatitude;
+        field.z -= fade * (n + 1) as f64 * longitude_factor * p[n][m];
     }
 
     // The ellipsoid's north and down are the centre's, turned about east by how much further
@@ -109,36 +110,38 @@ pub fn inclination(field: DVec3) -> f64 {
 /// The Schmidt semi-normalised associated Legendre functions P̆ₙᵐ(cos θ), and their slopes
 /// dP̆ₙᵐ/dθ, for every degree and order, from θ's sine and cosine.
 ///
-/// P̆ₙᵐ is Pₙᵐ times √(2 (n-m)!/(n+m)!) when m > 0, and Pₙᵐ itself when m = 0. In that scale the
-/// functions follow, from P̆₀⁰ = 1 and P̆₁¹ = sin θ,
+/// Pₙᵐ here has no Condon–Shortley factor (-1)ᵐ, as geomagnetism writes it: P₁¹ = sin θ. Schmidt's
+/// P̆ₙᵐ is Pₙᵐ times √(2 (n-m)!/(n+m)!) when m > 0, and Pₙᵐ itself when m = 0. From P̆₀⁰ = 1:
 ///
 /// ```text
-/// P̆ₙⁿ = √((2n-1)/2n) sin θ P̆ₙ₋₁ⁿ⁻¹                                                   n ≥ 2
-/// P̆ₙᵐ = ((2n-1) cos θ P̆ₙ₋₁ᵐ - √((n-1)² - m²) P̆ₙ₋₂ᵐ) / √(n² - m²)                      m < n
+/// P̆ₙⁿ = √((2n-1)/2n) sin θ P̆ₙ₋₁ⁿ⁻¹         for n ≥ 2, and P̆₁¹ = sin θ
+/// P̆ₙᵐ = aₙᵐ cos θ P̆ₙ₋₁ᵐ - bₙᵐ P̆ₙ₋₂ᵐ        for m < n, without the second term when n = 1
+///     aₙᵐ = (2n-1)/√(n² - m²)
+///     bₙᵐ = √(((n-1)² - m²)/(n² - m²))
 /// ```
 ///
-/// the second being the ordinary three-term recurrence in n, rescaled. The slopes follow by
-/// differentiating each line.
+/// The first line is Pₙⁿ = (2n-1) sin θ Pₙ₋₁ⁿ⁻¹ rescaled. It does not hold at n = 1, where it
+/// would give √(1/2) sin θ, because P̆₀⁰ lacks the √2 in its scale that every P̆ with m > 0 has.
+/// The second is the three-term recurrence (n-m) Pₙᵐ = (2n-1) cos θ Pₙ₋₁ᵐ - (n+m-1) Pₙ₋₂ᵐ
+/// rescaled; bₙᵐ is zero when m = n - 1, where degree n - 2 has no order m. The slopes follow by
+/// differentiating each line in θ.
 fn schmidt_legendre(sin: f64, cos: f64) -> (Harmonics, Harmonics) {
     let mut p: Harmonics = [[0.0; DEGREE + 1]; DEGREE + 1];
-    let mut slope: Harmonics = [[0.0; DEGREE + 1]; DEGREE + 1];
+    let mut p_slope: Harmonics = [[0.0; DEGREE + 1]; DEGREE + 1];
     p[0][0] = 1.0;
     for n in 1..=DEGREE {
         let degree = n as f64;
-        let scale = if n == 1 { 1.0 } else { ((2.0 * degree - 1.0) / (2.0 * degree)).sqrt() };
-        p[n][n] = scale * sin * p[n - 1][n - 1];
-        slope[n][n] = scale * (cos * p[n - 1][n - 1] + sin * slope[n - 1][n - 1]);
+        let diagonal = if n == 1 { 1.0 } else { ((2.0 * degree - 1.0) / (2.0 * degree)).sqrt() };
+        p[n][n] = diagonal * sin * p[n - 1][n - 1];
+        p_slope[n][n] = diagonal * (cos * p[n - 1][n - 1] + sin * p_slope[n - 1][n - 1]);
         for m in 0..n {
             let order = m as f64;
-            // The weights of degree n - 1 and of degree n - 2.
-            let width = (degree * degree - order * order).sqrt();
-            let before = (2.0 * degree - 1.0) / width;
-            let further = ((degree - 1.0).powi(2) - order * order).sqrt() / width;
-            // Degree n - 2 has no order m when m = n - 1, and then its weight is zero.
-            let (p_further, slope_further) = if m + 2 <= n { (p[n - 2][m], slope[n - 2][m]) } else { (0.0, 0.0) };
-            p[n][m] = before * cos * p[n - 1][m] - further * p_further;
-            slope[n][m] = before * (cos * slope[n - 1][m] - sin * p[n - 1][m]) - further * slope_further;
+            let a = (2.0 * degree - 1.0) / (degree * degree - order * order).sqrt();
+            let b = (((degree - 1.0).powi(2) - order * order) / (degree * degree - order * order)).sqrt();
+            let (p_two_back, p_slope_two_back) = if n >= 2 { (p[n - 2][m], p_slope[n - 2][m]) } else { (0.0, 0.0) };
+            p[n][m] = a * cos * p[n - 1][m] - b * p_two_back;
+            p_slope[n][m] = a * (cos * p_slope[n - 1][m] - sin * p[n - 1][m]) - b * p_slope_two_back;
         }
     }
-    (p, slope)
+    (p, p_slope)
 }
