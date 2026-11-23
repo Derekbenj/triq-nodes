@@ -99,18 +99,22 @@ fn rest_to_rest(start: Pose, finish: Pose, end: Pose, duration: f64, sample: imp
 /// spread through the leg, away from `joins`, where an acceleration may jump. With `snap`, also
 /// jerk and snap; without, both are zero.
 fn rates_are_derivatives(duration: f64, sample: impl Fn(f64) -> Trajectory, joins: &[f64], snap: bool) {
-    // A step of a millionth of the leg: its error is about step² × the next derivative, and
-    // rounding adds about 1e-16 × the value / step, both far under the tolerance.
+    // A step of a millionth of the leg: its error is about step² × the next derivative, far under
+    // the tolerance, and rounding adds a few epsilon × the value / step, which is allowed for: a
+    // brake under a tiny snap limit can last hours and go far.
     let step = duration * 1e-6;
     let near_join = |time: f64| joins.iter().any(|join| (time - join).abs() < 2.0 * step);
-    let close = |numeric: f64, reported: f64| (numeric - reported).abs() <= 1e-6 * (1.0 + reported.abs());
+    let rate = |before: f64, after: f64| (after - before) / (2.0 * step);
+    let close = |before: f64, after: f64, reported: f64| {
+        let rounding = 4.0 * f64::EPSILON * before.abs().max(after.abs()) / step;
+        (rate(before, after) - reported).abs() <= 1e-6 * (1.0 + reported.abs()) + rounding
+    };
     for hundredth in 1..100 {
         let time = duration * f64::from(hundredth) / 100.0;
         if near_join(time) {
             continue;
         }
         let (before, now, after) = (sample(time - step), sample(time), sample(time + step));
-        let rate = |before: f64, after: f64| (after - before) / (2.0 * step);
         for axis in 0..3 {
             let pairs = [
                 (before.position, after.position, now.velocity),
@@ -119,17 +123,17 @@ fn rates_are_derivatives(duration: f64, sample: impl Fn(f64) -> Trajectory, join
                 (before.jerk, after.jerk, now.snap),
             ];
             for (order, (before, after, reported)) in pairs.into_iter().enumerate().take(if snap { 4 } else { 2 }) {
-                let numeric = rate(before[axis], after[axis]);
                 assert!(
-                    close(numeric, reported[axis]),
-                    "derivative {} at {time} of {duration} s: {numeric} by differences, {} reported",
+                    close(before[axis], after[axis], reported[axis]),
+                    "derivative {} at {time} of {duration} s: {} by differences, {} reported",
                     order + 1,
+                    rate(before[axis], after[axis]),
                     reported[axis]
                 );
             }
         }
-        assert!(close(rate(before.yaw, after.yaw), now.yaw_rate), "yaw rate at {time}: {now:?}");
-        assert!(close(rate(before.yaw_rate, after.yaw_rate), now.yaw_acceleration), "yaw acceleration at {time}");
+        assert!(close(before.yaw, after.yaw, now.yaw_rate), "yaw rate at {time}: {now:?}");
+        assert!(close(before.yaw_rate, after.yaw_rate, now.yaw_acceleration), "yaw acceleration at {time}");
         if !snap {
             assert_eq!((now.jerk, now.snap), ([0.0; 3], [0.0; 3]));
         }
@@ -248,7 +252,7 @@ fn start_within(random: &mut Random, number: u64, limits: Limits, spline: Option
     let from = random.pose();
     let mut start = Trajectory { position: from.position, yaw: from.yaw, ..Trajectory::default() };
     start.velocity = random.vector(limits.max_speed);
-    if number % 3 > 0 {
+    if !number.is_multiple_of(3) {
         start.acceleration = random.vector(limits.max_acceleration);
         start.yaw_rate = random.between(-1.0, 1.0) * limits.max_yaw_rate;
         start.yaw_acceleration = random.between(-1.0, 1.0) * limits.max_yaw_acceleration;

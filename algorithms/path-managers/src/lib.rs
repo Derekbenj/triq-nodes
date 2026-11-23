@@ -16,8 +16,10 @@
 //! | `trapezoidal.rs` | [`TrapezoidalLeg`] | rest to rest at its limits: speed up, cruise, slow down |
 //! | `bernstein.rs` | [`bernstein::Bernstein`] | polynomials in Bernstein form, and bounds that hold over their whole time |
 //! | `spline.rs` | [`SplineLeg`], [`SplineLimits`], [`MotionBounds`] | rest to rest through snap, admitted only when its whole curve keeps its limits |
+//! | `brake.rs` | [`Brake`] | a moving start brought to rest where it naturally stops |
 //! | `profile.rs` | [`Profile`], [`Leg`] | which kind of leg a mission flies, as a setting, and one type that is any kind of leg |
 pub mod bernstein;
+mod brake;
 mod error;
 mod limits;
 mod pose;
@@ -26,6 +28,7 @@ mod quintic;
 mod spline;
 mod trapezoidal;
 
+pub use brake::Brake;
 pub use error::Error;
 pub use limits::Limits;
 pub use pose::{Pose, nearest_heading};

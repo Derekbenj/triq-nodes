@@ -1,5 +1,5 @@
 //! Which kind of leg a mission flies, and one type that is any kind of leg.
-use crate::{Error, Limits, Pose, QuinticLeg, SplineLeg, SplineLimits, TrapezoidalLeg};
+use crate::{Brake, Error, Limits, Pose, QuinticLeg, SplineLeg, SplineLimits, TrapezoidalLeg};
 use serde::{Deserialize, Serialize};
 use triq_message_types::Trajectory;
 
@@ -35,6 +35,7 @@ pub enum Leg {
     Quintic(QuinticLeg),
     Trapezoidal(TrapezoidalLeg),
     Spline(SplineLeg),
+    Brake(Brake),
 }
 
 impl Leg {
@@ -47,12 +48,23 @@ impl Leg {
         })
     }
 
+    /// `start`, moving, brought to rest where it naturally stops, as `profile` brakes: through
+    /// acceleration for a quintic or trapezoidal profile, through snap for a spline. From a start
+    /// within `limits` there is always one; see [`Brake`] for which limits it keeps.
+    pub fn brake(profile: Profile, start: &Trajectory, limits: Limits) -> Result<Self, Error> {
+        Ok(Leg::Brake(match profile {
+            Profile::Quintic | Profile::Trapezoidal => Brake::quintic(start, limits)?,
+            Profile::Spline(spline) => Brake::spline(start, limits, spline)?,
+        }))
+    }
+
     /// Seconds from start to finish.
     pub fn duration(&self) -> f64 {
         match self {
             Leg::Quintic(leg) => leg.duration(),
             Leg::Trapezoidal(leg) => leg.duration(),
             Leg::Spline(leg) => leg.duration(),
+            Leg::Brake(leg) => leg.duration(),
         }
     }
 
@@ -62,6 +74,7 @@ impl Leg {
             Leg::Quintic(leg) => leg.finish(),
             Leg::Trapezoidal(leg) => leg.finish(),
             Leg::Spline(leg) => leg.finish(),
+            Leg::Brake(leg) => leg.finish(),
         }
     }
 
@@ -71,6 +84,7 @@ impl Leg {
             Leg::Quintic(leg) => leg.sample(elapsed),
             Leg::Trapezoidal(leg) => leg.sample(elapsed),
             Leg::Spline(leg) => leg.sample(elapsed),
+            Leg::Brake(leg) => leg.sample(elapsed),
         }
     }
 }

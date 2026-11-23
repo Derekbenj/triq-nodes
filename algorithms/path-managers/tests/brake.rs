@@ -193,10 +193,13 @@ fn a_spline_brake_at_every_limit_at_once_reaches_exactly_its_derived_bounds() {
         ..Trajectory::default()
     };
     let brake = Brake::spline(&start, limits(), SplineLimits::default()).unwrap();
+    let (first, ball) = (3.0 / 2f64.sqrt() * 20.0 / 100.0, 3.0 / (2.0 * 2f64.sqrt()) + 3.0 / 8.0);
+    // The jerk peaks a fraction 3 - 2√2 through the first step, and the acceleration at its end.
+    close(brake.sample((3.0 - 2.0 * 2f64.sqrt()) * first).unwrap().jerk[0], (4.0 - 2.0 * 2f64.sqrt()) * 20.0, 1e-12);
+    close(brake.sample(first).unwrap().acceleration[0], 2.0 + ball * 400.0 / 100.0, 1e-12);
     let [_, acceleration, jerk, snap, ..] = sampled(&brake);
-    let ball = 3.0 / (2.0 * 2f64.sqrt()) + 3.0 / 8.0;
-    close(jerk, (4.0 - 2.0 * 2f64.sqrt()) * 20.0, 1e-6);
-    close(acceleration, 2.0 + ball * 400.0 / 100.0, 1e-6);
+    assert!(jerk <= (4.0 - 2.0 * 2f64.sqrt()) * 20.0 * (1.0 + 1e-12), "{jerk}");
+    assert!(acceleration <= (2.0 + ball * 400.0 / 100.0) * (1.0 + 1e-12), "{acceleration}");
     assert!(snap <= 100.0 * (1.0 + 1e-12));
     let end = brake.sample(brake.duration()).unwrap();
     assert_eq!(end, Trajectory { position: brake.finish().position, ..Trajectory::default() });
@@ -273,6 +276,9 @@ fn a_start_beyond_its_limits_or_not_finite_is_refused() {
         // A quintic brake does not match a jerk or a snap, so neither is beyond it.
         assert!(Brake::quintic(&start, limits()).is_ok());
     }
+    // A start at its limit but for rounding is within it.
+    let rounded = Trajectory { velocity: [3.0 * (1.0 + 1e-15), 0.0, 0.0], ..Trajectory::default() };
+    assert!(Brake::quintic(&rounded, limits()).is_ok() && Brake::spline(&rounded, limits(), spline).is_ok());
     let lost = Trajectory { velocity: [f64::NAN, 0.0, 0.0], ..Trajectory::default() };
     assert_eq!(Brake::quintic(&lost, limits()).unwrap_err(), Error::NotFinite);
     let lost = Trajectory { snap: [f64::INFINITY, 0.0, 0.0], ..Trajectory::default() };
