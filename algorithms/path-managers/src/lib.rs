@@ -14,13 +14,16 @@
 //! | `linear.rs` | [`LinearLeg`] | a straight line at constant acceleration between two speeds |
 //! | `trapezoidal.rs` | [`TrapezoidalLeg`] | rest to rest at a speed and an acceleration limit: speed up, cruise, slow down |
 //! | `bernstein.rs` | [`bernstein::Bernstein`] | polynomials in Bernstein form, and bounds that hold over their whole time |
+//! | `transition.rs` | [`QuinticTransition`] | from a moving start to rest at a place, timed so that its whole curve keeps its limits |
 pub mod bernstein;
 mod linear;
 mod pose;
 mod quintic;
+mod transition;
 mod trapezoidal;
 
 pub use linear::LinearLeg;
 pub use pose::{Error, Pose, nearest_heading};
 pub use quintic::QuinticLeg;
+pub use transition::QuinticTransition;
 pub use trapezoidal::TrapezoidalLeg;
