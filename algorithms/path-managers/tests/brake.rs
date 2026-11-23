@@ -147,9 +147,10 @@ fn still_it_takes_no_time_and_ends_where_it_is() {
 #[test]
 fn a_rate_too_small_to_time_is_none_and_makes_no_number_that_is_not() {
     // Once, a yaw rate of 1e-310 rad/s braked in a subnormal time to a yaw acceleration of NaN.
+    // A vector's length squares it, so 1e-150, whose square is an ordinary number, tries the floor.
     let barely = Trajectory {
-        velocity: [1e-310, 0.0, 0.0],
-        acceleration: [0.0, 1e-300, 0.0],
+        velocity: [1e-150, 0.0, 0.0],
+        acceleration: [0.0, 1e-150, 0.0],
         yaw_rate: 1e-310,
         ..Trajectory::default()
     };
