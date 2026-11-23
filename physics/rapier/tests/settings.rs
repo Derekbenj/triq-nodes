@@ -1,0 +1,223 @@
+//! A body's settings: where it starts, how long it waits, where its mounts are, and its model's
+//! own, checked as they arrive.
+#[path = "support/bench.rs"]
+mod bench;
+
+use bench::*;
+use glam::{DQuat, DVec3};
+use serde_json::json;
+use triq::prelude::*;
+use triq_message_types::{self as wire, shapes};
+use triq_models::mount::{self, Mount};
+use triq_models::{Motion, multirotor};
+use triq_physics_rapier::{DOUBLE_INTEGRATOR, MULTIROTOR, Settings, UNICYCLE, WorldSettings, offer};
+
+/// How a body that moves as `state` says moves, as a model's motion.
+fn motion(state: &wire::Motion) -> Motion {
+    Motion {
+        position: DVec3::from_array(state.position),
+        velocity: DVec3::from_array(state.velocity),
+        attitude: DQuat::from_array(state.attitude),
+        rates: DVec3::from_array(state.rates),
+        specific_force: DVec3::from_array(state.specific_force),
+    }
+}
+
+#[test]
+fn a_body_takes_the_settings_it_is_given_and_the_defaults_for_the_rest() -> triq::Result {
+    let runtime = Runtime::new(&unique("given"))?;
+    let mut physics = offer(&runtime, WorldSettings::default())?;
+    let bench = Bench::new(&runtime)?;
+    runtime.spawn_kind(
+        MULTIROTOR,
+        "quad",
+        Placement::Dedicated,
+        json!({ "position": [1.0, 2.0, -3.0], "yaw": 0.5 }),
+    )?;
+    let (_, list) = next_list(&mut physics, &bench);
+    let quad = listed(&list, "quad").expect("listed");
+    // Where it was put a step ago, falling freely since: ½ g dt² at most.
+    assert!((DVec3::from_array(quad.position) - DVec3::new(1.0, 2.0, -3.0)).length() < 1e-4, "{:?}", quad.position);
+    assert!(DQuat::from_array(quad.attitude).angle_between(DQuat::from_rotation_z(0.5)) < 1e-6);
+    assert_eq!(quad.shape, shapes::MULTIROTOR);
+    // As the runtime shows them: all of them, with the defaults for those not given.
+    let shown: Settings<multirotor::Settings> =
+        serde_json::from_value(settings(&runtime, "quad").expect("its settings"))?;
+    assert_eq!((shown.position, shown.yaw, shown.timeout, shown.mounts.len()), ([1.0, 2.0, -3.0], 0.5, 0.25, 0));
+    let model = multirotor::Settings::default();
+    assert_eq!((shown.model.mass, shown.model.size, shown.model.rotors.len()), (model.mass, model.size, 4));
+    Ok(())
+}
+
+#[test]
+fn a_misspelled_setting_is_refused_and_nothing_is_made() -> triq::Result {
+    let runtime = Runtime::new(&unique("misspelt"))?;
+    let mut physics = offer(&runtime, WorldSettings::default())?;
+    let bench = Bench::new(&runtime)?;
+    for wrong in [json!({ "positon": [0.0, 0.0, -1.0] }), json!({ "model": { "mas": 2.0 } })] {
+        let refused = runtime.spawn_kind(UNICYCLE, "rover", Placement::Dedicated, wrong.clone());
+        assert!(refused.is_err(), "{wrong} is refused");
+        assert!(node(&runtime, "rover").is_none());
+    }
+    runtime.spawn_kind(UNICYCLE, "rover", Placement::Dedicated, json!({ "position": [1.0, 0.0, 0.0] }))?;
+    assert!(runtime.set_params("rover", json!({ "yaw": 1.0, "timeot": 1.0 })).is_err());
+    let (_, list) = next_list(&mut physics, &bench);
+    assert!(DQuat::from_array(listed(&list, "rover").expect("listed").attitude).angle_between(DQuat::IDENTITY) < 1e-6);
+    Ok(())
+}
+
+#[test]
+fn settings_that_cannot_be_a_body_leave_the_node_with_none_until_ones_that_can_arrive() -> triq::Result {
+    let runtime = Runtime::new(&unique("nobody"))?;
+    let mut physics = offer(&runtime, WorldSettings::default())?;
+    let bench = Bench::new(&runtime)?;
+    runtime.spawn_kind(UNICYCLE, "rover", Placement::Dedicated, json!({ "model": { "mass": -10.0 } }))?;
+    listen(&runtime, "rover")?;
+    let (_, list) = next_list(&mut physics, &bench);
+    assert!(list.is_empty());
+    assert!(bench.states().is_empty());
+    assert!(
+        problem(&runtime, "rover").is_some_and(|problem| problem.contains("mass")),
+        "{:?}",
+        problem(&runtime, "rover")
+    );
+    runtime.set_params("rover", json!({ "model": { "mass": 10.0 } }))?;
+    let (_, list) = next_list(&mut physics, &bench);
+    assert_eq!(listed(&list, "rover").map(|rover| rover.shape), Some(shapes::UNICYCLE));
+    Ok(())
+}
+
+#[test]
+fn settings_that_cannot_be_a_body_later_are_reported_and_the_old_ones_kept() -> triq::Result {
+    let runtime = Runtime::new(&unique("kept"))?;
+    let mut physics = offer(&runtime, WorldSettings::default())?;
+    let bench = Bench::new(&runtime)?;
+    runtime.spawn_kind(UNICYCLE, "rover", Placement::Dedicated, json!(null))?;
+    let (_, list) = next_list(&mut physics, &bench);
+    let size = listed(&list, "rover").expect("listed").size;
+    let bad = [
+        (json!({ "model": { "mass": -10.0, "size": [2.0, 2.0, 2.0] } }), "mass"),
+        (json!({ "timeout": 0.0, "model": { "size": [2.0, 2.0, 2.0] } }), "timeout"),
+        (json!({ "mounts": [{}, {}, {}, {}, {}, {}, {}, {}, {}], "model": { "size": [2.0, 2.0, 2.0] } }), "mounts"),
+    ];
+    for (settings, why) in bad {
+        runtime.set_params("rover", settings.clone())?;
+        let (_, list) = next_list(&mut physics, &bench);
+        assert!(problem(&runtime, "rover").is_some_and(|problem| problem.contains(why)), "{settings}");
+        let rover = listed(&list, "rover").expect("still listed");
+        assert_eq!((rover.size, rover.position), (size, [0.0, 0.0, -0.15]), "{settings}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_new_start_puts_the_body_there_at_rest_with_no_spike_in_what_it_feels() -> triq::Result {
+    let runtime = Runtime::new(&unique("start"))?;
+    let mut physics = offer(&runtime, WorldSettings::default())?;
+    let bench = Bench::new(&runtime)?;
+    runtime.spawn_kind(MULTIROTOR, "quad", Placement::Dedicated, json!({ "position": [0.0, 0.0, -50.0] }))?;
+    listen(&runtime, "quad")?;
+    for _ in 0..100 {
+        next_state(&mut physics, &bench);
+        next_mounts(&bench);
+    }
+    runtime.set_params("quad", json!({ "position": [5.0, 5.0, -20.0], "yaw": 1.0 }))?;
+    let state = next_state(&mut physics, &bench);
+    // A step of falling from rest there: g dt, and ½ g dt² or less.
+    assert!((DVec3::from_array(state.position) - DVec3::new(5.0, 5.0, -20.0)).length() < 1e-4, "{state:?}");
+    assert!((DVec3::from_array(state.velocity) - DVec3::new(0.0, 0.0, 9.81 * DT)).length() < 1e-9, "{state:?}");
+    // Falling, it feels nothing, and so does its mount: not the stop from 2.5 m/s.
+    assert!(DVec3::from_array(state.specific_force).length() < 1e-9, "{state:?}");
+    let mounted = next_mounts(&bench);
+    assert!(DVec3::from_array(mounted.mount[0].specific_force).length() < 1e-9, "{mounted:?}");
+    Ok(())
+}
+
+#[test]
+fn a_new_start_starts_what_the_model_remembers_again() -> triq::Result {
+    let runtime = Runtime::new(&unique("forgets"))?;
+    let mut physics = offer(&runtime, WorldSettings::default())?;
+    let bench = Bench::new(&runtime)?;
+    runtime.spawn_kind(MULTIROTOR, "quad", Placement::Dedicated, json!({ "position": [0.0, 0.0, -50.0] }))?;
+    runtime.connect("bench/wrench", "quad/wrench")?;
+    listen(&runtime, "quad")?;
+    // Told its weight, its rotors spin up, and it feels one g, and the drag of the slow fall it
+    // took up as they did.
+    let weight = wire::Wrench { time: 0.0, force: [0.0, 0.0, -3.5 * 9.81], torque: [0.0; 3] };
+    let mut state = next_state(&mut physics, &bench);
+    for _ in 0..200 {
+        bench.wrench.send(weight)?;
+        state = next_state(&mut physics, &bench);
+    }
+    assert!((state.specific_force[2] + 9.81).abs() < 0.01, "{state:?}");
+    runtime.set_params("quad", json!({ "position": [5.0, 5.0, -20.0] }))?;
+    bench.wrench.send(weight)?;
+    let started = next_state(&mut physics, &bench);
+    // Its rotors start from still, and close 1 - e^(-dt/τ) of the way to their speed in a step,
+    // with τ = 0.02 s: thrust goes as speed squared.
+    let share = 1.0 - (-DT / 0.02f64).exp();
+    assert!((started.specific_force[2] + 9.81 * share * share).abs() < 1e-9, "{started:?}");
+    Ok(())
+}
+
+#[test]
+fn new_settings_for_the_model_make_the_body_again_where_it_is_moving_as_it_was() -> triq::Result {
+    let runtime = Runtime::new(&unique("remade"))?;
+    let mut physics = offer(&runtime, WorldSettings::default())?;
+    let bench = Bench::new(&runtime)?;
+    runtime.spawn_kind(DOUBLE_INTEGRATOR, "ball", Placement::Dedicated, json!({ "position": [0.0, 0.0, -10.0] }))?;
+    runtime.connect("bench/acceleration", "ball/acceleration")?;
+    listen(&runtime, "ball")?;
+    next_state(&mut physics, &bench);
+    let push = wire::Acceleration { time: 0.0, linear: [4.0, 0.0, 0.0], angular: [0.0; 3] };
+    let mut state = next_state(&mut physics, &bench);
+    for _ in 0..100 {
+        bench.acceleration.send(push)?;
+        state = next_state(&mut physics, &bench);
+        bench.lists();
+    }
+    assert!(state.velocity[0] > 0.9);
+    runtime.set_params("ball", json!({ "position": [0.0, 0.0, -10.0], "model": { "radius": 0.3 } }))?;
+    bench.acceleration.send(push)?;
+    let remade = next_state(&mut physics, &bench);
+    // One more step of the same push, on from where it was: the push adds less than a dt² to
+    // what it went at.
+    let went = remade.position[0] - state.position[0];
+    assert!((went - state.velocity[0] * DT).abs() < 4.0 * DT * DT, "{went} m");
+    assert!((remade.velocity[0] - state.velocity[0] - 4.0 * DT).abs() < 1e-9, "{remade:?}");
+    let (_, list) = next_list(&mut physics, &bench);
+    assert!((listed(&list, "ball").expect("listed").size - 0.6).abs() < 1e-6);
+    Ok(())
+}
+
+#[test]
+fn the_mounts_given_are_the_mounts_sent_in_order() -> triq::Result {
+    let runtime = Runtime::new(&unique("mounts"))?;
+    let mut physics = offer(&runtime, WorldSettings::default())?;
+    let bench = Bench::new(&runtime)?;
+    let given = [
+        Mount { position: [1.0, 0.0, 0.0], ..Mount::default() },
+        Mount { position: [0.0, 1.0, 0.0], yaw: 1.5, ..Mount::default() },
+        Mount { position: [0.0, 0.0, -1.0], pitch: 0.3, roll: 0.1, ..Mount::default() },
+    ];
+    let settings = json!({ "position": [0.0, 0.0, -10.0], "yaw": 0.7, "mounts": given });
+    runtime.spawn_kind(DOUBLE_INTEGRATOR, "ball", Placement::Dedicated, settings)?;
+    listen(&runtime, "ball")?;
+    let state = next_state(&mut physics, &bench);
+    let mounts = next_mounts(&bench);
+    assert_eq!(mounts.count, 3);
+    for (index, place) in given.iter().enumerate() {
+        // It is held still: each mount is where it is on the body, facing its own way, still, and
+        // feeling what holds the body up.
+        let expected = mount::at(place, &motion(&state), DVec3::ZERO);
+        let sent = mounts.get(index as u32).expect("sent");
+        assert_eq!(sent.time, state.time);
+        let position = DQuat::from_rotation_z(0.7) * DVec3::from_array(place.position) + DVec3::new(0.0, 0.0, -10.0);
+        assert!((DVec3::from_array(sent.position) - position).length() < 1e-12, "mount {index}");
+        assert!((DVec3::from_array(sent.position) - expected.position).length() < 1e-12, "mount {index}");
+        assert!(DQuat::from_array(sent.attitude).angle_between(expected.attitude) < 1e-6, "mount {index}");
+        let felt = place.attitude().inverse() * DVec3::new(0.0, 0.0, -9.81);
+        assert!((DVec3::from_array(sent.specific_force) - felt).length() < 1e-9, "mount {index}");
+    }
+    Ok(())
+}
