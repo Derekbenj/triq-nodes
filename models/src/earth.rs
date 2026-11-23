@@ -13,7 +13,9 @@ pub use atmosphere::{Air, air, pressure_altitude};
 pub use magnetic::{declination, inclination, magnetic_field};
 pub use origin::Origin;
 
-/// What a mass weighs per kilogram, in metres per second squared. The one value everything here uses.
+/// What a mass weighs per kilogram in every world here, in metres per second squared: what bodies
+/// fall with, and what controllers and estimators are told. The standard atmosphere keeps the
+/// standard's own 9.806 65, with which its tables are made.
 pub const GRAVITY: f64 = 9.81;
 
 /// The WGS84 ellipsoid, the shape of the earth that satellite navigation uses: the radius of its

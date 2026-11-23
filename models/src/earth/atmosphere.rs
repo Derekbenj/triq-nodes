@@ -5,9 +5,12 @@
 //! the ground every 100 Pa of that is 8 m of altitude. That is why an estimator does not take
 //! its height from pressure alone, but calibrates its barometer where it starts.
 //!
-//! Altitudes here are the standard's geopotential altitudes. This earth's gravity does not
-//! change with height, so they are the same as height above sea level here. On the real earth a
-//! geometric altitude is higher than its geopotential one, by 0.3 m at 1.4 km and 19 m at 11 km.
+//! The standard's altitudes are geopotential: a height measured by the work it takes to climb it
+//! against the standard's own gravity g₀. This world's gravity is 9.81, so climbing a metre here
+//! takes 0.034% more work than the standard's metre, and a height here is a geopotential
+//! altitude 0.034% larger: 0.47 m more at 1 387 m. Heights are taken as the standard's altitudes
+//! all the same, and nothing here corrects for that. A barometer and an estimator that both use
+//! this air agree on it.
 
 /// The standard's sea level: kelvin and pascals.
 const SEA_LEVEL_TEMPERATURE: f64 = 288.15;
@@ -42,6 +45,10 @@ pub struct Air {
     pub pressure: f64,
     /// Kilograms per cubic metre.
     pub density: f64,
+    /// How pressure changes with height there, in pascals per metre: -ρg₀, negative because it
+    /// falls going up. It is the slope of `pressure` with altitude, so that an estimator's model
+    /// of a barometer has the slope the barometer's pressures have.
+    pub pressure_slope: f64,
 }
 
 /// The standard air at `altitude`, in metres above sea level.
@@ -54,7 +61,7 @@ pub fn air(altitude: f64) -> Result<Air, String> {
     let temperature = SEA_LEVEL_TEMPERATURE - LAPSE_RATE * altitude;
     let pressure = SEA_LEVEL_PRESSURE * (temperature / SEA_LEVEL_TEMPERATURE).powf(EXPONENT);
     let density = pressure * MOLAR_MASS / (GAS_CONSTANT * temperature);
-    Ok(Air { temperature, pressure, density })
+    Ok(Air { temperature, pressure, density, pressure_slope: -density * STANDARD_GRAVITY })
 }
 
 /// The altitude at which the standard air has `pressure`, in pascals: what an altimeter set to
