@@ -37,13 +37,13 @@ pub trait Kind: 'static {
 
     /// What a body of these settings is, and what its model remembers at the start, or why
     /// they cannot be a body.
-    fn model(model: &Self::Model) -> Result<(Blueprint, Self::Memory), String>;
+    fn make(settings: &Self::Model) -> Result<(Blueprint, Self::Memory), String>;
     /// Take what came on its inputs since the last step, as heard at `step`.
     fn hear(ports: &Self::Ports, heard: &mut Self::Heard, step: u64) -> triq::Result;
     /// What its model asks of the world for the next step of `dt`, moving as `motion` says,
     /// told what it heard lately.
     fn drive(
-        model: &Self::Model,
+        settings: &Self::Model,
         memory: &mut Self::Memory,
         heard: &Self::Heard,
         now: Now,
@@ -57,11 +57,11 @@ pub trait Kind: 'static {
 /// The bodies of one kind: the nodes asked for, each with its body in the world if it has one.
 pub struct Bodies<K: Kind> {
     requests: LocalFactory<K::Ports, Settings<K::Model>>,
-    nodes: BTreeMap<String, Body<K>>,
+    nodes: BTreeMap<String, Node<K>>,
 }
 
-/// One node of a kind.
-struct Body<K: Kind> {
+/// One node of a kind: its ports, its settings, what it heard, and its body.
+struct Node<K: Kind> {
     ports: K::Ports,
     settings: Settings<K::Model>,
     heard: K::Heard,
@@ -95,31 +95,31 @@ impl<K: Kind> Served for Bodies<K> {
             match request {
                 Local::Spawn { name, params, ports } => {
                     let settings = params.clone();
-                    let mut body = Body { ports, settings, heard: K::Heard::default(), made: None, paused: false };
-                    if let Err(problem) = body.settle(params, world) {
+                    let mut node = Node { ports, settings, heard: K::Heard::default(), made: None, paused: false };
+                    if let Err(problem) = node.settle(params, world) {
                         let _ = runtime.report(&name, &problem);
                     }
-                    self.nodes.insert(name, body);
+                    self.nodes.insert(name, node);
                 }
                 Local::Params { name, params } => {
-                    let Some(body) = self.nodes.get_mut(&name) else { continue };
-                    if let Err(problem) = body.settle(params, world) {
+                    let Some(node) = self.nodes.get_mut(&name) else { continue };
+                    if let Err(problem) = node.settle(params, world) {
                         let _ = runtime.report(&name, &format!("{problem}: the settings before are kept"));
                     }
                 }
                 Local::Pause { name } => {
-                    if let Some(body) = self.nodes.get_mut(&name) {
-                        body.pause(true, world);
+                    if let Some(node) = self.nodes.get_mut(&name) {
+                        node.pause(true, world);
                     }
                 }
                 Local::Resume { name } => {
-                    if let Some(body) = self.nodes.get_mut(&name) {
-                        body.pause(false, world);
+                    if let Some(node) = self.nodes.get_mut(&name) {
+                        node.pause(false, world);
                     }
                 }
                 // Dropping the node's ports is what ends it.
                 Local::Remove { name } => {
-                    if let Some((handle, _)) = self.nodes.remove(&name).and_then(|body| body.made) {
+                    if let Some((handle, _)) = self.nodes.remove(&name).and_then(|node| node.made) {
                         world.remove(handle);
                     }
                 }
@@ -129,34 +129,34 @@ impl<K: Kind> Served for Bodies<K> {
 
     fn drive(&mut self, world: &mut World, runtime: &Runtime) {
         let step = world.steps();
-        for (name, body) in &mut self.nodes {
+        for (name, node) in &mut self.nodes {
             // A paused body still listens, so that what it hears is as old as it is when it resumes.
-            if let Err(error) = K::hear(&body.ports, &mut body.heard, step) {
+            if let Err(error) = K::hear(&node.ports, &mut node.heard, step) {
                 let _ = runtime.report(name, &error.to_string());
             }
-            let Some((handle, memory)) = body.made.as_mut().filter(|_| !body.paused) else { continue };
+            let Some((handle, memory)) = node.made.as_mut().filter(|_| !node.paused) else { continue };
             let Some(motion) = world.motion(*handle) else { continue };
-            let now = Now::new(step, body.settings.timeout, world.dt());
-            let actuation = K::drive(&body.settings.model, memory, &body.heard, now, &motion, world.dt());
+            let now = Now::new(step, node.settings.timeout, world.dt());
+            let actuation = K::drive(&node.settings.model, memory, &node.heard, now, &motion, world.dt());
             world.actuate(*handle, &actuation);
         }
     }
 
     fn send(&mut self, world: &mut World, runtime: &Runtime, listed: &mut Vec<wire::Body>) {
-        for (name, body) in &mut self.nodes {
-            let Some((handle, _)) = &body.made else { continue };
+        for (name, node) in &mut self.nodes {
+            let Some((handle, _)) = &node.made else { continue };
             let handle = *handle;
-            let Some((state, mounts, size)) = read(world, handle, &body.settings.mounts()) else {
+            let Some((state, mounts, size)) = read(world, handle, &node.settings.mounts()) else {
                 world.remove(handle);
-                body.made = None;
+                node.made = None;
                 let _ = runtime.report(name, "its motion stopped being a number, and it was taken out of the world");
                 continue;
             };
             listed.push(wire::Body::new(name, K::SHAPE, size as f32, state.position, state.attitude));
-            if body.paused {
+            if node.paused {
                 continue;
             }
-            let (state_output, mounts_output) = K::outputs(&body.ports);
+            let (state_output, mounts_output) = K::outputs(&node.ports);
             let sent = state_output.send(state).and_then(|_| mounts_output.send(Mounts::new(&mounts)));
             if let Err(error) = sent {
                 let _ = runtime.report(name, &error.to_string());
@@ -165,15 +165,15 @@ impl<K: Kind> Served for Bodies<K> {
     }
 }
 
-impl<K: Kind> Body<K> {
+impl<K: Kind> Node<K> {
     /// Take `settings`, or say why they cannot be taken and keep those it has.
     ///
-    /// A body with none is made at its start. A new start puts it there at rest, with its
+    /// A node with no body has one made at its start. A new start puts it there at rest, with its
     /// model's memory as it starts. New settings for the model make it again where it is,
     /// moving as it is, with its model's memory as it starts.
     fn settle(&mut self, settings: Settings<K::Model>, world: &mut World) -> Result<(), String> {
         settings.check()?;
-        let (blueprint, memory) = K::model(&settings.model)?;
+        let (blueprint, memory) = K::make(&settings.model)?;
         match &mut self.made {
             None => {
                 let handle = world.add(&blueprint, settings.start());

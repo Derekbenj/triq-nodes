@@ -25,7 +25,7 @@ impl Kind for DoubleIntegrator {
     type Heard = Held<wire::Acceleration>;
     type Memory = ();
 
-    fn model(settings: &model::Settings) -> Result<(Blueprint, ()), String> {
+    fn make(settings: &model::Settings) -> Result<(Blueprint, ()), String> {
         Ok((model::blueprint(settings)?, ()))
     }
 

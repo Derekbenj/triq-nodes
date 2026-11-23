@@ -35,7 +35,7 @@ impl Kind for Multirotor {
     /// Its rotors' speeds, and how they share out a wrench.
     type Memory = model::State;
 
-    fn model(settings: &model::Settings) -> Result<(Blueprint, model::State), String> {
+    fn make(settings: &model::Settings) -> Result<(Blueprint, model::State), String> {
         Ok((model::blueprint(settings)?, model::State::new(settings)?))
     }
 

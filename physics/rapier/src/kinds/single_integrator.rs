@@ -25,7 +25,7 @@ impl Kind for SingleIntegrator {
     type Heard = Held<wire::Velocity>;
     type Memory = ();
 
-    fn model(settings: &model::Settings) -> Result<(Blueprint, ()), String> {
+    fn make(settings: &model::Settings) -> Result<(Blueprint, ()), String> {
         Ok((model::blueprint(settings)?, ()))
     }
 

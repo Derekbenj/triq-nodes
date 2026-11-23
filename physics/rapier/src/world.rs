@@ -89,8 +89,8 @@ impl World {
         self.steps as f64 * self.dt
     }
 
-    /// Put a body of `blueprint` in the world, at rest at `start`, or as near it as it may be
-    /// (see [`World::place`]).
+    /// Put a body of `blueprint`, which passes its check, in the world, at rest at `start`, or as
+    /// near it as it may be (see [`World::place`]).
     pub fn add(&mut self, blueprint: &Blueprint, start: Start) -> Handle {
         let (rapier, collider) = self.insert(blueprint, Pose::IDENTITY, DVec3::ZERO, DVec3::ZERO, true);
         let handle = Handle(self.next);
@@ -130,14 +130,12 @@ impl World {
                 pose.translation.z = resting;
             }
         }
-        // Each move is its width, more than nothing, and there are only so many bodies in the
-        // way: it comes to a place that touches none.
-        while self.bodies.iter().any(|(other, them)| {
-            let theirs = &self.rapier.colliders[them.collider];
-            let (place, their_shape) = (self.rapier.bodies[them.rapier].position(), theirs.shape());
-            *other != body && intersection_test(&pose, shape, place, their_shape).is_ok_and(|test| test.intersecting)
-        }) {
-            pose.translation.y += kept.width;
+        // Each move is its width, and there are only so many bodies in the way: it comes to a
+        // place that touches none. A blueprint that passes its check is more than nothing wide;
+        // one that is not stays where it is.
+        let width = kept.width;
+        while width > 0.0 && self.inside_another(body, &pose) {
+            pose.translation.y += width;
         }
         let Some(kept) = self.bodies.get_mut(&body) else { return };
         let rigid = &mut self.rapier.bodies[kept.rapier];
@@ -262,6 +260,17 @@ impl World {
     /// How large a body is: see [`size`].
     pub fn size(&self, body: Handle) -> Option<f64> {
         self.bodies.get(&body).map(|kept| kept.width)
+    }
+
+    /// Whether `body`, put at `pose`, would be inside another body.
+    fn inside_another(&self, body: Handle, pose: &Pose) -> bool {
+        let Some(kept) = self.bodies.get(&body) else { return false };
+        let shape = self.rapier.colliders[kept.collider].shape();
+        self.bodies.iter().filter(|(other, _)| **other != body).any(|(_, them)| {
+            let place = self.rapier.bodies[them.rapier].position();
+            let theirs = self.rapier.colliders[them.collider].shape();
+            intersection_test(pose, shape, place, theirs).is_ok_and(|test| test.intersecting)
+        })
     }
 
     /// Put a body made from `blueprint` into rapier, with its collider.
