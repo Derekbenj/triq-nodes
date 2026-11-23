@@ -57,6 +57,44 @@ fn triggers_raise_and_lower_and_the_right_stick_turns() {
 }
 
 #[test]
+fn what_is_to_the_rigs_right_depends_on_which_way_it_faces() {
+    let params = RigParams { translation: [0.0; 3], move_speed: 1.0, turn_speed: FRAC_PI_2, ..Default::default() };
+    let mut rig = RigState::new(&params);
+    // A quarter turn to the right: it faces east, and its right is south.
+    rig.step(Some(&held(|state| state.right_x = 32767)), &params, SECOND);
+    rig.step(Some(&held(|state| state.left_x = 32767)), &params, SECOND);
+    assert!(close(rig.pose().translation, [-1.0, 0.0, 0.0]), "{:?}", rig.pose());
+}
+
+#[test]
+fn a_rig_that_is_turned_and_tilted_is_turned_first() {
+    // Facing east, with its front tilted up by half a radian.
+    let params = RigParams { translation: [0.0; 3], yaw: FRAC_PI_2, pitch: 0.5, ..Default::default() };
+    let pose = RigState::new(&params).pose();
+    let (sin, cos) = 0.5_f32.sin_cos();
+    // Its front points east and up; up is the negative of down.
+    assert!(close(pose.offset([1.0, 0.0, 0.0]).translation, [0.0, cos, -sin]), "front {pose:?}");
+    // Its right is level, and south: tilting does not roll it.
+    assert!(close(pose.offset([0.0, 1.0, 0.0]).translation, [-1.0, 0.0, 0.0]), "right {pose:?}");
+    assert!(close(pose.offset([0.0, 0.0, 1.0]).translation, [0.0, sin, cos]), "down {pose:?}");
+}
+
+#[test]
+fn a_rigs_mounts_say_it_is_still() {
+    // A rig is moved by hand, and how it speeds up is not known. Its mounts say what a body
+    // that is still would: an accelerometer there feels one g upward, along its own axes.
+    let level = RigState::new(&RigParams::default()).mounts(&RigParams::default(), 0.0);
+    let mount = level.get(0).unwrap();
+    assert!(close64(mount.specific_force, [0.0, 0.0, -9.81]), "{mount:?}");
+    assert_eq!((mount.velocity, mount.rates), ([0.0; 3], [0.0; 3]));
+    // Tilted front up by half a radian, upward is partly along its front.
+    let params = RigParams { pitch: 0.5, ..Default::default() };
+    let tilted = RigState::new(&params).mounts(&params, 0.0);
+    let (sin, cos) = 0.5_f64.sin_cos();
+    assert!(close64(tilted.get(0).unwrap().specific_force, [9.81 * sin, 0.0, -9.81 * cos]), "{:?}", tilted.get(0));
+}
+
+#[test]
 fn the_rig_faces_the_way_the_right_stick_turned_and_tilted_it() {
     let params = RigParams { turn_speed: FRAC_PI_2, ..Default::default() };
     let mut rig = RigState::new(&params);
@@ -106,20 +144,50 @@ fn cameras_mount_on_a_row_across_the_rig_that_turns_with_it() {
     assert_eq!(rig.mounts(&RigParams { mounts: 20, ..params }, 0.0).count as usize, MOUNTS);
 }
 
+/// Mounts that say where they are by the number they were sent with.
+fn numbered(number: u64) -> Mounts {
+    Mounts::new(&[Motion { position: [number as f64, 0.0, 0.0], ..Motion::ORIGIN }])
+}
+
+fn north_of(mounts: Option<&Mounts>) -> Option<f64> {
+    mounts.map(|mounts| mounts.mount[0].position[0])
+}
+
 #[test]
-fn cameras_on_one_rig_take_the_same_newest_mounts() {
-    let at = |north: f64| Mounts::new(&[Motion { position: [north, 0.0, 0.0], ..Motion::ORIGIN }]);
-    let north_of = |heard: &Heard, source: &str| heard.from(source).map(|mounts| mounts.mount[0].position[0]);
+fn cameras_on_one_rig_are_placed_by_the_same_newest_mounts() {
+    const RIG: &str = "sim/rig/mounts";
     let mut heard = Heard::default();
-    assert_eq!(north_of(&heard, "sim/rig/mounts"), None);
-    // Each camera hears its rig for itself, and one may have heard more than another when both are placed.
-    heard.hear("sim/rig/mounts", 100, at(1.0));
-    heard.hear("sim/rig/mounts", 300, at(3.0));
-    heard.hear("sim/rig/mounts", 200, at(2.0));
-    assert_eq!(north_of(&heard, "sim/rig/mounts"), Some(3.0), "the newest, whichever camera heard it");
+    assert_eq!(north_of(heard.newest(RIG, 0)), None, "nothing has been heard");
+    // Each camera hears its rig for itself. When both are placed, one has heard up to number 7
+    // and the other, asked a moment sooner, up to 6.
+    for number in [5, 6, 7, 6] {
+        heard.hear(RIG, number, numbered(number));
+    }
+    assert_eq!(north_of(heard.newest(RIG, 7)), Some(7.0));
+    assert_eq!(north_of(heard.newest(RIG, 6)), Some(7.0), "the one that heard less is placed by the newest too");
     // Another rig's are another matter.
-    heard.hear("sim/other/mounts", 50, at(9.0));
-    assert_eq!((north_of(&heard, "sim/other/mounts"), north_of(&heard, "sim/rig/mounts")), (Some(9.0), Some(3.0)));
+    heard.hear("sim/other/mounts", 50, numbered(50));
+    assert_eq!(north_of(heard.newest("sim/other/mounts", 50)), Some(50.0));
+    assert_eq!(north_of(heard.newest(RIG, 7)), Some(7.0));
+    assert_eq!(north_of(heard.newest("sim/nobody/mounts", 7)), None);
+}
+
+#[test]
+fn a_camera_that_hears_its_rig_no_more_is_left_where_it_is() {
+    const RIG: &str = "sim/rig/mounts";
+    let mut heard = Heard::default();
+    // One camera was unwired after number 6. Another, still wired, hears on.
+    heard.hear(RIG, 9, numbered(9));
+    assert_eq!(north_of(heard.newest(RIG, 9)), Some(9.0));
+    assert_eq!(north_of(heard.newest(RIG, 6)), None, "it does not follow a rig it hears no more");
+    // What was heard is asked afresh at every frame.
+    heard.clear();
+    assert_eq!(north_of(heard.newest(RIG, 9)), None);
+    // A rig of the same name is made anew, and its numbers start again. The camera that was
+    // wired to the old one is not wired to this one, and does not follow it by its name.
+    heard.hear(RIG, 1, numbered(1));
+    assert_eq!(north_of(heard.newest(RIG, 6)), None);
+    assert_eq!(north_of(heard.newest(RIG, 1)), Some(1.0), "the camera wired to the new one does");
 }
 
 #[test]

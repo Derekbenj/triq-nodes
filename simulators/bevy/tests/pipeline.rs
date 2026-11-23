@@ -139,8 +139,8 @@ fn a_controller_drives_the_rig_and_a_camera_on_it_sends_pictures() -> triq::Resu
 
     // Settings change while the nodes run: a new starting pose puts the rig
     // there, and a camera takes a new size. (Settings left out are the defaults.)
-    remote.set_params("rig", json!({ "translation": [1.0, 2.0, 3.0] }))?;
-    wait_for("the rig to be put elsewhere", || latest_pose(&pilot).filter(|pose| pose.translation == [1.0, 2.0, 3.0]));
+    remote.set_params("rig", json!({ "translation": [1.0, 2.0, -3.0] }))?;
+    wait_for("the rig to be put elsewhere", || latest_pose(&pilot).filter(|pose| pose.translation == [1.0, 2.0, -3.0]));
     remote.set_params("left", json!({ "width": 120, "height": 90, "hz": 60.0 }))?;
     let (small, pixels) =
         wait_for("a smaller picture", || Some(next_frame(&pilot)).filter(|(frame, _)| frame.width == 120));
