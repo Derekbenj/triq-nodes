@@ -531,12 +531,14 @@ fn route_square(quarter: f64) -> Route {
 fn it_keeps_its_limits_and_each_waypoints_speed_over_a_whole_mission() {
     // Taking off and flying three waypoints, the second asking for more than the limits allow,
     // with every profile: sampled every millisecond, no speed passes the least of the limits'
-    // and the waypoint's, and no rate passes its limit.
+    // and the waypoint's, and no rate passes its limit. Each leg turns little enough for its
+    // speed to bind: the second, 9.2 m turning 0.5 rad, is held to 3 / 9.2 of its way a second by
+    // its speed and to 0.5 / 0.5 by its yaw rate.
     let limits = Limits { max_speed: 3.0, max_acceleration: 2.0, max_yaw_rate: 0.5, max_yaw_acceleration: 0.4 };
     let spline = triq_algorithm_path_managers::SplineLimits::default();
     let waypoints = [
         Waypoint { position: [4.0, 0.0, -2.0], yaw: 1.0, speed: 1.0, hold_seconds: 0.5, hold_forever: false },
-        Waypoint { position: [4.0, 9.0, -4.0], yaw: -2.5, speed: 10.0, hold_seconds: 0.0, hold_forever: false },
+        Waypoint { position: [4.0, 9.0, -4.0], yaw: 1.5, speed: 10.0, hold_seconds: 0.0, hold_forever: false },
         Waypoint { position: [0.0, 0.0, -2.0], yaw: 3.0, speed: 2.0, hold_seconds: 0.0, hold_forever: false },
     ];
     for profile in [Profile::Quintic, Profile::Trapezoidal, Profile::Spline(spline)] {

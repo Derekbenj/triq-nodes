@@ -87,14 +87,16 @@ fn nothing_it_sends_jumps_whatever_it_is_told_and_whenever() {
             }
             let speed = sent.map_or(0.0, |(trajectory, _)| length(trajectory.velocity));
             let told = match stage {
-                // In mid-leg to the first waypoint: a new mission.
-                0 if now == Some((phases::FLYING, 0)) && time - since >= 1.0 => Some(Told::Mission),
+                // In mid-leg to the first waypoint: a new mission. The spline is slow to start.
+                0 if now == Some((phases::FLYING, 0)) && time - since >= 3.0 => Some(Told::Mission),
                 // In mid-leg again; then in mid-brake; then in mid-leg; in mid-return; in mid-descent.
-                1 if time - last >= 1.5 => Some(Told::To(Action::Hold)),
+                // Each comes once the brake before it, up to 1.5 s from 2 m/s at 2 m/s², is over,
+                // and the leg after it is under way.
+                1 if time - last >= 4.0 => Some(Told::To(Action::Hold)),
                 2 if time - last >= 0.05 => Some(Told::To(Action::Fly)),
-                3 if time - last >= 1.5 => Some(Told::To(Action::Return)),
-                4 if time - last >= 1.0 => Some(Told::To(Action::Land)),
-                5 if time - last >= 1.0 => Some(Told::To(Action::Fly)),
+                3 if time - last >= 3.5 => Some(Told::To(Action::Return)),
+                4 if time - last >= 3.5 => Some(Told::To(Action::Land)),
+                5 if time - last >= 3.5 => Some(Told::To(Action::Fly)),
                 // At rest: at the waypoint that holds until told, at the last, and on the ground.
                 6 if now == Some((phases::HOLDING, 1)) && time - since >= 0.5 => Some(Told::To(Action::GoOn)),
                 7 if now == Some((phases::HOLDING, 2)) && time - since >= 0.5 => Some(Told::To(Action::Land)),
