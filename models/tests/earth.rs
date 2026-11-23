@@ -34,7 +34,7 @@ fn degree_of_longitude(origin: &Origin) -> Result<f64, String> {
 }
 
 /// Where a place is in the earth's centred frame, in metres: x towards longitude 0 on the equator,
-/// z towards the north pole. The exact ellipsoid (NIMA TR8350.2, equation 4-14), with the place's
+/// z towards the north pole. The exact ellipsoid (as in NIMA TR8350.2, chapter 4), with the place's
 /// altitude taken as its height above the ellipsoid.
 fn earth_centred(place: Place) -> DVec3 {
     let squared_eccentricity = FLATTENING * (2.0 - FLATTENING);
@@ -46,6 +46,37 @@ fn earth_centred(place: Place) -> DVec3 {
         (normal + place.altitude) * cos_latitude * sin_longitude,
         (normal * (1.0 - squared_eccentricity) + place.altitude) * sin_latitude,
     )
+}
+
+/// WGS84's radius of curvature across a meridian at a latitude in radians: a/√(1 - e² sin² φ),
+/// e² = f(2 - f).
+fn prime_vertical_radius(latitude: f64) -> f64 {
+    let squared_eccentricity = FLATTENING * (2.0 - FLATTENING);
+    SEMI_MAJOR_AXIS / (1.0 - squared_eccentricity * latitude.sin().powi(2)).sqrt()
+}
+
+/// WGS84's radius of curvature along a meridian at a latitude in radians:
+/// a(1 - e²)/(1 - e² sin² φ)^(3/2).
+fn meridian_radius(latitude: f64) -> f64 {
+    let squared_eccentricity = FLATTENING * (2.0 - FLATTENING);
+    SEMI_MAJOR_AXIS * (1.0 - squared_eccentricity) / (1.0 - squared_eccentricity * latitude.sin().powi(2)).powf(1.5)
+}
+
+/// The furthest the flat map puts a place from where it truly is, measured level, of the places
+/// at `distance` from `origin` and at its altitude. The bearings are a tenth of a degree apart,
+/// and include the four where the error to second order is largest, ±atan √2 from north and
+/// from south, so that the worst cannot fall between them.
+fn worst_stray(origin: &Origin, distance: f64) -> Result<f64, String> {
+    let at_origin = Place::from(*origin);
+    let steepest = 2.0_f64.sqrt().atan();
+    let bearings = (0..3600).map(|step| TAU * f64::from(step) / 3600.0);
+    let mut worst = 0.0_f64;
+    for bearing in bearings.chain([steepest, -steepest, PI - steepest, PI + steepest]) {
+        let flat = DVec3::new(distance * bearing.cos(), distance * bearing.sin(), 0.0);
+        let exact = exact_offset(at_origin, origin.place(flat)?);
+        worst = worst.max((exact - flat).truncate().length());
+    }
+    Ok(worst)
 }
 
 /// The straight line from `from` to `to` along `from`'s own north, east and down: where `to`
@@ -296,22 +327,43 @@ fn a_position_more_than_half_way_round_the_parallel_is_refused() -> Result<(), S
 }
 
 #[test]
-fn the_flat_map_strays_from_the_exact_ellipsoid_as_its_doc_says() -> Result<(), String> {
-    // A flat map cannot follow a round earth. Its error grows as the square of the distance,
-    // mostly because meridians meet at the poles and the map draws them parallel: about
-    // 1.1·d²·tan(latitude)/2R at worst (R the prime-vertical radius, 6 387 km here). Worked out
-    // for the default origin: 7.4 cm at 1 km, 0.67 m at 3 km, 7.43 m at 10 km and 746 m at 100 km,
-    // the worst of sixteen bearings each, measured level (along the origin's north and east).
-    let origin = Origin::default();
-    let at_origin = origin.place(DVec3::ZERO)?;
-    for (distance, bound) in [(1e3, 0.08), (3e3, 0.7), (10e3, 7.5), (100e3, 750.0)] {
-        for step in 0..16 {
-            let bearing = TAU * f64::from(step) / 16.0;
-            let flat = DVec3::new(distance * bearing.cos(), distance * bearing.sin(), 0.0);
-            let exact = exact_offset(at_origin, origin.place(flat)?);
-            let stray = (exact - flat).truncate().length();
-            assert!(stray < bound, "{stray} m off at {distance} m and bearing {:.1}°", bearing.to_degrees());
+fn the_flat_map_strays_from_the_exact_ellipsoid_by_d_squared_tan_latitude_over_root_3_r() -> Result<(), String> {
+    // To second order, a place d_N north and d_E east on the map is truly d_E²·tan φ₀/2R further
+    // north, because the parallel through the origin curves away from a straight line east, and
+    // d_E·d_N·tan φ₀/R less far east, because parallels shrink going north while the map keeps
+    // them all as long as the origin's. R is the prime-vertical radius raised to the origin. The
+    // two together are largest where sin² of the bearing is 2/3, at d²·tan φ₀/(√3·R). Terms of the
+    // next order add less than 1% out to 100 km, at the default origin and at 80°.
+    for origin in [Origin::default(), origin(80.0, 30.0, 0.0)] {
+        let latitude = origin.latitude.to_radians();
+        let radius = prime_vertical_radius(latitude) + origin.altitude;
+        for distance in [1e3, 10e3, 100e3] {
+            let formula = distance * distance * latitude.tan() / (3.0_f64.sqrt() * radius);
+            let worst = worst_stray(&origin, distance)?;
+            assert!(
+                (worst / formula - 1.0).abs() < 0.01,
+                "{worst} m off at {distance} m from {origin:?}, not about {formula} m"
+            );
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_place_above_the_origins_altitude_is_further_from_it_than_the_map_says() -> Result<(), String> {
+    // The map spreads places by the origin's own radius. One Δh higher is on a sphere that much
+    // larger, and so d·Δh/R further out, R the meridian's radius raised to the origin here, due
+    // north. 10 km away and 1 km up or down, that is 1.57 m.
+    let origin = Origin::default();
+    let at_origin = Place::from(origin);
+    let radius = meridian_radius(origin.latitude.to_radians()) + origin.altitude;
+    let level = DVec3::new(10_000.0, 0.0, 0.0);
+    let level_offset = exact_offset(at_origin, origin.place(level)?) - level;
+    for up in [1000.0, -1000.0] {
+        let raised = DVec3::new(10_000.0, 0.0, -up);
+        let further = (exact_offset(at_origin, origin.place(raised)?) - raised - level_offset).x;
+        let expected = 10_000.0 * up / radius;
+        assert!((further / expected - 1.0).abs() < 0.01, "{further} m further at {up} m up, not {expected} m");
     }
     Ok(())
 }
