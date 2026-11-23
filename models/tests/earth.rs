@@ -341,7 +341,7 @@ fn a_pressure_the_troposphere_does_not_have_is_refused() {
 /// here), the field north, east and down in nT, and its inclination and declination in degrees.
 /// The field is published to 0.1 nT and the angles to 0.01°.
 #[rustfmt::skip]
-const WMM2025_TEST_VALUES: [(f64, f64, f64, f64, [f64; 3], f64, f64); 12] = [
+const WMM2025_TEST_VALUES: [TestValue; 12] = [
     (2025.0,   0.0,  80.0,    0.0, [ 6521.6,   145.9,  54791.5],  83.21,  1.28),
     (2025.0,   0.0,   0.0,  120.0, [39677.8,  -109.6, -10580.2], -14.93, -0.16),
     (2025.0,   0.0, -80.0, -120.0, [ 6117.5, 15751.9, -52022.5], -72.00, 68.78),
@@ -355,6 +355,9 @@ const WMM2025_TEST_VALUES: [(f64, f64, f64, f64, [f64; 3], f64, f64); 12] = [
     (2027.5, 100.0,   0.0,  120.0, [37711.5,  -148.7,  -9969.8], -14.81, -0.23),
     (2027.5, 100.0, -80.0, -120.0, [ 5984.0, 14760.1, -49317.7], -72.10, 67.93),
 ];
+
+/// One of NOAA's test values: date, height, latitude, longitude, field, inclination, declination.
+type TestValue = (f64, f64, f64, f64, [f64; 3], f64, f64);
 
 #[test]
 fn the_magnetic_field_is_what_noaa_publishes_for_wmm2025() -> Result<(), String> {

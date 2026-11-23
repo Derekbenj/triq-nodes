@@ -2,12 +2,15 @@
 //!
 //! A sensor turns where a body truly is into what it would read, and an estimator turns readings
 //! back into where the body is. Both need the same earth, and this is it, as plain arithmetic.
-//! `origin.rs` puts the world's flat ground on the globe, and `atmosphere.rs` is the standard air
-//! over it.
+//! `origin.rs` puts the world's flat ground on the globe, `atmosphere.rs` is the standard air over
+//! it, and `magnetic.rs` the earth's magnetic field, from the coefficients in `wmm2025.rs`.
 mod atmosphere;
+mod magnetic;
 mod origin;
+mod wmm2025;
 
 pub use atmosphere::{Air, air, pressure_altitude};
+pub use magnetic::{declination, inclination, magnetic_field};
 pub use origin::Origin;
 
 /// What a mass weighs per kilogram, in metres per second squared. The one value everything here uses.
