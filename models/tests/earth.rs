@@ -334,3 +334,116 @@ fn a_pressure_the_troposphere_does_not_have_is_refused() {
         assert!(earth::pressure_altitude(pressure).is_err(), "{pressure} Pa");
     }
 }
+
+/// NOAA/NCEI and BGS, "Test Values for WMM2025" (February 2025),
+/// https://www.ncei.noaa.gov/sites/default/files/2025-02/WMM2025testvalues.pdf: date, height above
+/// the WGS84 ellipsoid in km, latitude and longitude in degrees (the published 240° is -120°
+/// here), the field north, east and down in nT, and its inclination and declination in degrees.
+/// The field is published to 0.1 nT and the angles to 0.01°.
+#[rustfmt::skip]
+const WMM2025_TEST_VALUES: [(f64, f64, f64, f64, [f64; 3], f64, f64); 12] = [
+    (2025.0,   0.0,  80.0,    0.0, [ 6521.6,   145.9,  54791.5],  83.21,  1.28),
+    (2025.0,   0.0,   0.0,  120.0, [39677.8,  -109.6, -10580.2], -14.93, -0.16),
+    (2025.0,   0.0, -80.0, -120.0, [ 6117.5, 15751.9, -52022.5], -72.00, 68.78),
+    (2025.0, 100.0,  80.0,    0.0, [ 6216.0,    92.4,  52598.8],  83.26,  0.85),
+    (2025.0, 100.0,   0.0,  120.0, [37688.6,   -96.2, -10152.1], -15.08, -0.15),
+    (2025.0, 100.0, -80.0, -120.0, [ 5907.6, 14780.3, -49540.7], -72.19, 68.21),
+    (2027.5,   0.0,  80.0,    0.0, [ 6500.8,   294.5,  54869.4],  83.24,  2.59),
+    (2027.5,   0.0,   0.0,  120.0, [39701.6,  -167.4, -10381.8], -14.65, -0.24),
+    (2027.5,   0.0, -80.0, -120.0, [ 6200.7, 15730.3, -51783.7], -71.92, 68.49),
+    (2027.5, 100.0,  80.0,    0.0, [ 6196.7,   233.8,  52670.5],  83.29,  2.16),
+    (2027.5, 100.0,   0.0,  120.0, [37711.5,  -148.7,  -9969.8], -14.81, -0.23),
+    (2027.5, 100.0, -80.0, -120.0, [ 5984.0, 14760.1, -49317.7], -72.10, 67.93),
+];
+
+#[test]
+fn the_magnetic_field_is_what_noaa_publishes_for_wmm2025() -> Result<(), String> {
+    for (year, height, latitude, longitude, nanotesla, inclination, declination) in WMM2025_TEST_VALUES {
+        let field = earth::magnetic_field(place(latitude, longitude, height * 1000.0), year)?;
+        let published = DVec3::from_array(nanotesla) * 1e-9;
+        let off = (field - published).abs().max_element();
+        assert!(off <= 0.05e-9, "{field} T at {latitude}°, {longitude}°, {height} km in {year}: {off} T off");
+        let inclination_off = (earth::inclination(field).to_degrees() - inclination).abs();
+        let declination_off = (earth::declination(field).to_degrees() - declination).abs();
+        assert!(inclination_off <= 0.005, "inclination {inclination_off}° off at {latitude}°, {longitude}°");
+        assert!(declination_off <= 0.005, "declination {declination_off}° off at {latitude}°, {longitude}°");
+    }
+    Ok(())
+}
+
+#[test]
+fn the_magnetic_field_points_down_in_the_north_and_up_in_the_south() -> Result<(), String> {
+    // The dip equator, where the field is level, is never more than about 15° from the equator.
+    for latitude in [30.0, 60.0] {
+        for step in 0..12 {
+            let longitude = -180.0 + 30.0 * f64::from(step);
+            let north = earth::magnetic_field(place(latitude, longitude, 0.0), 2026.0)?;
+            let south = earth::magnetic_field(place(-latitude, longitude, 0.0), 2026.0)?;
+            assert!(north.z > 0.0, "{north} at {latitude}°, {longitude}°");
+            assert!(south.z < 0.0, "{south} at -{latitude}°, {longitude}°");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn at_the_default_origin_a_compass_points_about_eleven_degrees_east_of_north_in_2025() -> Result<(), String> {
+    let field = earth::magnetic_field(Origin::default().place(DVec3::ZERO)?, 2025.0)?;
+    let declination = earth::declination(field).to_degrees();
+    assert!((10.0..12.0).contains(&declination), "{declination}°");
+    Ok(())
+}
+
+#[test]
+fn declination_is_east_of_north_and_inclination_below_level() {
+    let degrees = |radians: f64| radians.to_degrees();
+    assert!((degrees(earth::declination(DVec3::new(1.0, 1.0, 0.0))) - 45.0).abs() < 1e-12);
+    assert!((degrees(earth::declination(DVec3::new(1.0, -1.0, 5.0))) + 45.0).abs() < 1e-12);
+    assert!((degrees(earth::declination(DVec3::new(-1.0, 0.0, 0.0))) - 180.0).abs() < 1e-12);
+    assert!((degrees(earth::inclination(DVec3::new(0.0, 1.0, 1.0))) - 45.0).abs() < 1e-12);
+    assert!((degrees(earth::inclination(DVec3::new(1.0, 0.0, -1.0))) + 45.0).abs() < 1e-12);
+    assert!((degrees(earth::inclination(DVec3::new(0.0, 0.0, 2.0))) - 90.0).abs() < 1e-12);
+}
+
+#[test]
+fn outside_wmm2025s_dates_there_is_no_field() {
+    // WMM2025 holds from the start of 2025 to the start of 2030.
+    let place = place(40.0, -111.0, 1400.0);
+    for year in [2024.999, 2030.0, f64::NAN, f64::INFINITY] {
+        assert!(earth::magnetic_field(place, year).is_err(), "{year}");
+    }
+    assert!(earth::magnetic_field(place, 2025.0).is_ok());
+    assert!(earth::magnetic_field(place, 2029.999).is_ok());
+}
+
+#[test]
+fn outside_wmm2025s_heights_there_is_no_field() {
+    // NOAA gives WMM's heights as 1 km below the ellipsoid to 850 km above it.
+    for altitude in [-1000.5, 850_000.5, f64::NAN] {
+        assert!(earth::magnetic_field(place(40.0, -111.0, altitude), 2026.0).is_err(), "{altitude} m");
+    }
+    assert!(earth::magnetic_field(place(40.0, -111.0, -1000.0), 2026.0).is_ok());
+    assert!(earth::magnetic_field(place(40.0, -111.0, 850_000.0), 2026.0).is_ok());
+}
+
+#[test]
+fn a_place_that_is_not_on_the_earth_has_no_field() {
+    for place in [place(90.5, 0.0, 0.0), place(f64::NAN, 0.0, 0.0), place(0.0, 180.5, 0.0), place(0.0, f64::NAN, 0.0)] {
+        assert!(earth::magnetic_field(place, 2026.0).is_err(), "{place:?}");
+    }
+}
+
+#[test]
+fn at_the_poles_the_magnetic_field_is_what_it_is_beside_them() -> Result<(), String> {
+    // 1e-7° from a pole is 1 cm. The field changes by about its own size over a radian, some
+    // 60 µT, and so by 1e-13 T over that centimetre.
+    for latitude in [90.0_f64, -90.0] {
+        for longitude in [-180.0, -111.0, 0.0, 80.0, 180.0] {
+            let at = earth::magnetic_field(place(latitude, longitude, 1400.0), 2026.0)?;
+            let beside = earth::magnetic_field(place(latitude.signum() * (90.0 - 1e-7), longitude, 1400.0), 2026.0)?;
+            assert!(at.is_finite(), "{at} at {latitude}°, {longitude}°");
+            assert!((at - beside).length() < 1e-12, "{at} at {latitude}°, {beside} beside it");
+        }
+    }
+    Ok(())
+}
