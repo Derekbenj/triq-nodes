@@ -251,7 +251,7 @@ fn add(a: [f64; 3], b: [f64; 3], times: f64) -> [f64; 3] {
 /// one with a jerk and a snap too; one in four beyond its limits, by up to half as much again.
 fn start_for(random: &mut Random, number: u64, limits: Limits, spline: SplineLimits) -> Trajectory {
     let from = random.pose();
-    let beyond = if number % 4 == 0 { 1.5 } else { 1.0 };
+    let beyond = if number.is_multiple_of(4) { 1.5 } else { 1.0 };
     let mut start = Trajectory { position: from.position, yaw: from.yaw, ..Trajectory::default() };
     start.velocity = random.vector(beyond * limits.max_speed);
     start.yaw_rate = random.between(-beyond, beyond) * limits.max_yaw_rate;
@@ -331,7 +331,8 @@ fn cubic_brakes_from_every_finite_start() {
     let mut random = Random(7);
     for number in 0..LEGS {
         let limits = random.limits();
-        let start = start_for(&mut random, number, limits, spline_limits(&mut random));
+        let spline = spline_limits(&mut random);
+        let start = start_for(&mut random, number, limits, spline);
         let brake = Brake::cubic(&start, limits).unwrap();
         let (speed, turning) = (length(start.velocity), start.yaw_rate.abs());
         // Its velocity falls as 1 - 3u² + 2u³, whose rate 6u(1 - u) peaks halfway at 1.5: over the

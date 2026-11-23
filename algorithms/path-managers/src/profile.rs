@@ -90,12 +90,12 @@ impl Leg {
         })
     }
 
-    /// `start`, moving, brought to rest where it naturally stops, as `profile` brakes: through
-    /// acceleration for a quintic or trapezoidal profile, through snap for a spline. From a start
-    /// within `limits` there is always one; see [`Brake`] for which limits it keeps.
+    /// `start`, moving, brought to rest where it naturally stops, as `profile` brakes: from its
+    /// velocity for a quintic or trapezoidal profile, and from its velocity and acceleration for a
+    /// spline. From any finite start there is one; see [`Brake`] for which limits it keeps.
     pub fn brake(profile: Profile, start: &Trajectory, limits: Limits) -> Result<Self, Error> {
         Ok(Leg::Brake(match profile {
-            Profile::Quintic | Profile::Trapezoidal => Brake::quintic(start, limits)?,
+            Profile::Quintic | Profile::Trapezoidal => Brake::cubic(start, limits)?,
             Profile::Spline(spline) => Brake::spline(start, limits, spline)?,
         }))
     }

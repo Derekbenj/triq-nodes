@@ -7,8 +7,6 @@ pub enum Error {
     NotFinite,
     /// A limit that is not a finite number more than zero: its name as it is typed, and its value.
     Limit { name: &'static str, value: f64 },
-    /// A brake was asked to start faster, or accelerating harder, than its limits allow.
-    StartBeyondLimits,
     /// No duration was found that the leg's admission test passes.
     NoDuration,
     /// It was sampled before it began.
@@ -22,9 +20,6 @@ impl std::fmt::Display for Error {
                 f.write_str("a position, heading, turn or time is not a finite number, or is too large")
             }
             Error::Limit { name, value } => write!(f, "{name} is {value}: it must be a number more than zero"),
-            Error::StartBeyondLimits => {
-                f.write_str("a brake would start faster, or accelerating harder, than its limits allow")
-            }
             Error::NoDuration => f.write_str("no duration passes the leg's admission test"),
             Error::OutsideLeg => f.write_str("sampled before the leg began"),
         }

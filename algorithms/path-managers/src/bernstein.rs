@@ -4,26 +4,12 @@
 //! `Σ bᵢ C(n, i) uⁱ (1 - u)ⁿ⁻ⁱ` for its n + 1 control points bᵢ. It starts at b₀ and ends at bₙ, and
 //! a curve that starts or ends with some of its rates is written down by its first or last
 //! control points, as the legs and brakes here are.
-use glam::DVec3;
 use std::ops::{Add, Mul, Sub};
 
-/// What a polynomial's values may be: a number, or a vector of three. The default is zero.
-pub trait Value: Copy + Default + Add<Output = Self> + Sub<Output = Self> + Mul<f64, Output = Self> {
-    /// How far from zero it is: the size of a number, the length of a vector.
-    fn size(self) -> f64;
-}
+/// What a polynomial's values may be: numbers, or vectors of them. The default is zero.
+pub trait Value: Copy + Default + Add<Output = Self> + Sub<Output = Self> + Mul<f64, Output = Self> {}
 
-impl Value for f64 {
-    fn size(self) -> f64 {
-        self.abs()
-    }
-}
-
-impl Value for DVec3 {
-    fn size(self) -> f64 {
-        self.length()
-    }
-}
+impl<V: Copy + Default + Add<Output = V> + Sub<Output = V> + Mul<f64, Output = V>> Value for V {}
 
 /// A polynomial over a time, from its control points.
 #[derive(Debug, Clone, PartialEq)]
