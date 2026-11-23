@@ -99,35 +99,63 @@ impl Flow {
     }
 }
 
-/// The force and the moment of still air on a fixed wing going `air` through it, along its own
-/// axes, turning at `rates` about them, with its surfaces at `surfaces`.
+/// The force and the moment of still air on a fixed wing going `air` through it, (u, v, w) along
+/// its own axes, turning at `rates`, (p, q, r) about them, with its surfaces at `surfaces`.
+///
+/// Lift, drag and the pitching moment are the book's, made by the air in the wing's plane of
+/// symmetry: the air along the span slides past its sections and presses on none of them. That air
+/// comes at α, at √(u² + w²) = Vₐ cos β, and presses with the book's ½ρVₐ² times cos²β. The side
+/// force and the rolling and yawing moments are the book's, made by all of the air.
 pub fn wrench(settings: &Settings, air: DVec3, rates: DVec3, surfaces: &Deflections) -> Wrench {
     let Flow { airspeed, angle_of_attack: alpha, sideslip: beta } = Flow::of(air);
-    let Deflections { aileron, elevator, rudder } = *surfaces;
-    let (span, chord) = (settings.wing_span, settings.wing_chord);
-    // A coefficient of 1 makes ½ ρ Vₐ² S. A rate's coefficient is the rate times half a length
-    // over Vₐ: multiplied out, it makes ½ ρ Vₐ S times the rate times half the length, which is
-    // nothing standing still.
-    let per_rate = 0.5 * settings.air_density * settings.wing_area * airspeed;
-    let per_coefficient = per_rate * airspeed;
-    let (roll_rate, pitch_rate, yaw_rate) = (rates.x * span / 2.0, rates.y * chord / 2.0, rates.z * span / 2.0);
-    let longitudinal = |coefficient: f64, rate: f64, surface: f64| {
-        per_coefficient * (coefficient + surface * elevator) + per_rate * rate * pitch_rate
+    let Deflections { aileron: delta_a, elevator: delta_e, rudder: delta_r } = *surfaces;
+    let (rho, area, span, chord) = (settings.air_density, settings.wing_area, settings.wing_span, settings.wing_chord);
+    let in_plane = air.x.hypot(air.z);
+    // The dynamic pressure times the wing's area: what a coefficient of 1 makes.
+    let longitudinal = 0.5 * rho * in_plane * in_plane * area;
+    let lateral = 0.5 * rho * airspeed * airspeed * area;
+    // The rates made dimensionless by the speed of the air that makes their forces: the book's
+    // p̂ = b p / 2Vₐ and r̂ = b r / 2Vₐ, and q̂ = c q / 2V with V the speed in the plane of symmetry.
+    let q_hat = dimensionless(chord * rates.y, in_plane);
+    let (p_hat, r_hat) = (dimensionless(span * rates.x, airspeed), dimensionless(span * rates.z, airspeed));
+    // The book's lift, drag and pitching moment: C(α) + C_q q̂ + C_δe δe of each.
+    let (lift, drag, pitch) = (&settings.lift, &settings.drag, &settings.pitch);
+    let lift_force =
+        longitudinal * (lift_coefficient(settings, alpha) + lift.pitch_rate * q_hat + lift.elevator * delta_e);
+    let drag_force =
+        longitudinal * (drag_coefficient(settings, alpha) + drag.pitch_rate * q_hat + drag.elevator * delta_e);
+    let pitching_moment = longitudinal
+        * chord
+        * (pitch_coefficient(settings, alpha) + pitch.pitch_rate * q_hat + pitch.elevator * delta_e);
+    // The book's side force and rolling and yawing moments: C_0 + C_β β + C_p p̂ + C_r r̂ + C_δa δa
+    // + C_δr δr of each.
+    let coefficient = |of: &Lateral| {
+        of.zero
+            + of.sideslip * beta
+            + of.roll_rate * p_hat
+            + of.yaw_rate * r_hat
+            + of.aileron * delta_a
+            + of.rudder * delta_r
     };
-    let lift = longitudinal(lift_coefficient(settings, alpha), settings.lift.pitch_rate, settings.lift.elevator);
-    let drag = longitudinal(drag_coefficient(settings, alpha), settings.drag.pitch_rate, settings.drag.elevator);
-    let pitch = longitudinal(pitch_coefficient(settings, alpha), settings.pitch.pitch_rate, settings.pitch.elevator);
-    let lateral = |of: &Lateral| {
-        per_coefficient * (of.zero + of.sideslip * beta + of.aileron * aileron + of.rudder * rudder)
-            + per_rate * (of.roll_rate * roll_rate + of.yaw_rate * yaw_rate)
-    };
+    let (side_force, rolling_moment, yawing_moment) = (
+        lateral * coefficient(&settings.side),
+        lateral * span * coefficient(&settings.roll),
+        lateral * span * coefficient(&settings.yaw),
+    );
     let (sin, cos) = alpha.sin_cos();
     Wrench {
-        // Lift is square to the air and drag against it, both in the plane of the front and down,
-        // where the air comes at α.
-        force: DVec3::new(lift * sin - drag * cos, lateral(&settings.side), -lift * cos - drag * sin),
-        torque: DVec3::new(span * lateral(&settings.roll), chord * pitch, span * lateral(&settings.yaw)),
+        // Lift is square to the air and drag against it, in the plane of symmetry, where the air
+        // comes at α: the book's turning of them into the body's axes.
+        force: DVec3::new(lift_force * sin - drag_force * cos, side_force, -lift_force * cos - drag_force * sin),
+        torque: DVec3::new(rolling_moment, pitching_moment, yawing_moment),
     }
+}
+
+/// A rate times a length, made dimensionless by twice the speed of the air. Where that speed's
+/// square is nothing, the dynamic pressure the result is multiplied by is nothing too, and the
+/// division would not be a number: it is then 0.
+fn dimensionless(rate_times_length: f64, speed: f64) -> f64 {
+    if speed * speed > 0.0 { rate_times_length / (2.0 * speed) } else { 0.0 }
 }
 
 /// C_L(α), the book's eq. 4.9: the linear lift where the flow over the wing is attached, and a
