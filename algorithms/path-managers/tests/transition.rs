@@ -143,6 +143,22 @@ fn its_duration_is_its_estimate_grown_by_quarters_and_it_keeps_its_limits_throug
 }
 
 #[test]
+fn a_first_guess_too_short_grows_by_a_quarter_at_a_time() {
+    // Going north at 1.5 m/s and to stop where it is: no distance, so the estimate is the time to
+    // stop at full braking, 1.5 / 1.5 = 1 s. Over 1 s, by `powers`, it is 1.5u - 9u³ + 12u⁴ -
+    // 4.5u⁵, whose acceleration -54u + 144u² - 90u³ is -5.9 m/s² a quarter of the way: far past
+    // 1.5, so that 1 s fails and the duration is 1 s grown by a quarter at least once.
+    let start = Trajectory { velocity: [1.5, 0.0, 0.0], ..Trajectory::default() };
+    let leg = QuinticTransition::new(start, Pose::default(), 2.5, 1.5).unwrap();
+    let growths = leg.duration().ln() / 1.25f64.ln();
+    assert!((growths - growths.round()).abs() < 1e-9 && growths.round() >= 1.0, "{} s", leg.duration());
+    for step in 0..=10_000 {
+        let sample = leg.sample(leg.duration() * f64::from(step) / 10_000.0).unwrap();
+        assert!(length(sample.velocity) <= 2.5 && length(sample.acceleration) <= 1.5, "{sample:?}");
+    }
+}
+
+#[test]
 fn a_start_that_must_break_a_limit_whatever_the_duration_finds_none() {
     // At its speed limit and speeding up: it is over the limit at once, however long it takes.
     let racing = Trajectory { velocity: [2.5, 0.0, 0.0], acceleration: [0.5, 0.0, 0.0], ..Trajectory::default() };
