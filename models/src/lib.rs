@@ -11,6 +11,7 @@ pub mod double_integrator;
 pub mod mount;
 pub mod rigid;
 pub mod single_integrator;
+pub mod unicycle;
 
 use glam::{DMat3, DQuat, DVec3};
 

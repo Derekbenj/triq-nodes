@@ -139,9 +139,9 @@ fn driven_at_2_m_s_turning_at_half_a_radian_a_second_it_settles_on_a_circle_of_r
     let lap = (2.0 * PI / 0.5 / dt).round() as usize;
     fly(&settings(), settled, &command, dt, lap, |motion| {
         let radius = (motion.position - centre).length();
-        assert!((radius - 4.0).abs() < 1e-3, "{radius} m from the centre");
+        assert!((radius - 4.0).abs() < 1e-6, "{radius} m from the centre");
         let (_, _, sideslip) = along(motion);
-        assert!(sideslip.abs() < 1e-3, "sideslip {sideslip}");
+        assert!(sideslip.abs() < 1e-6, "sideslip {sideslip}");
         assert_eq!(motion.position.z, 0.0);
     });
 }
