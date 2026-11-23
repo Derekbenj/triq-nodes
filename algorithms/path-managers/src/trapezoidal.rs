@@ -77,8 +77,9 @@ impl TrapezoidalLeg {
         let mut began = 0.0;
         for piece in &self.pieces {
             if elapsed < began + piece.duration() {
-                // Rounding must not take it past the end of the piece it is in.
-                return piece.sample((elapsed - began).min(piece.duration()));
+                // Less than the rounded sum is less than the exact sum, so the rounded
+                // difference is never past the piece's end.
+                return piece.sample(elapsed - began);
             }
             began += piece.duration();
         }
