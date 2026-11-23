@@ -167,19 +167,23 @@ fn a_velocity_becomes_an_acceleration_along_the_heading() {
 
 #[test]
 fn a_height_with_a_velocity_is_held_through_the_down_velocity_it_asks_for() {
-    // 10 m up and asked for 12: 1 m/s per m makes 2 m/s up, and 0.25 g per m/s makes 0.5 g up,
-    // a thrust of 1.5 weights. North and east are velocities: the 5 m north the body is from the
-    // origin is no business of this mode.
+    // 10 m up and asked for 12: 1 m/s per m makes 2 m/s up, 2.2 more than the body sinks at, and
+    // 0.125 g per m/s makes 0.275 g up, a thrust of 1.275 weights. North and east are velocities,
+    // 0.3 and 0.4 m/s from the body's, at 0.5 and 0.25 g per m/s: 0.15 g forward and 0.1 g left,
+    // facing north. The body's place north and east is no business of this mode.
     let settings = CascadeSettings {
-        position: [kp(1.0); 3],
-        velocity: [kp(0.5), kp(0.5), kp(0.25)],
-        attitude: [kp(1.0), kp(1.0), OFF],
+        position: [kp(3.0), kp(2.0), kp(1.0)],
+        velocity: [kp(0.5), kp(0.25), kp(0.125)],
+        attitude: [kp(1.0), kp(2.0), OFF],
+        rates: [OFF, OFF, kp(3.0)],
         ..settings()
     };
-    let motion = Motion { position: [5.0, 0.0, -10.0], ..Motion::ORIGIN };
-    let wrench = step(settings, &motion, command(modes::VELOCITY_ALTITUDE_YAW_RATE, [0.0, 0.0, -12.0, 0.0]));
-    assert_eq!(wrench.force, [0.0, 0.0, -30.0]);
-    assert_eq!(wrench.torque, [0.0, 0.0, 0.0]);
+    let motion = Motion { position: [5.0, 3.0, -10.0], velocity: [0.1, -0.2, 0.2], ..Motion::ORIGIN };
+    let wrench = step(settings, &motion, command(modes::VELOCITY_ALTITUDE_YAW_RATE, [0.4, -0.6, -12.0, 0.25]));
+    let along = DVec3::new(-0.15, 0.1, 1.275);
+    let (roll, pitch) = ((-0.1 / along.length()).asin(), (-0.15f64 / 1.275).atan());
+    assert_near(wrench.torque, [roll, 2.0 * pitch, 0.75]);
+    assert!((wrench.force[2] + 20.0 * 1.275).abs() < 1e-12, "{:?}", wrench.force);
 }
 
 /// Gains for the two position modes: (0.5, 0.25, 1) m/s per m, 0.25 g per m/s, 1 N m per rad,
@@ -260,9 +264,23 @@ fn near_free_fall_the_body_is_kept_level() {
     // Asked for 0.9999 g down and 0.0005 g forward, the thrust is a twentieth of a percent of
     // the weight, and points 79° forward of up. It is not worth turning to: the least thrust
     // there is would be pointed that way.
-    let settings = CascadeSettings { attitude: [kp(1.0), kp(1.0), OFF], ..settings() };
-    let wrench = step(settings, &Motion::ORIGIN, command(modes::ACCELERATION_YAW_RATE, [0.0005, 0.0, 0.9999, 0.0]));
+    let settings = || CascadeSettings { attitude: [kp(1.0), kp(1.0), OFF], ..settings() };
+    let wrench = step(settings(), &Motion::ORIGIN, command(modes::ACCELERATION_YAW_RATE, [0.0005, 0.0, 0.9999, 0.0]));
     assert_eq!(wrench.torque, [0.0; 3]);
+    // With 0.002 g forward, the thrust is two thousandths of the weight, 87° forward of up, and is
+    // turned to as far as the 1.2 rad of pitch allows.
+    let wrench = step(settings(), &Motion::ORIGIN, command(modes::ACCELERATION_YAW_RATE, [0.002, 0.0, 0.9999, 0.0]));
+    assert_eq!(wrench.torque, [0.0, -1.2, 0.0]);
+}
+
+#[test]
+fn asked_to_fall_faster_than_gravity_and_go_forward_it_stays_upright_and_noses_down() {
+    // 1.5 g down and 0.2 g forward wants the thrust pointed down and back, which an upright body
+    // cannot do. It gets the least thrust there is, pitched forward: tan pitch = −0.2/|1 − 1.5|.
+    let settings = CascadeSettings { attitude: [kp(1.0), kp(1.0), OFF], ..settings() };
+    let wrench = step(settings, &Motion::ORIGIN, command(modes::ACCELERATION_YAW_RATE, [0.2, 0.0, 1.5, 0.0]));
+    assert_near(wrench.torque, [0.0, (-0.2f64 / 0.5).atan(), 0.0]);
+    assert_eq!(wrench.force[2], 0.0);
 }
 
 #[test]
@@ -323,22 +341,79 @@ fn the_thrust_is_kept_between_the_least_and_the_most_throttle_in_newtons() {
 
 #[test]
 fn a_torque_past_the_limit_is_not_learned_by_the_loop_that_asks_for_it() {
-    // A loop that may ask for 10 N m, on a body that is given 0.1. Held level and asked for
-    // 0.2 rad, or 0.2 rad/s, for twenty seconds, it asks for more than 0.1 all along.
+    // Loops that may ask for 10 N m, on a body given 0.4, 0.1 and 0.2 about its front, right and
+    // down. Held still and asked for twice that in angle or in rate, at 1 N m per rad or rad/s
+    // and as much again each second, for twenty seconds, each asks for more than it is given.
     let learning = PidGains { kp: 1.0, ki: 1.0, kd: 0.0, tau: 0.05, min: Some(-10.0), max: Some(10.0) };
-    let attitude = CascadeSettings { attitude: [learning, OFF, OFF], max_torque: [0.1; 3], ..settings() };
-    let rates = CascadeSettings { rates: [learning, OFF, OFF], max_torque: [0.1; 3], ..settings() };
-    for (settings, mode) in [(attitude, modes::ATTITUDE_YAW_RATE_THRUST), (rates, modes::BODY_RATES_THRUST)] {
+    let limit = [0.4, 0.1, 0.2];
+    let attitude = CascadeSettings { attitude: [learning; 3], max_torque: limit, ..settings() };
+    let rates = CascadeSettings { rates: [learning; 3], max_torque: limit, ..settings() };
+    for (settings, mode) in [(attitude, modes::ATTITUDE_YAW_THRUST), (rates, modes::BODY_RATES_THRUST)] {
         let mut cascade = Cascade::new(settings).unwrap();
-        let mut asked = command(mode, [0.2, 0.0, 0.0, 20.0]);
+        let mut asked = command(mode, [0.8, 0.2, 0.4, 20.0]);
         for _ in 0..2000 {
-            assert_eq!(cascade.step(&Motion::ORIGIN, &asked, DT).unwrap().torque[0], 0.1);
+            assert_eq!(cascade.step(&Motion::ORIGIN, &asked, DT).unwrap().torque, limit);
         }
-        // Asked for nothing, it lets go at once. What is left is the half trapezoid down from
-        // 0.2, 0.005 · 0.2. Twenty seconds learned at 0.2 would be 4 N m.
-        asked.values[0] = 0.0;
-        let torque = cascade.step(&Motion::ORIGIN, &asked, DT).unwrap().torque[0];
-        assert!((torque - 0.001).abs() < 1e-12, "{torque}");
+        // Asked for nothing, each lets go at once. What is left is the half trapezoid down from
+        // what it was asked, 0.005 times it. Twenty seconds learned would be 40 times it.
+        asked.values = [0.0, 0.0, 0.0, 20.0];
+        assert_near(cascade.step(&Motion::ORIGIN, &asked, DT).unwrap().torque, [0.004, 0.001, 0.002]);
+    }
+}
+
+#[test]
+fn a_velocity_loop_does_not_learn_past_the_tilt_there_is() {
+    // North or east, an integral alone of 1 g per m s, asked for 1 m/s more than the body has,
+    // a quarter of a second apart: 0.25 g a step. Allowed 0.5 rad of roll and 0.25 of pitch, the
+    // most the body can make level either way is tan 0.25 = 0.255 g, so each loop stops at
+    // 0.25 g, a tilt of atan 0.25. North is a pitch, nose down; east a roll to the right.
+    let learning = PidGains { ki: 1.0, ..OFF };
+    let settings = || CascadeSettings {
+        velocity: [learning, learning, OFF],
+        attitude: [kp(1.0), kp(1.0), OFF],
+        max_angle: [0.5, 0.25],
+        ..settings()
+    };
+    let tilt = 0.25f64.atan();
+    for (asked, held) in [([1.0, 0.0], [0.0, -tilt, 0.0]), ([0.0, 1.0], [tilt, 0.0, 0.0])] {
+        let mut cascade = Cascade::new(settings()).unwrap();
+        let fly = |cascade: &mut Cascade, sign: f64| {
+            let asked = command(modes::VELOCITY_YAW_RATE, [sign * asked[0], sign * asked[1], 0.0, 0.0]);
+            cascade.step(&Motion::ORIGIN, &asked, 0.25).unwrap().torque
+        };
+        for _ in 0..20 {
+            fly(&mut cascade, 1.0);
+        }
+        assert_near(fly(&mut cascade, 1.0), held);
+        // Asked the other way: the trapezoid of 1 and −1 adds nothing, and the next step takes
+        // the 0.25 g off. Had the loop learned on, it would still ask for all the tilt there is.
+        assert_near(fly(&mut cascade, -1.0), held);
+        assert_near(fly(&mut cascade, -1.0), [0.0; 3]);
+    }
+}
+
+#[test]
+fn the_down_velocity_loop_does_not_learn_past_the_thrust_there_is() {
+    // An integral alone of 1 g per m s, asked to climb or to sink 1 m/s faster: 0.25 g a step.
+    // From a quarter to seven eighths throttle, half hovering, the thrust makes from 0.75 g up to
+    // 0.5 g down when level. The loop's own limits are 5 g up and 0.25 g down. So it stops at
+    // 0.75 g up, all the thrust there is, 35 N, and at its own 0.25 g down, 15 N.
+    let learning = PidGains { ki: 1.0, min: Some(-5.0), max: Some(0.25), ..OFF };
+    let settings =
+        || CascadeSettings { velocity: [OFF, OFF, learning], min_throttle: 0.25, max_throttle: 0.875, ..settings() };
+    for (sink, held, then) in [(-1.0, 35.0, 30.0), (1.0, 15.0, 20.0)] {
+        let mut cascade = Cascade::new(settings()).unwrap();
+        let mut thrust = |sink: f64| {
+            let asked = command(modes::VELOCITY_YAW_RATE, [0.0, 0.0, sink, 0.0]);
+            -cascade.step(&Motion::ORIGIN, &asked, 0.25).unwrap().force[2]
+        };
+        for _ in 0..20 {
+            thrust(sink);
+        }
+        assert_eq!(thrust(sink), held);
+        // Asked the other way, it lets go at once.
+        assert_eq!(thrust(-sink), held);
+        assert_eq!(thrust(-sink), then);
     }
 }
 
@@ -636,5 +711,24 @@ fn settings_that_make_no_controller_are_refused_with_a_reason() {
         let reason = settings.check().expect_err(&format!("{settings:?} should be refused"));
         assert!(!reason.is_empty());
         assert!(Cascade::new(settings).is_err());
+    }
+}
+
+#[test]
+fn a_loop_whose_limits_leave_nothing_of_what_comes_after_it_is_refused_by_its_name() {
+    // An attitude loop held within 20 and 30 N m, of the 10 the body has; a north velocity loop
+    // within 1 and 2 g, of the tan 25° = 0.47 that the tilt makes; a down velocity loop within
+    // 0.4 and 0.5 g down, of the 1 − 0.4/0.65 = 0.38 that the least throttle makes.
+    let (mut torque, mut tilt, mut thrust) =
+        (CascadeSettings::default(), CascadeSettings::default(), CascadeSettings::default());
+    (torque.attitude[1].min, torque.attitude[1].max) = (Some(20.0), Some(30.0));
+    (tilt.velocity[0].min, tilt.velocity[0].max) = (Some(1.0), Some(2.0));
+    (thrust.velocity[2].min, thrust.velocity[2].max) = (Some(0.4), Some(0.5));
+    for (settings, name, typed) in
+        [(torque, "attitude[1]", "20"), (tilt, "velocity[0]", "2"), (thrust, "velocity[2]", "0.4")]
+    {
+        let reason = settings.check().expect_err(&format!("{name} should be refused"));
+        assert!(reason.contains(name) && reason.contains(typed), "{reason}");
+        assert_eq!(Cascade::new(settings).err(), Some(reason));
     }
 }

@@ -170,6 +170,21 @@ fn it_steps_two_metres_north_and_settles() {
 }
 
 #[test]
+fn a_long_step_north_overshoots_no_more_than_a_short_one() {
+    // 50 m is far past what the tilt limit lets the loops ask for at once: most of it is flown
+    // tilted 25°. As a linear system a step of any size overshoots by 23%. With the velocity
+    // loop learning nothing while it asks for more tilt than there is, the long step does no
+    // worse; learning there, it overshoots by a third.
+    let flight = fly(
+        Body::hovering(DVec3::new(0.0, 0.0, -5.0), 0.0),
+        command(modes::POSITION_YAW, [50.0, 0.0, -5.0, 0.0]),
+        60.0,
+    );
+    let north = flight.iter().map(|(_, body, _)| body.position.x).fold(f64::MIN, f64::max);
+    assert!(north < 50.0 * 1.23, "it reached {north} m north");
+}
+
+#[test]
 fn it_climbs_five_metres() {
     // The climb is limited by the most thrust, 0.85/0.65 of the weight: 0.31 g upward at most.
     // Five metres at that and as much again to stop take 2.5 s; damped as it is, 8 s is allowed.
