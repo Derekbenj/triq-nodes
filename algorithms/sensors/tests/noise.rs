@@ -197,9 +197,8 @@ fn a_constant_bias_is_drawn_uniformly_from_its_range() {
     // A number drawn uniformly from -r to r has a variance of r²/3, and n of them a mean square
     // with a standard error of r²·√(4/(45n)), from the fourth moment r⁴/5.
     let (range, seeds) = (0.6, 4000);
-    let biases: Vec<f64> = (0..seeds)
-        .flat_map(|seed| constant_bias::<3>(range, Stream::new(seed, Process::AccelerometerBias)))
-        .collect();
+    let biases: Vec<f64> =
+        (0..seeds).flat_map(|seed| constant_bias::<3>(range, Stream::new(seed, Process::AccelerometerBias))).collect();
     let n = biases.len() as f64;
     assert!(biases.iter().all(|bias| (-range..=range).contains(bias)));
     near("the mean", biases.iter().sum::<f64>() / n, 0.0, range / (3.0 * n).sqrt());
