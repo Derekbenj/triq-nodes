@@ -646,7 +646,7 @@ fn it_keeps_its_limits_and_each_waypoints_speed_over_a_whole_mission() {
         route.hear(&waypoints, mission(0)).unwrap();
         let length = |vector: [f64; 3]| vector[0].hypot(vector[1]).hypot(vector[2]);
         let within = |value: f64, limit: f64| value <= limit * (1.0 + 1e-9) + 1e-12;
-        let mut fastest = [0.0f64; 3];
+        let (mut fastest, mut last) = ([0.0f64; 3], None);
         for step in 0..=60_000 {
             let time = f64::from(step) / 1000.0;
             let (trajectory, navigation) = sent(&mut route, time, GROUND);
@@ -661,6 +661,7 @@ fn it_keeps_its_limits_and_each_waypoints_speed_over_a_whole_mission() {
                 let fastest = &mut fastest[navigation.waypoint as usize];
                 *fastest = fastest.max(speed);
             }
+            last = Some(navigation);
             assert!(within(length(trajectory.acceleration), limits.max_acceleration), "{profile:?} at {time}");
             assert!(within(trajectory.yaw_rate.abs(), limits.max_yaw_rate), "{profile:?} at {time}");
             assert!(within(trajectory.yaw_acceleration.abs(), limits.max_yaw_acceleration), "{profile:?} at {time}");
@@ -671,7 +672,7 @@ fn it_keeps_its_limits_and_each_waypoints_speed_over_a_whole_mission() {
         }
         // Each leg is long enough to reach its speed, and the mission was flown to its end.
         assert!(fastest[0] > 0.99 && fastest[1] > 2.99 && fastest[2] > 1.99, "{profile:?}: {fastest:?}");
-        assert_eq!(sent(&mut route, 60.0, GROUND).1, Navigation { time: 60.0, phase: phases::HOLDING, waypoint: 2 });
+        assert_eq!(last, Some(Navigation { time: 60.0, phase: phases::HOLDING, waypoint: 2 }));
     }
 }
 

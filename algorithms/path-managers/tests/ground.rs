@@ -82,11 +82,11 @@ const FLOWN: [u32; 6] =
     [phases::TAKING_OFF, phases::TAKEOFF_HOLDING, phases::FLYING, phases::HOLDING, phases::LANDING, phases::LANDED];
 
 #[test]
-fn it_takes_off_and_lands_on_the_ground_with_its_height_read_high_or_up_to_half_a_metre_low() {
+fn it_takes_off_and_lands_on_the_ground_with_its_height_read_high_or_up_to_nearly_half_a_metre_low() {
     // Read high, the vehicle meets the ground before its reference does, stops, and has landed a
-    // second after its reference reaches the ground. Read up to 0.5 m low, its reference goes on
-    // below the ground until the vehicle meets it.
-    for bias in [0.0, 0.3, 0.5, -0.15, -0.3, -1.0] {
+    // second after its reference reaches the ground. Read low, its reference goes on below the
+    // ground until the vehicle meets it: by up to 0.48 m, as below.
+    for bias in [0.0, 0.3, 0.45, -0.15, -0.3, -1.0] {
         let (seen, landed) = flight(bias, || 0.0);
         assert_eq!(seen, FLOWN, "bias {bias}");
         assert_eq!(landed[2], 0.0, "bias {bias}");
@@ -94,12 +94,16 @@ fn it_takes_off_and_lands_on_the_ground_with_its_height_read_high_or_up_to_half_
 }
 
 #[test]
-fn read_low_by_more_than_its_landing_depth_it_has_landed_that_much_above_the_ground() {
-    // Read 1 m low: its reference comes to rest 0.5 m below the ground, and the vehicle 0.5 m
-    // above it, stops there, and has landed. What it sends stops, and the vehicle drops 0.5 m.
+fn read_low_by_more_than_its_landing_depth_it_has_landed_above_the_ground() {
+    // Read 1 m low, it climbs 3 m in 11.25 s, holds a second, flies √10 m in 2.70 s, and is told
+    // to land at 15 s: 3.5 m down in 16.41 s. Its vehicle, 1 m above its reference, is slower than
+    // 0.1 m/s once the descent's rate 30u²(1 - u)² is below 0.1 T / 3.5, where u(1 - u) < 1/8: the
+    // estimate at 29.0625 s is the first. A second later, at 30.125 s, it has landed, its
+    // reference 1.7 cm short of its depth and the vehicle 0.517 m above the ground: what it sends
+    // stops, and the vehicle drops. So it lands on the ground read low by up to 0.48 m.
     let (seen, landed) = flight(1.0, || 0.0);
     assert_eq!(seen, FLOWN);
-    assert!((landed[2] + 0.5).abs() < 1e-9, "{landed:?}");
+    assert!((landed[2] + 0.517).abs() < 1e-3, "{landed:?}");
 }
 
 #[test]
