@@ -7,6 +7,8 @@ Controllers of a multirotor, and the followers that tell them where to fly, as
 ```
 trajectory ─▶ trajectory_follower ─▶ command (ControlCommand) ──▶ controller_cascade ─▶ wrench
 trajectory ─▶ flatness_follower ───▶ attitude (AttitudeCommand) ─▶ controller_quaternion ─▶ wrench
+controller ─▶ velocity_commander ──▶ command (ControlCommand) ──▶ controller_cascade ─▶ wrench
+               signal_generator ────▶ command (ControlCommand) ──▶ controller_cascade ─▶ wrench
 ```
 
 The first is ROScopter's: its trajectory follower and its cascade of PID loops, as flightstack
@@ -19,7 +21,7 @@ a singular point, in the follower: where the thrust lies along the heading the f
 no front, so a loop is flown with its heading square to it, a roll loop, not along it.
 
 ```sh
-cargo run --release -p triq-algorithm-controllers    # runtime "controllers": offers all four kinds
+cargo run --release -p triq-algorithm-controllers    # runtime "controllers": offers every kind
 cargo test -p triq-algorithm-controllers
 ```
 
@@ -122,6 +124,11 @@ the heading's turn change the force.
 It refuses a body pitched straight up or down, which has no heading, and one within 10⁻⁶ of being
 on its side, where no thrust holds it up.
 
+With `induced_drag`, the rotors' drag is fed forward: the acceleration to make has c·v more along
+the trajectory's level velocity, c = `induced_drag`·g, and the jerk the pitch rate is worked from
+has c times its level acceleration more. "The drag fed forward", below, says why, and what it
+leaves out.
+
 ## `flatness_follower`
 
 ```
@@ -143,6 +150,11 @@ derivatives, ω̇_x = ÿ·z + ẏ·ż and so on round.
 That, of the trajectory, is `reference`. `attitude` and `thrust` are the same construction of the
 acceleration the position loops correct (the trajectory follower's loops), with nothing of how the
 correction changes: it is not smooth, and nothing is fed forward from it.
+
+With `induced_drag`, both are built as if the trajectory's acceleration had c·v more along its
+level velocity, c = `induced_drag`·g, its jerk c times the level acceleration more and its snap c
+times the level jerk: the reference is the flat attitude of a vehicle with rotor drag, its rates and
+angular acceleration those of the attitude that leans into the drag (below, "The drag fed forward").
 
 A vehicle is one of two kinds, as `max_tilt` says:
 
@@ -224,6 +236,162 @@ that is no rotation, a thrust less than nothing, and a number that is not finite
 out, and nothing it sends is not a number. Quaternions of either sign and of any length but none
 are the rotations they point along.
 
+## `velocity_commander`
+
+```
+estimate:   Input<Motion>          how the vehicle moves
+controller: Input<XboxState>       a game controller: an xbox node's `state`
+command:    Output<ControlCommand> mode VELOCITY_ALTITUDE_YAW_RATE: north and east velocity, a down to hold, a yaw rate
+```
+
+A quadcopter flown by hand. The sticks are the Bevy rig's (`simulators/bevy/src/rig.rs`), read the
+same way and with the same dead zone, so a person who has flown the rig flies this alike: the left
+stick moves it forward and to the right of where it faces, the right stick's left and right turn it
+left and right, and the right trigger raises it and the left lowers it. The right stick's up and
+down, which tilt the rig, do nothing: a quadcopter flies level. As on the rig, a stick is read as
+one: its dead zone is round, a stick no longer than `deadzone` is nothing, and what is left of its
+length is rescaled to run from 0 to 1, no more, so a stick in the corner of its square is no faster
+than one straight out. So the right stick pushed up as well as across turns at the across part of a
+stick no longer than 1, as the rig does.
+
+**The mode.** Of the cascade's modes with a velocity north and east and a yaw rate, it sends
+`VELOCITY_ALTITUDE_YAW_RATE`, with a height held, not `VELOCITY_YAW_RATE`, with a rate of climb.
+Let go, the second asks for no velocity up or down, and what pushes the vehicle up or down (a wrong
+mass, a gust) leaves it there, put right only as the down velocity loop's integral learns it, at
+0.01 g per metre; the first holds a height, and puts it back through the position loop's 1 m/s per
+metre. The triggers move the height held at the rate they ask, up to `max_climb` and `max_descent`.
+While they do, the vehicle follows 1.4 s of the rate behind it, 2.8 m at 2 m/s (the down loop asks
+1 m/s per metre, less 0.4 per m/s of its own speed). So when both are let go, or ask for nothing
+together, the height held is where the vehicle is then: it brakes and comes back to it, rather than
+going on to where the height held had got to.
+
+The velocity is along the world's axes, turned from the stick by the estimate's heading: the level
+direction of the body's front, the yaw the cascade takes. Pitched straight up or down the front
+has no level part; the right axis, square to it, is then level, and the heading is a quarter turn
+to the left of the right axis. For a body that only pitched, that is the way it faced before; a
+roll as well turns its right about the vertical front, and the heading with it. (The cascade
+refuses its velocity modes there, as it refuses every mode with angles.)
+
+**Letting go of the left stick.** Asked for no velocity, a vehicle on the cascade's defaults does
+not stop: its north and east velocity loops hold the rotors' drag in their integrals of the
+velocity error, and unlearn it only as the vehicle goes, as many metres as they learned (14.3 m
+after 30 s at 3 m/s, 4.7 m at 1 m/s, still within 0.1 m of where it ends only after a minute). So,
+let go, it takes a place to stop at and asks for 3/s times how far that is from where the vehicle
+will be a second on, at the velocity it has, k·(place − (p + τ·v)), until the stick moves again;
+the triggers and the turn go on working meanwhile. The place is taken where that asks for the
+velocity the vehicle has as it is let go, (1/k + τ)·v on, so nothing jumps. Why those two: to
+unlearn what the integrals hold, c·v/(g·0.01) = 5 s times v after a long flight, the integral of
+what the vehicle is asked less what it does must come to −5 s·v; asked as here it is
+−k∫(p − place) dt less (1 + kτ)(1/k + τ)·v, and with k = 3/s and τ = 1 s the second part alone is
+5.3 s·v. So the vehicle need not pass the place to unlearn it, and stops 4/3 s of its speed on.
+
+| Let go from | after | goes on | comes back | slower than 0.1 m/s after |
+| --- | --- | --- | --- | --- |
+| 3 m/s (2.90 reached) | 30 s | 4.12 m | 0.26 m | 3.2 s |
+| 3 m/s (1.66 reached) | 2 s | 2.26 m | 0.04 m | 2.9 s |
+| 2 m/s (1.93) | 30 s | 2.75 m | 0.17 m | 3.0 s |
+| 2 m/s (1.11) | 2 s | 1.51 m | 0.03 m | 2.6 s |
+| 1 m/s (0.97) | 30 s | 1.37 m | 0.08 m | 2.6 s |
+| 1 m/s (0.56) | 2 s | 0.75 m | 0.01 m | 2.1 s |
+
+It goes on past the place by its attitude's lag, and creeps back onto it at no more than 3 cm/s as
+the integrals unlearn what is left. The bounds asked of it (`tests/pilot.rs`) are slower than
+0.1 m/s within 8 s, no more than 5 m on from 3 m/s and as much less from less, and never back by
+more than half a metre. Tried from 3 m/s after 30 s: the place where the stick was let go and
+k·(place − p), k = 1/s, goes 2.9 m on and comes all of that back; `POSITION_YAW` there goes 3.4 m
+on (both the review's); with the place ahead but no look ahead, k·(place − p) goes 5.2 m on and
+comes 2.3 m back at k = 1/s, 3.5 m and 2.4 m at 2/s, as the integrals can then be unlearned only past
+the place. Of k at 0.5, 1, 1.5, 2 and 3/s, each with τ at 0, 0.5, 1, 1.5 and 2 s, two met every
+bound from every speed: k = 2/s and 3/s with τ = 1 s; 3/s has the margin (4.1 m, 0.26 m back and
+3.2 s from 3 m/s, against 4.8 m, 0.44 m and 3.6 s). They go with the cascade's default north and
+east velocity loops, 0.1 g per m/s, 0.01 g per metre and less 0.1 g per m/s², which hold the drag
+that is unlearned: a cascade tuned otherwise needs k and τ chosen again. They are constants,
+`STOPPING` and `LOOKING_AHEAD` in `src/pilot.rs`. The place is held while the stick is let go: a vehicle
+pushed off it, or an estimate that jumps away from it, as one may when a fix comes back after
+fixes were lost, is brought back at 3 m/s a metre, but no faster over the ground than `max_speed`,
+the way the law points; with `max_speed` 0, not at all. Moved 10 m off its place, it comes back at
+no more than 2.25 m/s (the velocity loops never reach the 3 m/s asked in that time), within 0.1 m
+after 6.9 s, past the place by 0.08 m; with no limit it was asked for 30 m/s, tilted to the
+cascade's 25°, went at 4.4 m/s and was back only after 9.1 s. The limit changes none of the stops
+above: from 3 m/s the most asked while stopping is the 2.90 m/s it was let go at, and the
+numbers are as they were.
+
+**Before a pilot, and without one.** Until it has heard a controller that is connected it sends
+nothing, so a vehicle on the ground stays still and one a path manager flies stays the path
+manager's. From then on it answers every estimate. A controller that says it is not connected (the
+xbox node sends one all-zero state when its controller is unplugged), and one not heard for
+`timeout` seconds of the estimates' time, counted from the first estimate after it, is taken as one
+whose sticks are let go: the vehicle stops as above, and keeps the height it held, or, if the
+triggers were moving that, the height it is at. A vehicle in the air must not fall because a
+controller's battery died, and one that heard nothing would: the cascade lets go after its timeout,
+and the body stops its rotors. Lost at 3 m/s it stops 4.1 m on, as if let go. A controller let go
+of for its age stays let go of, as everything followed here is, until a new state is heard. With
+a pilot heard and the sticks at rest on the ground, the cascade is asked to hold the vehicle where
+it is, and its rotors carry the weight; the right trigger then lifts it off.
+
+**Heard, and not.** What it holds, the height and the place, it holds while something hears it:
+`Output::send` says how many inputs took a command, and when none did it holds nothing, and takes
+both afresh at the next estimate. So wired late to a vehicle something else lifted, or handed back
+after something else flew it, its first command heard holds the vehicle where it is then. Anything
+that hears it counts, a recorder as much as a cascade.
+
+On time it is as the other nodes are, but for two things: it answers every estimate, the first too,
+once it has heard a pilot, and goes on answering without one. The first estimate, time that goes
+back and a gap of more than 0.1 s take the height and the place afresh, where the vehicle is. An
+estimate of the same moment as the last is passed over; one with a number that is not one is
+refused, reported, and changes nothing. New settings are taken from the next estimate; what it
+holds and heard stays.
+
+**Getting into the air, and back.** Taking off and landing are not this node's: it flies a vehicle
+that is in the air. Today a vehicle gets there on the first track, from a path manager's mission:
+one that begins below the path manager's `takeoff_height` climbs there first, and
+`"action": "hold"` holds it where it is. Then the follower's `command` is disconnected from the
+cascade, and this node's connected; to land, the other way round, and `"action": "land"`. A cascade
+wired to both hears both, and follows neither: each time it runs it takes the last of the commands
+waiting (`Input::latest`), and triq's input hands it those in turn, one from each sender, starting
+after the sender it last took from. Which sender's is last changes from one run to the next with
+when each arrived; the two are different modes, the follower's `ATTITUDE_YAW_RATE_THRUST` and this
+one's, and each change starts the history of every loop in the cascade again. In the review's run
+over triq the cascade took the follower's command for 706 of 965 wrenches and this node's for 259:
+it held its height and stayed upright, but went where neither asked. Wire one at a time.
+
+## `signal_generator`
+
+```
+estimate: Input<Motion>          only its time is used, as the signal's clock
+command:  Output<ControlCommand> in the mode the settings name, with the estimate's time
+```
+
+ROScopter's tuning signal generator: a known signal into one loop, to tune it. It sends a command
+in `mode`, three of its values held at `defaults` and the one `value` names the default plus a
+signal running from nothing to `magnitude`, peak to peak. At φ, how far along its period it is,
+from 0 to less than 1, the signal is `magnitude` times:
+
+| `waveform` | At φ | At a quarter, a half, three quarters | Its edges |
+| --- | --- | --- | --- |
+| `step` | 1 | 1, 1, 1 | the settings that ask for it |
+| `square` | 0 while φ < ½, then 1 | 0, 1, 1 | at ½ and at the period's end; each belongs to what comes after |
+| `sawtooth` | φ | ¼, ½, ¾ | at the period's end it drops back to 0: 1 is never sent |
+| `triangle` | 1 − \|2φ − 1\| | ½, 1, ½ | none |
+| `sine` | (1 − cos 2πφ)/2 | ½, 1, ½ | none |
+
+Each periodic one starts at its default. Its time is the estimates': φ is the fraction of
+`frequency` times the seconds since its first estimate, or, where that is more than any f64, what
+the seconds leave over whole periods, as a share of one. It answers every estimate, the first too. It is a signal sampled at the estimates' times, so
+one faster than half their rate aliases, and nothing refuses it, as the node does not know their
+rate: 400 Hz on estimates at 400 Hz sends the default throughout, and 399 Hz a 1 Hz sawtooth running
+backwards.
+Time that goes back (the world started again) starts the signal again; a gap changes nothing, as
+the signal is where its time says. An estimate of the same moment as the last is passed over; one
+whose time is not a number is refused, reported, and changes nothing. New settings start the signal
+again from the next estimate: so a step is stepped back down by settings with no magnitude, or up
+again by its own settings given again.
+
+It is wired in a follower's place, on the cascade's `command`, and so the same warning holds as for
+the velocity commander: a cascade hears one sender at a time. A step of yaw rate on the defaults'
+`VELOCITY_YAW_RATE`, flown by the cascade on the reference vehicle, turns it at that rate, to the
+right (`tests/signal.rs`).
+
 ## Settings
 
 Anything left out keeps its default, and a name that is no setting is refused. New settings, as
@@ -267,6 +435,7 @@ loop whose own limits leave nothing of that is refused, by its name.
 | `yaw` | kp 2, kd 1; ±60°/s in radians | heading to heading rate: rad/s per rad, damped per rad/s of rate error |
 | `descent_window` | 3 m | the most below the body the down loop is asked to go to |
 | `min_lift` | 0.4 g, more than 0 and no more than 1 | the least of the thrust asked for upward |
+| `induced_drag` | 0 s/m, 0 or more | the rotors' drag fed forward, as the multirotor model's `induced_drag`: 0.05 for the reference vehicle; 0 feeds none |
 | `timeout` | 0.5 s | how long a trajectory is followed; 0 follows it until a newer one comes |
 
 The gains are flightstack's `FollowerConfig` defaults. The limits are not the reference's, which
@@ -284,6 +453,7 @@ vehicle with other limits gives its loops its own.
 | `position` | as the trajectory follower's | north, east, down |
 | `descent_window` | 3 m | as the trajectory follower's |
 | `min_lift` | 0.4/0.65 = 0.615 g, more than 0 and no more than 1 | the least lift asked for, in g of the weight: the vehicle's least thrust over its weight |
+| `induced_drag` | 0 s/m, 0 or more | as the trajectory follower's |
 | `max_tilt` | 25° in radians, more than 0 and less than π/2; `null` for none | the most the corrected force leans from upright: kept upright, or, `null`, flown as told |
 | `timeout` | 0.5 s | as the trajectory follower's |
 
@@ -318,6 +488,44 @@ so the default is 0.39 N m, and no torque about down asked of the reference quad
 this sends, raises its thrust. (0.6 N m, a little under κ·T at hovering's 34.3 N, holds a half turn
 in place too, but a tumble, in which the follower asks for the least thrust, climbs 4.3 m on it.)
 
+### `velocity_commander`
+
+| Setting | Default | What it is |
+| --- | --- | --- |
+| `deadzone` | 0.12, the rig's, from 0 to less than 1 | how far a stick or trigger must move before it counts |
+| `max_speed` | 3 m/s | over the ground, the left stick all the way |
+| `max_climb`, `max_descent` | 2 m/s, 1 m/s | up with the right trigger all the way, down with the left |
+| `max_yaw_rate` | 1 rad/s | about the body's own down, the right stick all the way across |
+| `timeout` | 0.25 s, the rig's, more than 0 | how long a controller is believed after it was last heard, in the estimates' time |
+
+The speed and the yaw rate are flightstack's `VelocityLimits`; it has no rate of climb or descent,
+and those are chosen here, slower down than up as is usual, for a rotor coming down into its own
+wash. Each limit may be 0, which keeps that still. The timeout may not: a controller that has gone
+quiet is never believed for ever, as a command or a trajectory may be.
+
+The limits are what the sticks ask for, and nothing here knows what the vehicle makes. A climb is
+braked at no more than the cascade's least throttle gives, 0.38 g, and a descent at its most, 0.31 g,
+so let go the vehicle goes on about v²/(2·3.8 m/s²) and its lag, 0.18 s of v: 0.6 m from 2 m/s,
+3.3 m from 5 m/s. At `max_climb` 10 the held height runs 19 m ahead, the vehicle climbs faster than
+asked as it closes on it, to 11.9 m/s, and goes on 11.5 m when let go: a climb limit is worth what
+the vehicle can brake from.
+
+### `signal_generator`
+
+| Setting | Default | What it is |
+| --- | --- | --- |
+| `mode` | 3, `VELOCITY_YAW_RATE` | one of the twelve `modes`: what the four values are |
+| `value` | 3, its yaw rate | which of the four the signal is on, from 0 |
+| `waveform` | `"step"` | `"step"`, `"square"`, `"sawtooth"`, `"triangle"` or `"sine"` |
+| `defaults` | 0, 0, 0, 0 | the four values, in the mode's units |
+| `magnitude` | 1 | peak to peak, in the value's units, from the default; negative goes below it |
+| `frequency` | 0.2 Hz, more than 0 | periods a second; a step takes no notice of it |
+
+ROScopter's are a step of 1 at 0.2 Hz from defaults of 0, but in mode 0, a position, on its first
+value, north: a node made with nothing typed would fly a vehicle in the air to 1 m north of the
+world's origin, on the ground. Here the same step is on the yaw rate of a velocity held at none, and
+turns a hovering vehicle where it is at 1 rad/s, under the cascade's 60°/s.
+
 ## Files
 
 ```
@@ -327,12 +535,16 @@ src/pid.rs               Pid: one loop
 src/cascade.rs           Cascade and CascadeSettings: the modes, as a plain struct
 src/cascade/node.rs      its node
 src/follower.rs          Follower and FollowerSettings: ROScopter's trajectory follower
-src/position.rs          the position loops both followers share, and what they need of a motion
+src/position.rs          what both followers share: the position loops, the rotors' drag fed forward, what they need of a motion
 src/follower/node.rs     its node
 src/flatness.rs          attitude_reference(), FlatnessFollower and FlatnessSettings
 src/flatness/node.rs     its node
 src/quaternion.rs        QuaternionController and QuaternionSettings
 src/quaternion/node.rs   its node
+src/pilot.rs             Pilot and PilotSettings: a game controller turned into what the cascade flies
+src/pilot/node.rs        its node, velocity_commander
+src/signal.rs            SignalGenerator, SignalSettings and Waveform: ROScopter's tuning signals
+src/signal/node.rs       its node, signal_generator
 src/bin/                 the program that offers the kinds
 tests/pid.rs             each term of the loop, its limits and what it refuses
 tests/cascade.rs         every mode against hand-worked wrenches, every limit, and what is refused
@@ -343,6 +555,10 @@ tests/quaternion.rs      the quaternion controller a step at a time
 tests/tracks.rs          both tracks flying triq-models' reference multirotor at 400 Hz
 tests/offer.rs           the cascade's node over triq
 tests/offer_tracks.rs    the other three nodes over triq
+tests/pilot.rs           the velocity commander a step at a time, and flying the reference vehicle with the cascade
+tests/offer_pilot.rs     the velocity commander over triq
+tests/signal.rs          each waveform at a quarter, a half and three quarters of its period and either side of its edges; a step of yaw rate flown
+tests/offer_signal.rs    the signal generator over triq
 ```
 
 ## How the tracks fly
@@ -350,10 +566,12 @@ tests/offer_tracks.rs    the other three nodes over triq
 `tests/tracks.rs` flies each track on `triq-models`' multirotor with the free rigid body, so its
 rotors' 0.02 s lag, their limits, the allocation that keeps roll and pitch first, and the drag of
 the air are in the loop. The bounds come from the followers' position loops as a linear system with
-the attitude taken as instant. Neither follower knows of the air: the rotors' drag across their
-discs, the thrust times 0.05 s/m, is about c = 0.49 m/s² per m/s near hover, so a path at ω rad/s
-is followed with an error of |c·iω/(−ω² + (kd + c)·iω + kp + ki/iω)| per metre of it: 0.17 m per m
-across at 0.5 rad/s, 0.31 at 1 rad/s.
+the attitude taken as instant. On their defaults neither follower knows of the air: the rotors'
+drag across their discs, the thrust times 0.05 s/m, is about c = 0.49 m/s² per m/s near hover, so a
+path at ω rad/s is followed with an error of |c·iω/(−ω² + (kd + c)·iω + kp + ki/iω)| per metre of
+it: 0.17 m per m across at 0.5 rad/s, 0.31 at 1 rad/s. With `induced_drag` at the model's 0.05 s/m
+that is fed forward, and what is left is the body's own drag, what the feed-forward leaves of the
+rotors', and for the cascade track its lag.
 
 | Flight | Cascade track | Quaternion track | Bound, and why |
 | --- | --- | --- | --- |
@@ -362,6 +580,8 @@ across at 0.5 rad/s, 0.31 at 1 rad/s.
 | circle, 2 m at 0.5 rad/s, heading turning at 0.3 rad/s | 0.34 m off | 0.35 m | 0.4 m: linear, 0.34 m |
 | figure of eight, 2 m at 0.5 rad/s and 1 m at 1 rad/s, heading through ±π | 0.41 m | 0.50 m | 0.6 m: linear, up to 0.46 m |
 | the same eight with no air | 0.18 m | 0.0004 m | see below |
+| the same eight, the drag fed forward | 0.144 m | 0.017 m | 0.177 m and 0.043 m: 0.79 of the cascade's 0.184 m in still air, and the air left, 0.029 m across and 0.032 m up |
+| circle, 2 m at 1 rad/s, the drag fed forward | 0.127 m | 0.048 m | 0.178 m and 0.056 m: 0.79 of the cascade's 0.223 m in still air, and the air left, 0.050 m across and 0.025 m up; without it, 0.55 m and 0.70 m |
 | a half turn in place | 4 mm off | 3 mm | 1 cm: no torque about down asked is more than the rotors make |
 | 20 m north-east while turning to face south | tilts 35.5° at most | 27.3° | 40° and 30°: a box of 25° by 25° is 33.4° diagonally, a cone 25° |
 | a dive at 7 m/s² it cannot keep up with, on the defaults | | level, 1.14 m above at most, within 5 cm by 3.9 s | 1°, 1.5 m, within 5 cm after 7 s; with no floor on the correction and no limits it turns over, 179.6° |
@@ -383,9 +603,10 @@ is the closer, 0.41 m against 0.50 m. On a fast path in air the quaternion track
 further off: round a 2 m circle at 1.5 rad/s, 0.81 m against the cascade track's 0.30 m (in still
 air 0.004 m against 1.12 m). The path asks for 4.5 m/s², a tilt of 24.6°, and the drag for more;
 the quaternion track's limit is a cone of 25°, which binds at once, where the cascade's box of 25° of
-roll and 25° of pitch leaves up to 33° diagonally. Neither follower feeds the drag forward; that
-would need its model, which flightstack's notes leave to later work, and this crate does too. The
-roll loop above, at 9 m/s, is 6.1 m off in the reference vehicle's air.
+roll and 25° of pitch leaves up to 33° diagonally. The roll loop above, at 9 m/s, is 6.1 m off in
+the reference vehicle's air. With the drag fed forward the quaternion track is again the closer on
+the eight, 0.017 m against 0.144 m, as in still air: what is left of the cascade track's error is
+its lag.
 
 With the thrust, or the torque about any one axis, the wrong way round, every flight fails.
 
@@ -696,11 +917,141 @@ symmetric and positive definite by Sylvester's criterion, as `triq-models` check
 
 #### Noted and left
 
-- Neither follower feeds the drag of the air forward, and on the reference vehicle it leaves either
-  track some 0.35 m off a circle at 1 m/s.
+- On their defaults neither follower feeds the drag of the air forward, and on the reference
+  vehicle it leaves either track some 0.35 m off a circle at 1 m/s. `induced_drag` feeds the
+  rotors' drag forward; it is 0 by default, for a vehicle with none, as the behaviour was.
 - Roll and pitch keep their 10 N m: asked for more than the rotors make at the least thrust, the
   allocation raises the thrust for them, as it should for the attitude, and a tumble at 720°/s
   climbs half a metre on it.
 - A loop along the heading cannot be flown by the flatness follower, as the follower's section says.
 - A follower follows the trajectory as it was at its own time, not carried on to the estimate's.
 - While the window holds, the down loop's integral learns the window's 3 m, not the error.
+
+### The drag fed forward
+
+Neither source feeds drag forward: flightstack's notes leave it to later work. What is fed here is
+derived from the model's own drag (`models/src/multirotor.rs`, `drag()`): the rotors hold the body
+back by T·k·(v − (b·v)b), their thrust T times `induced_drag` k times its velocity across their
+discs, with b its down axis; and the body by ½ρC_dA|v|v.
+
+Per unit of mass, a = g·down − (T/m)·b − (T/m)k(v − (b·v)b). Taken at hover, (T/m)k = g·k = c, and
+for a body that is level, b is down and v − (b·v)b is the level velocity v_level. So the thrust must
+make (T/m)·b = g·down − (a + c·v_level): the acceleration to make has c·v_level more, which leans
+the thrust into the wind by the drag over the mass. Differentiated, the jerk has c·a_level more and
+the snap c·j_level, which the flatness follower's rates and angular acceleration are built from:
+they still match central differences of its attitude, and the trajectory follower's yaw rate those
+of its, with the drag set. It is the trajectory's velocity that is fed forward, not the body's: the
+difference, c times the velocity error, damps the position loops (kd + c in place of kd), as the
+drag does with nothing fed forward.
+
+Faessler, Franchi and Scaramuzza (2018) derive the flatness of a multirotor with rotor drag
+−R·D·Rᵀ·v, D = diag(d_x, d_y, d_z). With d_x = d_y = d, as for these rotors, the body's x and y axes
+are both square to a + g·up + d·v (in their axes), so the thrust axis lies along it exactly, the
+whole velocity in it; and the thrust is the part of what gravity and the acceleration need that
+lies along that axis, b·(g·down − a) here, plus d_z's part, which these rotors do not have. What is
+fed here is that at hover, d = c, and with the level velocity alone. What it leaves out:
+
+- the body's own drag, ½ρC_dA|v|v, which grows as the speed squared: 0.0144 m/s² per (m/s)² on
+  the reference vehicle, 0.029 m/s² at the eight's 1.4 m/s and 0.057 at 2 m/s;
+- the rotors' drag growing with the thrust, (T/m)k rather than g·k: 2% more round a circle at
+  2 m/s²;
+- the drag's part along the thrust: tilted, c·v_level has a part along the thrust axis, c·(b·v_level),
+  which the rotors' drag, across their discs, has not. The flatness follower's thrust, the mass
+  times the length of the force, counts it; Faessler's b·(g·down − a) would not. Leaning into the
+  wind by c·v/g, the thrust axis has c·v/g of the velocity along it, so this is c²v²/g upward,
+  which the down loop puts right at 4 m/s² per m: 0.098 m/s² and 0.025 m at 2 m/s. On the
+  quaternion track it is about half of what is left: round the circle at 2 m/s, 0.043 m across and
+  0.022 m up; along a line at 3 m/s, 0.047 m and 0.052 m (the review's);
+- a climb's part across a tilted disc, c·v_down·(down − (b·down)b), which the level velocity leaves
+  out; it is nothing while the body is level, and of the order of the tilt times the climb.
+
+On the figure of eight the feed-forward takes the quaternion track from 0.50 m to 0.017 m, and the
+cascade track from 0.41 m to 0.144 m, what is left being its lag; round a 2 m circle at 1 rad/s,
+from 0.70 m and 0.55 m to 0.048 m and 0.127 m. Each bound in `tests/tracks.rs` is worked out from
+what is left of the air, the cascade track's from its own lag on the same path in still air, and
+the same flights fail them at half strength (0.196 m and 0.224 m for the cascade track), with the
+term's sign turned round (0.89 m and 1.22 m), or with it left out of the jerk (0.062 m and 0.108 m
+for the quaternion track). With `induced_drag` at 0 the trajectory is used as it is, to the last
+bit, signed zeros too, and every flight is as it was; a test holds the flatness follower's
+reference to `attitude_reference`'s, bit for bit, over 4,000 trajectories.
+
+A wrong value can be worse than none. At twice the model's, 0.1 s/m, the eight is 0.59 m off on
+the cascade track, where with none it is 0.41 m, and 0.48 m on the quaternion track; round the
+circle 0.77 m and 0.61 m. And a vehicle fed the drag forward no longer lags its trajectory, so a
+hard stop overshoots more: 1.47 m against 0.96 m with none (the review's).
+
+### The velocity commander
+
+The sources are flightstack's `crates/control/src/velocity.rs` and the rig's `rig.rs`. ROScopter
+has no stick commander: its `velocity_manager.py` flies waypoints, and its `velocity_commander.py`
+is a script that sends three velocities five seconds apart in `MODE_XVEL_YVEL_YAWRATE_ALTITUDE`,
+this node's mode, with a height of 10 m held. flightstack's `TimedVelocity` is
+not a stick either: a velocity north and east with an absolute down and a yaw rate, held for a time
+and then zero velocity at that down, sent as `VelocityAltitudeYawRate`. Its limits, 3 m/s over the
+ground and 1 rad/s, are the defaults here; its `max_abs_down` of 100 m is a bound on where it may
+be sent, not a speed, and has no place here. The sticks, the dead zone and its rescaling are the
+rig's, in f64.
+
+How it flies, with the cascade on its defaults on the reference vehicle (`tests/pilot.rs`), worked
+out on a level vehicle whose tilt follows what the velocity loop asks 0.18 s late, with the rotors'
+drag c = 0.49 m/s² per m/s and the body's 0.0144 m/s² per (m/s)²:
+
+| Flight | Worked out | Flown | Bound |
+| --- | --- | --- | --- |
+| held forward, 3 m/s asked | V/V* has poles at −0.074 and −0.67 rad/s: 1.3% short at 45 s, never over | 2.965 m/s at 45 s, never over | 2.5% short after 45 s, 1% over |
+| let go after 30 s of that | a place 4/3 s of its speed on, never passed to unlearn the integrals | 4.12 m on, 0.26 m back, slower than 0.1 m/s after 3.2 s | 5 m, 0.5 m, 8 s; on the place within 5 cm after 30 s |
+| forward and turning at 0.25 rad/s | its heading turns at 0.252, 1/cos 7° of it; 0.70 of 3 m/s, 2.11 m/s, round 8.4 m | 2.11 m/s round 8.37 m | 3%, 2% |
+| climbing at 2 m/s, let go | 2.8 m behind; goes on 0.8 m, then back | 0.61 m, within 1.2 cm after 6 s | 0.9 m, 5 cm |
+
+**Let go, it would go on.** In the velocity modes the cascade's north and east velocity loops hold
+the drag with their integrals, at 0.01 g per metre of velocity error integrated: after 30 s at
+3 m/s they have learned 14.7 m of it, 0.15 g of tilt. Asked for no speed, the vehicle goes on until
+that is unlearned, and an integral of the velocity error is distance: ∫(0 − v) dt is what was
+learned, less. So asked for nothing it comes to rest what was learned on: c·v/(g·ki), 15 m from
+3 m/s, only after a long flight, when the integral has all of the drag; less after a short one,
+4.7 m after 30 s at 1 m/s, and in either case closing at the slow pole's 13.5 s. The cascade is
+left as it is, and the node holds a place instead (above). Nor can it make the cascade quicker to
+a speed: 0.70 of a velocity turning at 0.25 rad/s, so a circle flown with both sticks over is
+smaller than the stick's speed over its yaw rate.
+
+### The signal generator
+
+The sources are ROScopter's `roscopter_tuning/src/signal_generator.cpp` and flightstack's
+`crates/control/src/signals.rs`.
+
+**What magnitude is.** ROScopter's amplitude is half the magnitude, about a centre of the default
+plus that half (`signal_generator.cpp:122-139`): the signal runs from the default to the default plus
+the magnitude, as its README says ("only added to the default value"), and as flightstack's header
+says, peak to peak. The same here. A negative magnitude, which flightstack refuses and ROScopter
+takes, runs below the default.
+
+**Where each starts, and its edges** (`signal_generator.cpp:303-338`). Each starts at its default.
+ROScopter's square is −1 then +1 about the centre, by `int(2ft) % 2`: low for the first half period,
+high from exactly the half, low again from exactly the end. Its sawtooth is the centre plus twice the
+amplitude times the fraction less a half: the default plus the magnitude times the fraction, which
+drops back at the period's end and never sends its top. Its triangle rises from the default to the
+top at the half; its sine is −cos, from the default too. flightstack's formulas agree
+(`signals.rs:179-185`), but it carries its phase from sample to sample, adding each step's share of a
+period, and at 400 Hz the sums' rounding lands the square's and the sawtooth's edges a sample late. Each is pinned here at a quarter, a half and three quarters of its period,
+and a 256th of a second either side of each edge, at times binary fractions hold exactly.
+
+**Its clock.** ROScopter's runs on the wall clock, at a publishing rate, less the time paused; here
+it is the estimates', and each estimate is answered. Its `int` of 2ft overflows after 2³¹ half
+periods, and flightstack carries the phase to avoid it; here φ is the fraction of ft in f64, which
+holds to 4·10⁻⁹ of a period after a year at 1 Hz, as finely as the estimates' time itself. Where ft
+is more than any f64, as at 10³⁰⁸ Hz after 2 s, it is t mod (1/f) times f, never more than 1;
+t mod (1/f) is not used throughout because 1/f is seldom exact, and edges at whole periods would
+then fall either side as rounding goes. A time so far from the start that the seconds between are
+no number is refused.
+
+**A frequency of 0.** ROScopter logs an error and keeps the frequency it had (`:436-441`), which is
+0 if it never had one: the signal then sits at its default, and a single period never ends.
+flightstack refuses it. It is refused here, by name.
+
+**The step.** ROScopter's is toggled up and down by a service. A node here has its settings: a step
+is at its top from the first estimate after they arrive, and new settings are the toggle. ROScopter's
+pause, single period and reset services are left out: new settings start any signal again.
+
+**Which value.** ROScopter's `controller_output` counts from 1, here `value` from 0, as the
+command's `values` are indexed. ROScopter's `controller_mode` allows 0 to 10 (`:363-364`), leaving
+out its own mode 11; here any of the twelve.

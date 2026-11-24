@@ -1,5 +1,5 @@
 //! What both followers share: the loops from where a trajectory is to the acceleration to make,
-//! and what they need of a motion and a trajectory.
+//! the rotors' drag fed forward, and what they need of a motion and a trajectory.
 use crate::quaternion::rotation;
 use crate::{Pid, PidGains};
 use glam::{DQuat, DVec3};
@@ -109,4 +109,32 @@ pub(crate) fn check_trajectory(trajectory: &Trajectory) -> Result<(), String> {
         return Err(format!("the trajectory is {trajectory:?}: each of its numbers must be finite"));
     }
     Ok(())
+}
+
+/// `trajectory` as the thrust must fly it against the rotors' drag, for rotors that drag
+/// `induced_drag` seconds a metre under `gravity`: its acceleration, jerk and snap with
+/// c·v_level, c·a_level and c·j_level more, c = `induced_drag`·`gravity`.
+///
+/// The multirotor's rotors hold the body back by their thrust T, times `induced_drag`, times its
+/// velocity across their discs, v − (b·v)b with b its down axis. Near hover T is the weight and b
+/// is down, and that is the mass times c·v_level: so the thrust is to make that much more
+/// acceleration, along the level velocity, and its changes with it. What this leaves out: the
+/// body's own drag, ½ρC_dA|v|v; the rotors' drag growing with the thrust, as T/(mg); and the
+/// tilt, under which c·v_level has a part along the thrust that the rotors' drag has not, and a
+/// climb a part across the discs that it has. The velocity is the trajectory's, not the body's:
+/// this is fed forward, and the loops make up the rest.
+pub(crate) fn against_drag(trajectory: &Trajectory, induced_drag: f64, gravity: f64) -> Trajectory {
+    // With none, the trajectory as it is, to the last digit: adding a 0 can still turn a −0 into
+    // a 0.
+    if induced_drag == 0.0 {
+        return *trajectory;
+    }
+    let level = |v: [f64; 3]| induced_drag * gravity * DVec3::new(v[0], v[1], 0.0);
+    let plus = |derivative: [f64; 3], before: [f64; 3]| (DVec3::from_array(derivative) + level(before)).to_array();
+    Trajectory {
+        acceleration: plus(trajectory.acceleration, trajectory.velocity),
+        jerk: plus(trajectory.jerk, trajectory.acceleration),
+        snap: plus(trajectory.snap, trajectory.jerk),
+        ..*trajectory
+    }
 }
