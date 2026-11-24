@@ -470,6 +470,29 @@ fn let_go_of_the_left_stick_it_asks_for_a_velocity_toward_a_place_ahead_of_it() 
 }
 
 #[test]
+fn the_way_back_to_the_place_is_no_faster_than_the_sticks_most() {
+    // Stopped at (3, −4), and then an estimate 10 m off it, as one that jumps when a fix comes
+    // back after fixes were lost. The law asks for 3 m/s a metre, 30 m/s; it asks for the most the
+    // stick may, 2 m/s, the way the law points, toward the place: (−2, 0) from 10 m north of it,
+    // (−1.2, −1.6) from 6 m north and 8 m east. A tenth of a metre off, what the law gives,
+    // 0.3 m/s.
+    let mut pilot = Pilot::new(settings()).unwrap();
+    pilot.hear(pad());
+    pilot.answer(&going([3.0, -4.0], [0.0, 0.0], 1.0)).unwrap();
+    assert_close(would_ask(&pilot, going([13.0, -4.0], [0.0, 0.0], 1.0625)), [-2.0, 0.0]);
+    assert_close(would_ask(&pilot, going([9.0, 4.0], [0.0, 0.0], 1.0625)), [-1.2, -1.6]);
+    assert_close(would_ask(&pilot, going([3.1, -4.0], [0.0, 0.0], 1.0625)), [-0.3, 0.0]);
+    // Moving, the law's own direction, shortened: at (13, −4) going 1 m/s south, 3·((3, −4) −
+    // (12, −4)) = (−27, 0) of it, which is 2 m/s south.
+    assert_close(would_ask(&pilot, going([13.0, -4.0], [-1.0, 0.0], 1.0625)), [-2.0, 0.0]);
+    // With a most of 0 the vehicle is kept still over the ground: it is not brought back either.
+    let mut still = Pilot::new(PilotSettings { max_speed: 0.0, ..settings() }).unwrap();
+    still.hear(pad());
+    still.answer(&going([3.0, -4.0], [0.0, 0.0], 1.0)).unwrap();
+    assert_close(would_ask(&still, going([13.0, -4.0], [0.0, 0.0], 1.0625)), [0.0, 0.0]);
+}
+
+#[test]
 fn a_controller_lost_in_flight_stops_the_vehicle_as_if_let_go() {
     // Not connected, or not heard for its quarter-second timeout: the place is taken as for a
     // stick let go, from where the vehicle is and how fast it goes then.
@@ -759,6 +782,50 @@ fn a_controller_lost_in_flight_stops_the_vehicle_where_it_was_lost() {
         assert!(on <= 5.0 && back <= 0.5 && moving <= 8.0, "lost as {lost:?}: {on} m on, {back} m back, {moving} s");
         assert!(after(&flight, 30.0).all(|moment| (moment.body.position.z + 10.0).abs() < 0.05), "lost as {lost:?}");
     }
+}
+
+#[test]
+fn moved_10_m_off_its_place_while_stopped_it_comes_back_no_faster_than_its_most() {
+    // Hovering on its place, and at 5 s the estimate jumps 6 m north and 8 m west, 10 m: here the
+    // vehicle is moved, so that the estimate and the truth agree. It is asked for its most,
+    // 3 m/s, toward the place, until 3 m/s a metre from where it will be a second on is less:
+    // from 4 m out at 3 m/s. The velocity loops reach a speed asked without passing it (above),
+    // 2 m/s in 3 s and 6 m in 4 s, so it is back within 0.1 m after some 7 s, and no faster than
+    // 3 m/s and their own 1%. Bounds: back within 0.1 m and still within 10 s; never faster than
+    // 3.03 m/s; past the place by no more than half a metre. Flown: 2.25 m/s at most, within
+    // 0.1 m after 6.9 s, past the place by 0.08 m, still after 7.6 s. With no limit it was asked
+    // for 30 m/s, tilted to the cascade's 25°, went at 4.4 m/s and was back only after 9.1 s.
+    let mut pilot = Pilot::new(PilotSettings::default()).unwrap();
+    let mut cascade = Cascade::new(CascadeSettings::default()).unwrap();
+    let mut vehicle = Vehicle::hovering([0.0, 0.0, -10.0], 0.0);
+    let (place, jump) = (DVec3::new(0.0, 0.0, -10.0), DVec3::new(6.0, -8.0, 0.0));
+    let (mut fastest, mut back, mut moving, mut passed) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
+    for n in 0..(25.0 / DT) as usize {
+        let time = n as f64 * DT;
+        if n == (5.0 / DT) as usize {
+            vehicle.body.position += jump;
+        }
+        pilot.hear(pad());
+        let motion = vehicle.motion(time);
+        let command = pilot.answer(&motion).unwrap().expect("every estimate is answered");
+        let wrench = cascade.step(&motion, &command, DT).unwrap();
+        let (off, speed) = ((vehicle.body.position - place).truncate(), vehicle.body.velocity.truncate().length());
+        if time >= 5.0 {
+            fastest = fastest.max(speed);
+            passed = passed.max(-off.dot(jump.truncate().normalize()));
+            if off.length() >= 0.1 {
+                back = time - 5.0;
+            }
+            if speed >= 0.1 {
+                moving = time - 5.0;
+            }
+        }
+        assert!((vehicle.body.position.z + 10.0).abs() < 0.05, "at {time} s: {}", vehicle.body.position);
+        vehicle.step(&wrench);
+    }
+    assert!(fastest <= 3.03, "it went at {fastest} m/s");
+    assert!(back <= 10.0 && moving <= 10.0, "it was back within 0.1 m after {back} s, still after {moving} s");
+    assert!(passed <= 0.5, "it passed the place by {passed} m");
 }
 
 #[test]
