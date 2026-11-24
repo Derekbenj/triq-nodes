@@ -708,8 +708,9 @@ fn let_go_it_stops_and_stays() {
     // for the velocity it has, D = (1/k + τ)·v; k = 3/s and τ = 1 s make (1 + kτ)²/k = 5.3 s, more
     // than the 5 s, and D = 4/3 s of the speed: 4 m from 3 m/s, closing within a few seconds.
     // Bounds: still, slower than 0.1 m/s, within 8 s; no more than 5 m on from 3 m/s, and as
-    // much less from less; never back by more than half a metre. Flown, from 3 m/s after 30 s:
-    // 4.1 m, 0.26 m back, still after 3.2 s.
+    // much less from less; never back by more than half a metre; and on the place within 5 cm
+    // after 30 s. Flown, from 3 m/s after 30 s: 4.1 m, 0.26 m back, still after 3.2 s; it creeps
+    // back to the place at no more than 3 cm/s as the integrals unlearn what is left.
     for speed in [1.0, 2.0, 3.0] {
         for held in [30.0, 2.0] {
             let mut vehicle = Vehicle::hovering([0.0, 0.0, -10.0], 0.0);
@@ -717,16 +718,19 @@ fn let_go_it_stops_and_stays() {
             let stick = XboxState { left_y: (-speed / 3.0 * 32768.0) as i16, ..pad() };
             let hand = |time: f64| if time < held { stick } else { pad() };
             let settings = PilotSettings { deadzone: 0.0, ..PilotSettings::default() };
-            let flight = fly(settings, &mut vehicle, &hand, held + 30.0);
+            let flight = fly(settings, &mut vehicle, &hand, held + 40.0);
             let (on, back, moving) = stopping(&flight, held);
             let name = format!("from {} m/s after {held} s", at(&flight, held).body.velocity.x);
             assert!(on <= 5.0 * speed / 3.0, "{name} it went on {on} m");
             assert!(back <= 0.5, "{name} it came back {back} m");
             assert!(moving <= 8.0, "{name} it moved until {moving} s after");
-            let rest = flight.last().unwrap().body.position;
-            for moment in after(&flight, held + 15.0) {
+            // It settles on the place it took, 4/3 s of the velocity it had on.
+            let let_go = at(&flight, held).body;
+            let place = let_go.position + let_go.velocity * (4.0 / 3.0);
+            for moment in after(&flight, held + 30.0) {
                 let (time, body) = (moment.time, moment.body);
-                assert!((body.position - rest).length() < 0.05, "{name}, at {time} s it is at {}", body.position);
+                let off = (body.position - place).truncate().length();
+                assert!(off < 0.05, "{name}, at {time} s it is {off} m from the place");
             }
             for moment in &flight {
                 let (time, body) = (moment.time, moment.body);
