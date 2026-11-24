@@ -136,6 +136,7 @@ impl Way {
             yaw: self.start.yaw + self.turn * s,
             yaw_rate: self.turn * rate,
             yaw_acceleration: self.turn * change,
+            landed: false,
         }
     }
 }
