@@ -278,3 +278,55 @@ fn a_loop_in_json_has_no_limit_where_one_is_left_out_or_null() {
     // The gains and the filter are given whole.
     assert!(serde_json::from_value::<PidGains>(json!({ "kp": 1.0 })).is_err());
 }
+
+#[test]
+fn a_step_is_held_within_limits_of_its_own_as_well_as_the_loops() {
+    // The loop may give from −10 to 10; this step, from −2 to 3.
+    let mut pid = Pid::new(limited(1.0, 0.0, 0.0, -10.0, 10.0)).unwrap();
+    assert_eq!(pid.step_within(5.0, 0.0, None, 0.25, -2.0, 3.0), Ok(3.0));
+    assert_eq!(pid.step_within(-5.0, 0.0, None, 0.25, -2.0, 3.0), Ok(-2.0));
+    assert_eq!(pid.step_within(1.0, 0.0, None, 0.25, -2.0, 3.0), Ok(1.0));
+    // The loop's own limits still hold where they are the tighter.
+    let mut pid = Pid::new(limited(1.0, 0.0, 0.0, -1.0, 1.0)).unwrap();
+    assert_eq!(pid.step_within(5.0, 0.0, None, 0.25, -2.0, 3.0), Ok(1.0));
+}
+
+#[test]
+fn the_integral_does_not_learn_past_a_steps_limit_and_learns_back_from_it() {
+    // An integral alone and an error of 1, a quarter of a second apart, 0.25 a step, held this
+    // time to 0.5: it stops there. Given room again, it goes on from 0.5, not from where it would
+    // have been had it learned on.
+    let mut pid = Pid::new(gains(0.0, 1.0, 0.0)).unwrap();
+    let outputs: Vec<f64> = (0..6).map(|_| pid.step_within(1.0, 0.0, None, 0.25, -1.0, 0.5).unwrap()).collect();
+    assert_eq!(outputs, [0.0, 0.25, 0.5, 0.5, 0.5, 0.5]);
+    assert_eq!(pid.step(1.0, 0.0, None, 0.25), Ok(0.75));
+    // And back down from a limit below, while the output is still held there.
+    let mut pid = Pid::new(gains(0.0, 1.0, 0.0)).unwrap();
+    for _ in 0..6 {
+        pid.step_within(-1.0, 0.0, None, 0.25, -0.5, 1.0).unwrap();
+    }
+    assert_eq!(pid.step_within(1.0, 0.0, None, 0.25, -0.25, 1.0), Ok(-0.25));
+    assert_eq!(pid.step(1.0, 0.0, None, 0.25), Ok(-0.25));
+}
+
+#[test]
+fn a_step_with_no_limits_of_its_own_is_a_plain_step() {
+    let mut plain = Pid::new(limited(1.0, 0.5, 0.2, -3.0, 3.0)).unwrap();
+    let mut within = plain.clone();
+    for n in 0..20 {
+        let measured = (f64::from(n) * 0.3).sin();
+        let free = within.step_within(1.0, measured, None, 0.05, f64::NEG_INFINITY, f64::INFINITY);
+        assert_eq!(free, plain.step(1.0, measured, None, 0.05));
+    }
+}
+
+#[test]
+fn limits_for_a_step_that_leave_nothing_are_refused_and_change_nothing() {
+    let mut pid = Pid::new(limited(1.0, 1.0, 0.0, -1.0, 1.0)).unwrap();
+    pid.step(0.5, 0.0, None, 0.25).unwrap();
+    let before = pid.clone();
+    for (least, most) in [(2.0, 3.0), (0.5, -0.5), (f64::NAN, 1.0), (-1.0, f64::NAN)] {
+        assert!(pid.step_within(0.5, 0.0, None, 0.25, least, most).is_err(), "{least} to {most}");
+        assert_eq!(pid, before);
+    }
+}
