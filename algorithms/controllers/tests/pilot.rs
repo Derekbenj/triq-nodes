@@ -5,7 +5,11 @@
 //! Most tests here fly a commander whose numbers are easy: a dead zone of 0.1, and at most
 //! 2 m/s over the ground, 1.5 m/s up, 0.5 m/s down and 0.8 rad/s of yaw rate. A stick all the
 //! way is 32767 one way and −32768 the other, which are both 1 once read.
-use glam::{DMat3, DQuat, DVec3};
+//!
+//! Let go of the left stick, it asks for 3 per second times how far the place it stops at is
+//! from where the vehicle will be a second on, at the velocity it has. The place is taken where
+//! that asks for the velocity the vehicle has: 1/3 s + 1 s of it on.
+use glam::{DMat3, DQuat, DVec2, DVec3};
 use serde_json::json;
 use std::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2, PI, TAU};
 use triq_algorithm_controllers::{Cascade, CascadeSettings, Pilot, PilotSettings};
@@ -207,10 +211,27 @@ fn sticks_at_rest_ask_for_no_motion_and_the_height_it_is_at() {
 }
 
 #[test]
-fn a_controller_that_is_not_there_or_says_it_is_not_connected_is_no_pilot() {
-    // Nothing heard: it holds where the vehicle is. A vehicle in the air is kept there.
+fn until_a_connected_controller_is_heard_it_says_nothing_and_after_it_never_stops() {
+    // Wired on the ground, or to a vehicle that something else flies, it leaves it be: nothing
+    // heard, or a controller that says it is not connected, and it sends nothing.
     let mut pilot = Pilot::new(settings()).unwrap();
-    assert_eq!(pilot.answer(&facing(1.0, -7.0, 2.0)).unwrap().unwrap().values, [0.0, 0.0, -7.0, 0.0]);
+    let at = |n: u32| facing(1.0, -7.0, 2.0 + f64::from(n) / 16.0);
+    assert_eq!(pilot.answer(&at(0)), Ok(None));
+    pilot.hear(XboxState { left_y: LEAST, ..XboxState::default() });
+    assert_eq!(pilot.answer(&at(1)), Ok(None));
+    // From the first connected controller on, it answers every estimate: a pilot lost, not
+    // connected or not heard for its timeout, is let go of, and it holds the vehicle where it is.
+    pilot.hear(pad());
+    assert_eq!(pilot.answer(&at(2)).unwrap().unwrap().values, [0.0, 0.0, -7.0, 0.0]);
+    pilot.hear(XboxState::default());
+    assert_eq!(pilot.answer(&at(3)).unwrap().unwrap().values, [0.0, 0.0, -7.0, 0.0]);
+    for n in 4..40 {
+        assert_eq!(pilot.answer(&at(n)).unwrap().unwrap().values, [0.0, 0.0, -7.0, 0.0], "at {n}/16 s");
+    }
+}
+
+#[test]
+fn a_controller_that_says_it_is_not_connected_is_let_go_of() {
     // One that says it is not connected, whatever else it says, is let go of, as if its sticks
     // were: what it held is held, and the height is where the vehicle is now.
     let mut pilot = Pilot::new(settings()).unwrap();
@@ -276,10 +297,34 @@ fn a_controller_heard_before_the_world_started_again_is_not_believed_after() {
     let mut pilot = Pilot::new(settings()).unwrap();
     pilot.hear(XboxState { left_y: LEAST, ..pad() });
     assert_eq!(pilot.answer(&facing(0.0, -7.0, 5.0)).unwrap().unwrap().values[0], 2.0);
-    for n in 0..4 {
+    // On past 5 s of the new world, where its age would be none again.
+    for n in 0..=84 {
         let values = pilot.answer(&facing(0.0, -7.0, f64::from(n) / 16.0)).unwrap().unwrap().values;
         assert_eq!(values, [0.0, 0.0, -7.0, 0.0], "at {n}/16 s of the new world");
     }
+}
+
+#[test]
+fn a_controller_heard_after_an_estimates_time_is_not_believed_at_it() {
+    // Believed at 5 s; the world starts again a tenth of a second earlier, at 4.9 s. The
+    // controller is a tenth of a second younger than nothing there: not believed, any more than
+    // one a tenth of a second old would be were the timeout less.
+    let mut pilot = Pilot::new(settings()).unwrap();
+    pilot.hear(XboxState { left_y: LEAST, ..pad() });
+    assert_eq!(pilot.answer(&facing(0.0, -7.0, 5.0)).unwrap().unwrap().values[0], 2.0);
+    assert_eq!(pilot.answer(&facing(0.0, -7.0, 4.9)).unwrap().unwrap().values, [0.0, 0.0, -7.0, 0.0]);
+}
+
+#[test]
+fn a_refused_estimate_does_not_start_a_controllers_age() {
+    // Heard, then an estimate at 1 s that is refused, then one at 1.5 s: the controller's age is
+    // counted from the first estimate taken, 1.5 s, not from the one refused, which would make it
+    // half a second old, past its quarter-second timeout.
+    let mut pilot = Pilot::new(settings()).unwrap();
+    pilot.hear(XboxState { left_y: LEAST, ..pad() });
+    let refused = Motion { position: [f64::NAN, 0.0, -7.0], ..facing(0.0, -7.0, 1.0) };
+    assert!(pilot.answer(&refused).is_err());
+    assert_eq!(pilot.answer(&facing(0.0, -7.0, 1.5)).unwrap().unwrap().values, [2.0, 0.0, -7.0, 0.0]);
 }
 
 #[test]
@@ -368,6 +413,121 @@ fn settings_that_make_no_commander_are_refused_by_name() {
     assert_eq!(asked(still, XboxState { left_y: LEAST, ..pad() }, &facing(0.0, -7.0, 2.0)), [0.0, 0.0, -7.0, 0.0]);
 }
 
+/// Level and facing north, at `position` north and east 7 m up, going `velocity` north and east,
+/// at `time`.
+fn going(position: [f64; 2], velocity: [f64; 2], time: f64) -> Motion {
+    Motion {
+        time,
+        position: [position[0], position[1], -7.0],
+        velocity: [velocity[0], velocity[1], 0.0],
+        ..Motion::ORIGIN
+    }
+}
+
+fn level(values: [f64; 4]) -> DVec2 {
+    DVec2::new(values[0], values[1])
+}
+
+/// What `pilot` would ask, north and east, for `motion`, leaving it as it is.
+fn would_ask(pilot: &Pilot, motion: Motion) -> DVec2 {
+    level(pilot.clone().answer(&motion).unwrap().unwrap().values)
+}
+
+fn assert_close(actual: DVec2, expected: [f64; 2]) {
+    assert!((actual - DVec2::from_array(expected)).length() < 1e-12, "{actual}, not {expected:?}");
+}
+
+#[test]
+fn let_go_of_the_left_stick_it_asks_for_a_velocity_toward_a_place_ahead_of_it() {
+    // Flown forward, at (3, −4) going (3, 1.5) m/s when let go: the place is 4/3 s of that on, at
+    // (7, −2), and what it asks is 3·((7, −2) − ((3, −4) + (3, 1.5))) = (3, 1.5), the velocity it
+    // has: nothing jumps.
+    let mut pilot = Pilot::new(settings()).unwrap();
+    pilot.hear(XboxState { left_y: LEAST, ..pad() });
+    pilot.answer(&going([3.0, -4.0], [3.0, 1.5], 1.0)).unwrap();
+    pilot.hear(pad());
+    assert_close(level(pilot.answer(&going([3.0, -4.0], [3.0, 1.5], 1.0625)).unwrap().unwrap().values), [3.0, 1.5]);
+    // Then, wherever the vehicle is: at (6, −2.5) going (0.5, 0), toward the place from 6.5 m on,
+    // 3·(0.5, 0.5); at rest on the place, nothing; going past it, back.
+    assert_close(would_ask(&pilot, going([6.0, -2.5], [0.5, 0.0], 1.125)), [1.5, 1.5]);
+    assert_close(would_ask(&pilot, going([7.0, -2.0], [0.0, 0.0], 1.125)), [0.0, 0.0]);
+    assert_close(would_ask(&pilot, going([7.2, -2.0], [0.1, 0.0], 1.125)), [-0.9, 0.0]);
+    // The turn and the triggers go on working meanwhile, and the place stays.
+    pilot.hear(XboxState { right_x: FULL, right_trigger: FULL, ..pad() });
+    let values = pilot.answer(&going([7.0, -2.0], [0.0, 0.0], 1.125)).unwrap().unwrap().values;
+    assert_close(level(values), [0.0, 0.0]);
+    assert_eq!((values[2], values[3]), (-7.0 - 1.5 / 16.0, 0.8));
+    let values = pilot.answer(&going([7.0, -2.0], [0.0, 0.0], 1.1875)).unwrap().unwrap().values;
+    assert_close(level(values), [0.0, 0.0]);
+    assert_eq!(values[2], -7.0 - 3.0 / 16.0);
+    // Moved again, the stick is flown; let go again, a new place is taken from there: going
+    // 1.5 m/s east from (8, 0), (8, 2).
+    pilot.hear(XboxState { left_x: FULL, ..pad() });
+    assert_close(level(pilot.answer(&going([7.0, -2.0], [0.0, 0.0], 1.25)).unwrap().unwrap().values), [0.0, 2.0]);
+    pilot.hear(pad());
+    pilot.answer(&going([8.0, 0.0], [0.0, 1.5], 1.3125)).unwrap();
+    assert_close(would_ask(&pilot, going([8.0, 2.0], [0.0, 0.0], 1.375)), [0.0, 0.0]);
+}
+
+#[test]
+fn a_controller_lost_in_flight_stops_the_vehicle_as_if_let_go() {
+    // Not connected, or not heard for its quarter-second timeout: the place is taken as for a
+    // stick let go, from where the vehicle is and how fast it goes then.
+    for lost in [Some(XboxState::default()), None] {
+        let mut pilot = Pilot::new(settings()).unwrap();
+        pilot.hear(XboxState { left_y: LEAST, ..pad() });
+        pilot.answer(&going([0.0, 0.0], [2.0, 0.0], 1.0)).unwrap();
+        if let Some(state) = lost {
+            pilot.hear(state);
+        }
+        // Lost by its age at 1.3125 s, by its word at once.
+        for n in 1..=5 {
+            pilot.answer(&going([0.125 * f64::from(n), 0.0], [2.0, 0.0], 1.0 + f64::from(n) / 16.0)).unwrap();
+        }
+        let values = pilot.answer(&going([0.75, 0.0], [1.0, 0.0], 1.375)).unwrap().unwrap().values;
+        // Taken by 1.3125 s at the latest, at 0.625 m going 2 m/s: 0.625 + 8/3 m. From 0.75 m going
+        // 1 m/s, 3·(0.625 + 8/3 − 1.75); taken at once, at 0.125 m: 3·(0.125 + 8/3 − 1.75).
+        let place = if lost.is_some() { 0.125 } else { 0.625 } + 2.0 * 4.0 / 3.0;
+        assert!((values[0] - 3.0 * (place - 1.75)).abs() < 1e-12, "lost as {lost:?}: {values:?}");
+    }
+}
+
+#[test]
+fn heard_by_nothing_it_holds_nothing_and_takes_its_height_and_place_afresh() {
+    // Holding 7 m up at (3, −4), as nothing hears: the vehicle is lifted to 10 m and carried to
+    // (5, 0) by something else. What it asks when it is heard again is to stay there.
+    let mut pilot = Pilot::new(settings()).unwrap();
+    pilot.hear(pad());
+    assert_eq!(pilot.answer(&going([3.0, -4.0], [0.0, 0.0], 1.0)).unwrap().unwrap().values, [0.0, 0.0, -7.0, 0.0]);
+    pilot.unheard();
+    let lifted = Motion { position: [5.0, 0.0, -10.0], ..going([5.0, 0.0], [0.0, 0.0], 1.0625) };
+    assert_eq!(pilot.answer(&lifted).unwrap().unwrap().values, [0.0, 0.0, -10.0, 0.0]);
+    // Heard, it keeps them: from (5, 0) at 10 m, drifted to (5.1, 0) at 10.2 m, back.
+    let drifted = Motion { position: [5.1, 0.0, -10.2], ..going([5.1, 0.0], [0.0, 0.0], 1.125) };
+    let values = pilot.answer(&drifted).unwrap().unwrap().values;
+    assert!((values[0] + 0.3).abs() < 1e-12 && values[2] == -10.0, "{values:?}");
+}
+
+#[test]
+fn new_settings_keep_what_it_holds_and_it_goes_on_answering() {
+    // A controller lost, holding 7 m up: new settings do not make it silent, nor take a new height.
+    let mut pilot = Pilot::new(settings()).unwrap();
+    pilot.hear(pad());
+    pilot.answer(&going([3.0, -4.0], [0.0, 0.0], 1.0)).unwrap();
+    pilot.hear(XboxState::default());
+    pilot.set_settings(PilotSettings { max_speed: 1.0, ..settings() }).unwrap();
+    let moved = Motion { position: [3.0, -4.0, -7.5], ..going([3.0, -4.0], [0.0, 0.0], 1.0625) };
+    assert_eq!(pilot.answer(&moved).unwrap().unwrap().values, [0.0, 0.0, -7.0, 0.0]);
+    // And they are taken: the stick all the way is now 1 m/s.
+    pilot.hear(XboxState { left_y: LEAST, ..pad() });
+    assert_eq!(pilot.answer(&going([3.0, -4.0], [0.0, 0.0], 1.125)).unwrap().unwrap().values[0], 1.0);
+    // Bad ones are refused, by name, and change nothing.
+    let before = pilot.clone();
+    let reason = pilot.set_settings(PilotSettings { deadzone: 2.0, ..settings() }).unwrap_err();
+    assert!(reason.contains("deadzone"), "{reason}");
+    assert_eq!(pilot, before);
+}
+
 // In flight: the commander and the cascade, each on its defaults, flying the reference vehicle
 // at 400 Hz, `triq-models`' multirotor on its free rigid body, in its air.
 //
@@ -446,6 +606,16 @@ struct Moment {
 /// Fly `vehicle` for `seconds` with the commander and the cascade on `pilot` settings and the
 /// cascade's defaults, the controller doing what `hand` says at each moment.
 fn fly(pilot: PilotSettings, vehicle: &mut Vehicle, hand: &dyn Fn(f64) -> XboxState, seconds: f64) -> Vec<Moment> {
+    fly_heard(pilot, vehicle, &|time| Some(hand(time)), seconds)
+}
+
+/// The same, with a controller heard only when `hand` says something.
+fn fly_heard(
+    pilot: PilotSettings,
+    vehicle: &mut Vehicle,
+    hand: &dyn Fn(f64) -> Option<XboxState>,
+    seconds: f64,
+) -> Vec<Moment> {
     let mut pilot = Pilot::new(pilot).unwrap();
     let mut cascade = Cascade::new(CascadeSettings::default()).unwrap();
     let steps = (seconds / DT).round() as usize;
@@ -453,7 +623,9 @@ fn fly(pilot: PilotSettings, vehicle: &mut Vehicle, hand: &dyn Fn(f64) -> XboxSt
     for n in 0..steps {
         let time = n as f64 * DT;
         let motion = vehicle.motion(time);
-        pilot.hear(hand(time));
+        if let Some(state) = hand(time) {
+            pilot.hear(state);
+        }
         let command = pilot.answer(&motion).unwrap().expect("every estimate is answered");
         let wrench = cascade.step(&motion, &command, DT).unwrap();
         flight.push(Moment { time, body: vehicle.body, command });
@@ -508,36 +680,80 @@ fn vehicle_heading(body: &triq_models::Motion) -> f64 {
     front.y.atan2(front.x)
 }
 
+/// How a vehicle stops, from `let_go` seconds into `flight` on, heading north: the most it goes
+/// on, the most it comes back from the farthest it went, and when it is last as fast as 0.1 m/s.
+fn stopping(flight: &[Moment], let_go: f64) -> (f64, f64, f64) {
+    let start = at(flight, let_go).body.position.x;
+    let (mut far, mut back, mut moving) = (0.0f64, 0.0f64, 0.0f64);
+    for moment in after(flight, let_go) {
+        let on = moment.body.position.x - start;
+        far = far.max(on);
+        back = back.max(far - on);
+        if moment.body.velocity.truncate().length() >= 0.1 {
+            moving = moment.time - let_go;
+        }
+    }
+    (far, back, moving)
+}
+
 #[test]
 fn let_go_it_stops_and_stays() {
-    // Forward at 3 m/s for 30 s, then let go for 90. A velocity loop's integral of its error, in
-    // metres, is what it has learned to ask for over its 0.01 g per m: the rotors' drag, at
-    // 0.15 g for 3 m/s. Let go, the vehicle is asked for no speed, and goes on until that is
-    // unlearned, which takes as many metres again, ∫(0 − v) dt = −(what was learned). As worked
-    // out above it has learned 14.7 m by 30 s, and so comes to rest 14.7 m on, at the slow pole's
-    // 13.5 s: slower than 5 mm/s after 70 s, and within 5 cm of where it ends. Its height and
-    // heading are held all along.
-    let mut vehicle = Vehicle::hovering([0.0, 0.0, -10.0], 0.0);
-    let hand = |time: f64| if time < 30.0 { forward(time) } else { pad() };
-    let flight = fly(PilotSettings::default(), &mut vehicle, &hand, 120.0);
-    let let_go = at(&flight, 30.0).body.position;
-    let rest = flight.last().unwrap().body.position;
-    let carried = rest.x - let_go.x;
-    assert!((carried - 14.7).abs() < 1.5, "it went on {carried} m");
-    for moment in after(&flight, 100.0) {
-        let (time, body) = (moment.time, moment.body);
-        assert!(body.velocity.length() < 0.01, "at {time} s it moves at {} m/s", body.velocity);
-        let left = body.position - rest;
-        assert!(left.length() < 0.1, "at {time} s it is {left} m from where it ends");
+    // Forward at 1, 2 and 3 m/s for 30 s and for 2 s, then let go. The cascade's velocity loops
+    // have learned to hold the rotors' drag, c·v, in their integrals of the velocity error, at
+    // 0.01 g per metre of it: after a long flight c·v/(g·0.01), 5 s times v. Asked for no speed,
+    // a vehicle goes on until that is unlearned, as many metres again: 15 m from 3 m/s. Asked
+    // for k·(place − (p + τv)), the integral of what it is asked less what it does is
+    // −k∫(p − place) dt − (1 + kτ)·D, D the way it goes; for that to unlearn the 5 s·v with the
+    // vehicle never past the place, D·(1 + kτ) is at least 5 s·v. With the place where that asks
+    // for the velocity it has, D = (1/k + τ)·v; k = 3/s and τ = 1 s make (1 + kτ)²/k = 5.3 s, more
+    // than the 5 s, and D = 4/3 s of the speed: 4 m from 3 m/s, closing within a few seconds.
+    // Bounds: still, slower than 0.1 m/s, within 8 s; no more than 5 m on from 3 m/s, and as
+    // much less from less; never back by more than half a metre. Flown, from 3 m/s after 30 s:
+    // 4.1 m, 0.26 m back, still after 3.2 s.
+    for speed in [1.0, 2.0, 3.0] {
+        for held in [30.0, 2.0] {
+            let mut vehicle = Vehicle::hovering([0.0, 0.0, -10.0], 0.0);
+            // With no dead zone, the stick is read as its share of the way, of 3 m/s.
+            let stick = XboxState { left_y: (-speed / 3.0 * 32768.0) as i16, ..pad() };
+            let hand = |time: f64| if time < held { stick } else { pad() };
+            let settings = PilotSettings { deadzone: 0.0, ..PilotSettings::default() };
+            let flight = fly(settings, &mut vehicle, &hand, held + 30.0);
+            let (on, back, moving) = stopping(&flight, held);
+            let name = format!("from {} m/s after {held} s", at(&flight, held).body.velocity.x);
+            assert!(on <= 5.0 * speed / 3.0, "{name} it went on {on} m");
+            assert!(back <= 0.5, "{name} it came back {back} m");
+            assert!(moving <= 8.0, "{name} it moved until {moving} s after");
+            let rest = flight.last().unwrap().body.position;
+            for moment in after(&flight, held + 15.0) {
+                let (time, body) = (moment.time, moment.body);
+                assert!((body.position - rest).length() < 0.05, "{name}, at {time} s it is at {}", body.position);
+            }
+            for moment in &flight {
+                let (time, body) = (moment.time, moment.body);
+                assert!(
+                    (body.position.z + 10.0).abs() < 0.05 && body.position.y.abs() < 0.01,
+                    "at {time} s: {}",
+                    body.position
+                );
+                assert!(vehicle_heading(&body).abs() < 0.01, "at {time} s it faces {}", vehicle_heading(&body));
+            }
+        }
     }
-    for moment in &flight {
-        let (time, body) = (moment.time, moment.body);
-        assert!(
-            (body.position.z + 10.0).abs() < 0.05 && body.position.y.abs() < 0.01,
-            "at {time} s: {}",
-            body.position
-        );
-        assert!(vehicle_heading(&body).abs() < 0.01, "at {time} s it faces {}", vehicle_heading(&body));
+}
+
+#[test]
+fn a_controller_lost_in_flight_stops_the_vehicle_where_it_was_lost() {
+    // Forward at 3 m/s for 30 s, and then the controller says it is unplugged, or falls silent
+    // and is let go of a quarter of a second later: it stops as if let go there, within the same
+    // bounds.
+    for lost in [Some(XboxState::default()), None] {
+        let mut vehicle = Vehicle::hovering([0.0, 0.0, -10.0], 0.0);
+        let hand = |time: f64| if time < 30.0 { Some(forward(time)) } else { lost };
+        let flight = fly_heard(PilotSettings::default(), &mut vehicle, &hand, 60.0);
+        let let_go = if lost.is_some() { 30.0 } else { 30.25 };
+        let (on, back, moving) = stopping(&flight, let_go);
+        assert!(on <= 5.0 && back <= 0.5 && moving <= 8.0, "lost as {lost:?}: {on} m on, {back} m back, {moving} s");
+        assert!(after(&flight, 30.0).all(|moment| (moment.body.position.z + 10.0).abs() < 0.05), "lost as {lost:?}");
     }
 }
 
@@ -583,8 +799,8 @@ fn turning_while_flying_forward_it_flies_a_circle_of_its_speed_over_the_yaw_rate
 #[test]
 fn held_up_it_climbs_at_the_rate_asked_and_let_go_it_holds_the_height_it_was_let_go_at() {
     // The right trigger all the way for 6 s: the height held rises at 2 m/s, and the vehicle at
-    // that once its loops have it, 2.8 m behind, within 0.8% from 5 s. Let go, the height held is where the vehicle is
-    // then. It brakes at the most its throttle gives, 0.38 g, from 2 m/s, half a metre, and its
+    // that once its loops have it, 2.8 m behind, within 0.8% from 5 s. Let go, the height held is
+    // where the vehicle is then. It brakes at the most its throttle gives, 0.38 g, from 2 m/s, half a metre, and its
     // attitude's lag takes 0.3 m more; then it comes back, within 5 cm in 6 s. It neither moves
     // across nor turns.
     let mut vehicle = Vehicle::hovering([0.0, 0.0, -10.0], 0.0);

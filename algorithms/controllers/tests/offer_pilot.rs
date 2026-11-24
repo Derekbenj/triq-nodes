@@ -93,20 +93,80 @@ fn started(test: &str, settings: Value) -> triq::Result<(Runtime, Vehicle, Pad, 
 }
 
 #[test]
-fn every_estimate_is_answered_with_its_time_holding_until_a_pilot_is_heard() -> triq::Result {
+fn nothing_is_sent_until_a_pilot_is_heard_and_then_every_estimate_is_answered_with_its_time() -> triq::Result {
     let (rt, vehicle, pad, listener) = started("pilot", settings())?;
-    // No controller yet: the vehicle is held where it is, from the first estimate.
+    // No controller yet: it leaves the vehicle be, and sends nothing.
     for n in 0..=1 {
         vehicle.estimate.send(at(n))?;
     }
-    for n in 0..=1 {
-        assert_eq!(next(&listener)?, command(n, HOLD));
-    }
-    // A controller pushed forward: from the next estimate, 2 m/s north.
     wait_until_taken(&rt, 2);
+    assert!(listener.command.recv()?.is_none(), "sent before a pilot was heard");
+    // A controller pushed forward: from the next estimate, 2 m/s north, and then let go of.
     pad.state.send(forward())?;
     vehicle.estimate.send(at(2))?;
     assert_eq!(next(&listener)?, command(2, FORWARD));
+    wait_until_taken(&rt, 3);
+    pad.state.send(XboxState { connected: true, ..XboxState::default() })?;
+    vehicle.estimate.send(at(3))?;
+    vehicle.estimate.send(at(4))?;
+    assert_eq!(next(&listener)?.time, at(3).time);
+    assert_eq!(next(&listener)?.time, at(4).time);
+    Ok(())
+}
+
+#[test]
+fn of_the_controller_states_waiting_the_newest_is_taken() -> triq::Result {
+    // Paused, the node hears nothing until all of this waits for it at once: the stick to the
+    // right, then forward.
+    let (rt, vehicle, pad, listener) = started("pilot-newest", settings())?;
+    rt.pause("pilot")?;
+    pad.state.send(XboxState { left_x: i16::MAX, connected: true, ..XboxState::default() })?;
+    pad.state.send(forward())?;
+    vehicle.estimate.send(at(0))?;
+    rt.resume("pilot")?;
+    assert_eq!(next(&listener)?, command(0, FORWARD));
+    Ok(())
+}
+
+/// At `position` north and east, `down`.
+fn placed(n: u32, position: [f64; 3]) -> Motion {
+    Motion { position, ..at(n) }
+}
+
+#[test]
+fn wired_late_or_again_it_holds_the_vehicle_where_it_is_then() -> triq::Result {
+    // A pilot heard and estimates answered, but nothing wired to hear the commands: on the
+    // ground, and then lifted 10 m up and carried 5 m north by something else. Wired to it then,
+    // the first command it is heard to send holds the vehicle there, not where it was when its
+    // estimates began.
+    let rt = Runtime::builder(&format!("pilot-late{}", std::process::id())).start()?;
+    triq_algorithm_controllers::offer(&rt)?;
+    rt.spawn_kind(VELOCITY_COMMANDER, "pilot", Placement::Dedicated, settings())?;
+    let (vehicle, pad, listener): (Vehicle, Pad, Listener) =
+        (rt.attach("vehicle")?, rt.attach("pad")?, rt.attach("listener")?);
+    rt.connect("vehicle/estimate", "pilot/estimate")?;
+    rt.connect("pad/state", "pilot/controller")?;
+    pad.state.send(XboxState { connected: true, ..XboxState::default() })?;
+    for n in 0..4 {
+        vehicle.estimate.send(placed(n, [0.0, 0.0, 0.0]))?;
+    }
+    for n in 4..8 {
+        vehicle.estimate.send(placed(n, [5.0, 0.0, -10.0]))?;
+    }
+    wait_until_taken(&rt, 8);
+    rt.connect("pilot/command", "listener/command")?;
+    vehicle.estimate.send(placed(8, [5.0, 0.0, -10.0]))?;
+    assert_eq!(next(&listener)?, command(8, [0.0, 0.0, -10.0, 0.0]));
+    // Handed to something else, which flies it 3 m east and 4 m lower, and back: again from there.
+    wait_until_taken(&rt, 9);
+    rt.disconnect("pilot/command", "listener/command")?;
+    for n in 9..13 {
+        vehicle.estimate.send(placed(n, [5.0, 3.0, -6.0]))?;
+    }
+    wait_until_taken(&rt, 13);
+    rt.connect("pilot/command", "listener/command")?;
+    vehicle.estimate.send(placed(13, [5.0, 3.0, -6.0]))?;
+    assert_eq!(next(&listener)?, command(13, [0.0, 0.0, -6.0, 0.0]));
     Ok(())
 }
 
@@ -142,7 +202,8 @@ fn a_controller_that_says_it_is_not_connected_is_let_go_of() -> triq::Result {
 
 #[test]
 fn an_estimate_whose_time_is_not_a_number_is_refused_and_one_of_the_same_moment_passed_over() -> triq::Result {
-    let (rt, vehicle, _pad, listener) = started("pilot-nan", settings())?;
+    let (rt, vehicle, pad, listener) = started("pilot-nan", settings())?;
+    pad.state.send(XboxState { connected: true, ..XboxState::default() })?;
     for motion in [at(0), Motion { time: f64::NAN, ..at(1) }, at(1), at(1), at(2)] {
         vehicle.estimate.send(motion)?;
     }
