@@ -1,8 +1,13 @@
 # triq-algorithm-path-managers
 
-Path managers: from a mission's waypoints to where a vehicle should be at each moment. So far
-the crate has the legs of a path and the brakes between them. The route that flies a mission leg
-after leg, and the [triq](https://github.com/Derekbenj/triq) node, come next.
+Path managers: from a mission's waypoints to where a vehicle should be at each moment, as a
+[triq](https://github.com/Derekbenj/triq) node. The crate has the legs of a path and the brakes
+between them, the route that flies a mission leg after leg, and the node `path_manager` around it.
+
+```
+path_planner ─▶ mission ([Waypoint], header Mission) ─▶ path_manager ─▶ trajectory (Trajectory)
+                                       estimate (Motion) ─▶ path_manager ─▶ navigation (Navigation)
+```
 
 A leg is the way from one place to the next, as a function of the time since it began. It knows
 how long it takes, and is sampled as a `triq_message_types::Trajectory`: position, velocity,
@@ -25,6 +30,181 @@ past a half turn so that it never jumps.
 | `spline.rs` | `SplineLeg`, `SplineLimits`, `MotionBounds`: rest to rest through snap, timed from its exact peaks |
 | `brake.rs` | `Brake`: a moving start brought to rest where it naturally stops |
 | `profile.rs` | `Profile`, `Leg`: which kind of leg a mission flies, as a setting, and one type that is any kind of leg |
+| `route.rs` | `Route`, `RouteSettings`, `Action`, `Refusal`: the mission flown leg after leg, and what it is told to do |
+| `route/node.rs` | `ManagerNode`, `ManagerPorts`: the route as the node `path_manager` |
+| `bin/triq-algorithm-path-managers.rs` | a program that offers `path_manager` nodes |
+
+## The route
+
+`Route` is a plain struct, stepped with the estimates it hears (`step`) and the missions it hears
+(`hear`), and told what to do by its settings (`set`). The node around it is thin.
+
+It is always on its way to a goal, or staying at one: the height it takes off to, a waypoint,
+where it was told to hold, above where it started, or below the ground. On its way it brakes from
+what it was sending (`Leg::brake`, which takes no time from rest) and then flies one leg from
+where the brake stops (`Leg::new`). **The reference goes on by time.** A leg takes the time it
+takes, and a stay begins the moment its leg ends, whether or not the vehicle has kept up: keeping
+up is the follower's work. How far along it is comes from the estimates' times alone, never the
+wall clock. So the timetable of a mission can be worked out from its legs' durations, and
+`tests/route.rs` does.
+
+**A brake keeps the plan of what it brakes out of.** Each leg and brake keeps the profile and
+limits it was planned with, and a brake out of it brakes with those; new settings apply to what is
+planned after them. So a brake always starts from a state its own profile and limits made: a
+quintic hop at 5 m/s², told in mid-leg to hold under a spline of jerk 2 m/s³, stops 0.18 m on with
+its own brake, where a spline's brake from that state ran to 12.8 m/s and 88.8 m.
+
+For each estimate it takes it sends one `Trajectory` and one `Navigation`, both with the
+estimate's `time`, while it has something to send. **It is silent** before it flies its first
+mission, and once it has landed. In between it sends for every estimate, in the air or not, but
+these: one of the same time as the last, or less than a second before it, which is passed over;
+one that is not a number, which is refused; and one a second or more before the last, of another
+world, after which it is silent until it hears a mission. It has landed by the vehicle's stopping,
+not by a height, so an estimate that reads the vehicle more than 0.48 m lower than it is has it
+landed, and silent, that much less 0.48 m up (see Landing below).
+
+- **Starting.** It starts from the vehicle as the estimate has it, braking from the estimate's
+  velocity first, so that the first trajectory is where the vehicle is and as fast. Where it
+  starts is where it returns to. It faces the way the vehicle faces: the heading of the body's
+  front, which is not defined at ±90° of pitch.
+- **Taking off needs no decision.** The height it takes off to is `takeoff_height` above the
+  ground, whose down is `ground`. A mission that begins lower climbs there first, straight up from
+  where its brake stops, at no more than `takeoff_speed` (`TAKING_OFF`), holds there
+  `takeoff_hold_seconds` (`TAKEOFF_HOLDING`), and then flies to its waypoint. One that begins at
+  that height or above flies at once. So does every setting off again, told to fly from a hold, a
+  return or a landing, and a new mission heard in flight. No estimate within some distance of the
+  ground decides it: from 0.19 m and from 0.21 m up alike, it climbs to 2 m.
+- **A waypoint.** The leg to it flies no faster than its `speed` or the limits' `max_speed`,
+  whichever is less, and turns to its `yaw` the short way as it goes (`FLYING`). It holds there
+  for `hold_seconds` (`HOLDING`), or until told `go_on` if `hold_forever`. After the last, a
+  mission that repeats goes to the first again; one that does not holds at the last, in the air,
+  for ever. A single waypoint that repeats and holds goes round as its hold there again and again.
+- **Yaw** is never wrapped. Every hold is at the end of its leg, and every leg starts where the
+  hold is, so the yaw runs on past a half turn and never jumps; a repeating mission that turns all
+  the way round gains 2π a lap. After a landing, it takes off again from the heading of the
+  estimate taken on the branch it landed on.
+- **Landing** comes down from where it is, at no more than `landing_speed`, to `landing_depth`
+  below the ground (`LANDING`), so that a vehicle whose estimate reads it lower than it is still
+  comes down. It has landed once its reference has reached the ground and the estimate has moved
+  slower than `settle_speed` for `settle_seconds`: not by a height. Then it sends `LANDED` with
+  that trajectory, and nothing after: the follower stops, and so does the vehicle. Read high, the
+  vehicle meets the ground before its reference does, stops, and has landed a second after its
+  reference reaches the ground. Read low, it comes down to the ground if by no more than about
+  0.48 m with the defaults: the depth, less the 1.7 cm its reference still has to go when the
+  vehicle has been slower than 0.1 m/s for a second. Read 1 m low, it has landed 0.52 m up, and
+  drops that far (`tests/ground.rs`). With 0.1 m of noise in the estimate's height, it always takes
+  off and lands on the ground.
+- **The same mission** is the same revision, the same `repeat` and the same waypoints, and
+  heard again changes nothing: a planner sends its mission again every second. Anything else is a
+  new mission: other waypoints under any revision, as from a planner that started again and counts
+  from 0, or the same waypoints under another revision, which says to fly them again. A new mission
+  is flown from its first waypoint: at once, braking from the last trajectory sent, while it is
+  told to fly; once it has taken off, while it is taking off or holding there; and when it is told
+  to fly, while it holds, returns or lands, or is silent.
+- **A mission it cannot fly** is refused by name, as a `Refusal`, reported on the node, and what
+  it was doing goes on: one with no waypoints (`the mission has no waypoints`); a waypoint with a
+  number that is not finite, a speed of zero or less, or a hold of less than no time; a leg from one
+  waypoint to the next, or round to the first if it repeats, that cannot be made under the
+  settings of the moment, by the waypoint it goes to, as 10 km at 1e-305 m/s, which would take
+  longer than any time there is; and a repeating mission that would go round in no time, its
+  waypoints all one place, facing one way, with no holds. Each leg is tried when the mission is
+  heard. 10 km at 1e-300 m/s can be made, and takes 1.9e304 s: nothing refuses a leg for being slow.
+- **Stuck.** The leg from where it is to its next waypoint, as from the height it took off to, is
+  only known on the way, and under settings that change. If it cannot be made, the route holds
+  where it is (`HOLDING`, -1), answers the estimate, and says why on the node, until it is told to
+  fly again, when it tries again: told to fly with the same settings, the try fails, and those
+  settings are refused.
+- **Time.** An estimate of the same time as the last, or less than a second before it, is passed
+  over: nothing is sent for it, and nothing changes. One a second or more before it is of another
+  world, which started again: it forgets its mission and where it started, and is silent until it
+  hears a mission, whatever its revision. A gap in the estimates is a gap in what it sends: the
+  reference went on meanwhile, and the next trajectory is where the timetable says. Behind its
+  timetable by more than 100 000 hand-overs from one step to the next, it catches up over the
+  estimates that follow.
+- **Phases** are those of `triq_message_types::phases`, and the waypoint is the number of the
+  one it is flying to or staying at, from 0; -1 while it takes off, holds where it was told or is
+  stuck, returns or lands. `WAITING` is not used: nothing in this workspace takes command away from
+  a path manager.
+
+## What it is told
+
+Its action is the setting `action`: `"fly"` (the default), `"hold"`, `"go_on"`, `"return"` or
+`"land"`. It says what the route is to be doing. `hold`, `return` and `land` are done when the
+setting changes to them, from the last trajectory sent and at that trajectory's time, so that what
+a follower is told never jumps: a moving reference is braked first. `go_on` is done every time
+settings arrive that say it, so that it can be told again at the next waypoint that holds until
+told: **every settings message that says `go_on` goes on again**, so change it back to `fly`
+before other settings at such a hold. A mission heard while it holds, returns, lands or is landed
+is kept, and flown when it is told to fly.
+
+| Phase | `fly` | `hold` | `go_on` | `return` | `land` |
+| --- | --- | --- | --- | --- | --- |
+| silent, before it flew | sets off at the next estimate | nothing | as `fly` | nothing | nothing |
+| `TAKING_OFF` | nothing | brakes, holds there | nothing | brakes, returns above where it started at that height | brakes, lands |
+| `TAKEOFF_HOLDING` | nothing | holds there until told to fly | flies to the first waypoint now | holds there, if it started at rest | lands |
+| `FLYING` | nothing | brakes, holds there | nothing | brakes, returns | brakes, lands |
+| `HOLDING` at a waypoint, for its time | nothing | holds there until told to fly | flies to the next waypoint now | returns | lands |
+| `HOLDING` at a waypoint, until told | nothing | holds there until told to fly | flies to the next waypoint, or at the last of a mission that does not repeat, nothing | returns | lands |
+| `HOLDING`, told to | flies to the waypoint it was flying to or holding at, whose hold comes again | — | as `fly` | returns | lands |
+| `HOLDING`, stuck | tries again the way on that could not be made | holds there | as `fly` | returns | lands |
+| `RETURNING` | brakes, flies to its waypoint | brakes, holds there | as `fly` | — | brakes, lands |
+| `HOLDING`, returned | flies to its waypoint | holds there: nothing changes | as `fly` | — | lands |
+| `LANDING` | brakes, flies to its waypoint | brakes, holds there | as `fly` | brakes, returns | — |
+| `LANDED`, silent | sets off at the next estimate, from where it is | nothing | as `fly` | nothing | — |
+
+"—" is the action it is doing already. "Its waypoint" is the one it was flying to or holding at
+when it was told to hold, return or land. Whenever it sets off again, it climbs first to the height
+it takes off to if it is lower, as it does at the start: from a landing, and from a hold low in a
+takeoff, it takes off again. Returning is to the north and east where it started, at the height it
+is at once braked, facing the way it started; from low in a takeoff or a landing, that is low. In a
+`TAKEOFF_HOLDING`, it is above where it started only if it started at rest: where it started is
+where the estimate was, and the climb starts where the brake from there stopped.
+`tests/actions.rs` tries every cell but the dashes and the stuck row, whose `fly` `tests/route.rs`
+tries.
+
+## Settings
+
+**Settings are replaced whole.** Until triq can change one setting, a message of settings carries
+all of them, and what it leaves out is its default: `triq set <runtime>/manager '{"action":
+"land"}'` also puts `ground`, the takeoff and landing settings, the profile and the limits back to
+their defaults. A change says every setting that is not its default. Each is checked when it
+arrives, and refused settings change nothing, an action beside them included. A name it does not
+know is an error.
+
+| Setting | Default | Unit | Must be |
+| --- | --- | --- | --- |
+| `profile` | `"quintic"` | | see below |
+| `limits` | see below | | see below |
+| `action` | `"fly"` | | one of the five |
+| `ground` | 0, the world's origin | metres down | finite |
+| `takeoff_height` | 2, flightstack's | metres above the ground | more than zero |
+| `takeoff_speed` | 0.5, flightstack's | metres per second | more than zero |
+| `takeoff_hold_seconds` | 1, flightstack's | seconds | 0 or more |
+| `landing_speed` | 0.4, flightstack's | metres per second | more than zero |
+| `landing_depth` | 0.5, flightstack's | metres below the ground | 0 or more |
+| `settle_speed` | 0.1, flightstack's | metres per second | more than zero |
+| `settle_seconds` | 1, flightstack's | seconds | 0 or more |
+
+A new profile or new limits apply to what is planned after them, and a brake out of what is being
+flown brakes as that was planned. Every leg keeps its limits, the takeoff and the landing their
+speeds as well. A brake keeps the acceleration and yaw limits, but not quite the speed: a spline's
+brake passes its start's speed by what its acceleration adds while it is brought to rest, up to
+0.475 m/s at the defaults. A scan of spline legs from 3 m to 40 m, each told to hold at 400 moments,
+found its brakes past `max_speed` by no more than 0.016 m/s, as a leg's speed is highest where its
+acceleration is least.
+
+## The node
+
+`offer(&runtime)` registers the kind `path_manager` (`MANAGER`). Its ports are
+`estimate: Input<Motion>` (a body's truth or an estimator's estimate), `mission:
+Input<[Waypoint], Mission>`, and `trajectory: Output<Trajectory>` and `navigation:
+Output<Navigation>`. It runs when either input has something: it takes the newest mission, then
+answers every estimate waiting, in order. A refused mission or estimate is the node's error, and
+so is why it is stuck, while it is.
+
+```sh
+cargo run -p triq-algorithm-path-managers      # a runtime that offers path_manager nodes
+```
 
 ## How a mission is flown with them
 
@@ -34,11 +214,14 @@ naturally stops, and the next leg starts from that brake's `Leg::finish()`.
 
 Both are settings. `Profile` is `"quintic"` (the default), `"trapezoidal"`, `"spline"`, or
 `{"spline": {"max_jerk": 20, "max_snap": 100}}` with either of the spline's limits. `Limits` is
-`{"max_speed": 3, "max_acceleration": 5, "max_yaw_rate": 0.3, "max_yaw_acceleration": 0.5}`
-with any of them. Those defaults are flightstack's: its `RouteConfig` flies at 3 m/s and
-5 m/s², and its spline was flown at 0.3 rad/s, 0.5 rad/s², 20 m/s³ and 100 m/s⁴. A name or a
-field it does not know is an error, not a default, and a limit that is not a finite number more
-than zero is refused by its name: "max_snap is 0: it must be a number more than zero".
+`{"max_speed": 3, "max_acceleration": 2.5, "max_yaw_rate": 0.3, "max_yaw_acceleration": 0.5}`
+with any of them. Those defaults are flightstack's, but for the acceleration: its `RouteConfig`
+flies at 3 m/s, and its spline was flown at 0.3 rad/s, 0.5 rad/s², 20 m/s³ and 100 m/s⁴. Its
+5 m/s² is more than the cascade's quadcopter has: (0.85 / 0.65 - 1) g = 3.0 m/s² up at its most
+throttle, 3.8 down at its least, and 4.6 across at its 25° of tilt; 2.5 m/s² is less than all
+three. A name or a field it does not know is an error, not a default, and a limit that is not a
+finite number more than zero is refused by its name: "max_snap is 0: it must be a number more
+than zero".
 
 ## From rest to rest, along a line and round a turn
 
@@ -107,6 +290,15 @@ acceleration only, so there is nothing to time a yaw acceleration's coming to re
 ```sh
 cargo test -p triq-algorithm-path-managers
 ```
+
+`tests/route.rs` steps a `Route` by hand against a timetable worked out from the legs' durations,
+and through each rule above; `tests/actions.rs` tells each action from each phase;
+`tests/handovers.rs` flies a mission told a new mission and every action, in mid-leg and in
+mid-brake, with every profile, and checks that nothing it sends moves further between two
+estimates a millisecond apart than its limits allow; `tests/ground.rs` takes off and lands a
+vehicle whose estimate of its height is biased or noisy; `tests/settings_in_flight.rs` tells it new
+settings in mid-leg and mid-brake, and a random walk of settings, actions and missions in which
+nothing passes the larger of two sets of limits; `tests/offer.rs` does it over triq.
 
 Each leg's and brake's tests check it against its closed form, worked out by hand, and where a
 brake ends against a sum worked out by hand. `tests/legs.rs` tries three hundred pseudo-random
@@ -189,3 +381,95 @@ ROScopter's `roscopter/src/navigation/path_manager.cpp`. Each equation was deriv
 
 Checkpoints, and the route-level `MotionAdmission` (`admission.rs`). The rest-to-rest spline
 keeps its admission hook, `SplineLeg::with_admission`, with `MotionBounds` defined here.
+
+## What was checked and changed in the route
+
+The route is ported from flightstack's `crates/navigation/src/mission.rs` and ROScopter's
+`roscopter/src/navigation/path_manager.cpp`; their behaviour, not flightstack's machinery
+(checkpoints, waypoint identities, motion authority, admission).
+
+- **Arriving.** ROScopter goes on to the next waypoint when the estimate is within 1 m of it
+  (`path_manager.cpp:68`), mid-leg or not, and starts a hold's wall-clock timer on entering the
+  same radius, never cancelled (`:82-91`). flightstack holds only when its leg has ended and the
+  estimate is within 0.5 m and 0.035 rad (`mission.rs:1013-1043`, `1105-1109`), and starts the
+  hold again whenever it leaves; a vehicle that never arrives is never taken further. Here the
+  reference goes on by time, as decided: a hold begins when its leg ends. So a vehicle that
+  cannot keep up, for its own speed or a wind, is left behind and catches up only during holds:
+  with no holds the follower's error can grow along a whole mission. That is the follower's to
+  answer, and one with a timeout gives up when its error does not matter to it.
+- **Taking off.** flightstack's takeoff is an option of its settings, off by default, and is not
+  decided by the ground: when on, every first waypoint is preceded by a climb to the ground's down
+  less the height, or none if higher (`mission.rs:943-948`, `1111-1122`), and its hold ends after
+  the estimate has been within 0.15 m and 0.2 m/s for the hold time (`952-999`). ROScopter's is in
+  its controller's state machine, from disarmed to a fixed down at 0.5 m/s until within 1 m, then a
+  timed hold (`controller_state_machine.cpp:105-154`). Here, as flightstack, a mission that begins
+  lower than the takeoff height above the ground climbs there and holds, and one at it or above
+  flies; so does every setting off again, which mends a hold in mid-takeoff that then flew on
+  without the rest of its climb. The first port decided it by an estimate within 0.2 m of the
+  ground, so that an estimate's bias or noise decided whether it took off: the review found that
+  with 0.1 m of noise a mission on the ground skipped the takeoff 17% of the times, and that from
+  0.21 m up it flew a straight line off the ground. Its hold goes on by time, not by the estimate settling.
+- **Landing.** flightstack's landing aims 0.5 m below the ground, for ground effect
+  (`mission.rs:917-925`), and is landed when the estimate has been within 0.2 m of the ground and
+  slower than 0.1 m/s for a second (`927-935`, `1088-1094`); its `docs/navigation.md` says 0.05 m,
+  and its code 0.2. ROScopter never lands (`controller_state_machine.cpp:77`). Here, as flightstack,
+  the landing aims 0.5 m below the ground, at 0.4 m/s, and it has landed once its reference has
+  reached the ground and the vehicle has been slower than 0.1 m/s for a second, but not by a height:
+  so an estimate that reads low still comes down, and one that reads high does not push into the
+  ground for ever. The first port landed by an estimate within 0.2 m of the ground, and went silent
+  a metre up with an estimate a metre low. Landed, what it sends stops, and so does the vehicle.
+- **Yaw across a half turn.** ROScopter interpolates the headings as typed
+  (`path_manager.cpp:219-221`), the long way round from +2.9 to -2.9. flightstack turns each leg the
+  short way, but holds after the last waypoint at the waypoint as typed
+  (`mission.rs:1035-1036`) and starts each next leg from it (`1031-1033`), while its leg ended on
+  the branch it turned to: there its yaw jumps by 2π. Its `hold` takes the estimate's pose
+  (`637-640`), and the yaw and position jump to it. Here every hold is at its leg's end and every
+  leg starts at the hold, and the yaw never jumps (`tests/route.rs`, `tests/handovers.rs`).
+- **`Route::hold_from_velocity`** (`mission.rs:597-622`) brakes from the estimate's pose and
+  velocity, with no acceleration, to where it stops, and then flies back to where it was told
+  (`profile.rs:35-63`); flightstack's ordinary `hold` sends the estimate's pose at rest, so the
+  velocity a follower is told jumps to zero. Here a hold brakes from the last trajectory sent, with
+  `Leg::brake`, and holds where the brake stops: nothing jumps, and it does not turn back. Going
+  back is the plan's brake-then-return on command loss, an extra not in this crate.
+- **A brake keeps the plan of what it brakes out of.** The first port braked with the settings of
+  the moment. Settings are replaced whole, so `{"action": "land"}` told to a spline made it a
+  quintic, and a spline of another jerk braked a quintic's state, which no spline made: the review
+  found a 2 m hop at 5 m/s² told `{"profile": {"spline": {"max_jerk": 2}}, "action": "hold"}` at
+  its most acceleration run to 12.8 m/s and hold 88.8 m on, and told to land end 89.4 m away. Here each
+  leg and brake keeps its plan, and a brake out of it brakes with that.
+- **Time.** The first port started again on any estimate older than the last, and went silent in
+  the air for a step back of a microsecond. Here only one a second or more older is of another
+  world; one less older, or of the same time, is passed over, as the cascade's node does.
+- **What the defaults ask of a vehicle**, now that `max_acceleration` is 2.5 m/s², below the
+  cascade quadcopter's 3.0 up, 3.8 down and 4.6 across. A takeoff of 2 m at 0.5 m/s takes 7.5 s,
+  at no more than 0.21 m/s²; a quintic hop of 1 m takes 1.52 s, at 2.5 m/s² and 1.23 m/s; a landing
+  from 2 m, 2.5 m at 0.4 m/s, takes 11.72 s, at 0.11 m/s², and passes 0.1 m above the ground at
+  0.33 m/s, where the first port passed it at 0.93 m/s. A quintic brake from 3 m/s takes 1.8 s and
+  2.7 m at 2.5 m/s², a spline's 2.6 s and 3.9 m. Every quintic leg shorter than 5.9 m uses all of
+  its 2.5 m/s², where at 5 m/s² every one shorter than 3.0 m used all of 5.
+- **A mission that changes in flight.** flightstack starts a new mission's first leg from the
+  estimate at rest (`mission.rs:464-502`, `880-915`): the reference jumps from its old leg to the
+  vehicle, and its velocity to zero. While it holds, returns, lands or takes off it keeps doing so,
+  and at the end of a mission that does not repeat it keeps holding ("an edit preserves that
+  hold by policy"). Here a new mission while flying, or holding at a waypoint or at the last,
+  brakes from the last trajectory sent and flies the new one; while taking off, holding when
+  told, returning or landing, it keeps doing that, and flies the new mission when it is told to.
+  flightstack reconciles a mission's waypoints by identity (`517-580`); here a mission is a whole,
+  the same only when its revision, its repeat and its waypoints are. The first port took the same
+  revision for the same mission, so that a planner started again, counting from 0, was not heard.
+  Each leg between its waypoints is tried when it is heard, as flightstack's `Mission::validate`
+  checks its waypoints (`34-40`, `77-82`), so that one that cannot be made is refused at once,
+  not found at its hand-over in the air.
+- **`repeat` on a mission of one waypoint.** ROScopter stays (`path_manager.cpp:108-110`).
+  flightstack goes round with a leg of no length (`mission.rs:1022-1033`): its hold again, or with
+  no hold a new leg every step. Here one that holds stays, its hold again and again, and one with
+  no hold, which would go round in no time, is refused when it is heard, as is any repeating
+  mission whose waypoints are all one place, facing one way, with no holds. ROScopter repeats unless
+  `hold_last` is set (`:112-117`); here a mission repeats only if it says so.
+
+### Left out of the route
+
+flightstack's `Waiting` phase and motion authority, checkpoints and saving, admission of spline
+legs against a vehicle's envelope (`with_acceleration_limit`, `with_admission`), waypoint
+identities and staged missions, `ReturnAndLand` (return, then land, are two actions here), and
+`Release` (here `go_on`).

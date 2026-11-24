@@ -9,4 +9,8 @@ license = "BSD-3-Clause"
 triq.workspace = true
 triq-message-types.workspace = true
 serde.workspace = true
+
+[dev-dependencies]
+# The tests read the settings as JSON, and fly a mission with a path manager.
 serde_json.workspace = true
+triq-algorithm-path-managers.workspace = true
