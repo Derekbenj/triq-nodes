@@ -53,7 +53,8 @@ fn a_stereo_rig_is_a_rig_two_cameras_on_it_and_their_depth_in_a_group_of_its_nam
         runtime.spawn_kind(STEREO_RIG, "rig1", Placement::Dedicated, json!(null))?;
         let nodes = in_group(runtime, "rig1");
         let made: Vec<(&str, &str)> = nodes.iter().map(|node| (node.name.as_str(), node.kind.as_str())).collect();
-        assert_eq!(made, [("rig1.depth", KIND), ("rig1.left", CAMERA), ("rig1.right", CAMERA), ("rig1.rig", RIG)]);
+        // In the order of their names, as a runtime lists its nodes.
+        assert_eq!(made, [("rig1.depth", KIND), ("rig1.left", CAMERA), ("rig1.rig", RIG), ("rig1.right", CAMERA)]);
 
         // The cameras ride the rig's mounts, and the depth node hears the same mounts and both
         // cameras' pictures. The rig's controller is the one wire left for a person to make.
