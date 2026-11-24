@@ -155,12 +155,6 @@ impl<M> Settings<M> {
         Start::level(self.position.into(), self.yaw, self.speed)
     }
 
-    /// Whether these start a body otherwise than `before` did: somewhere else, facing another
-    /// way, or at another speed.
-    pub(crate) fn starts_otherwise_than(&self, before: &Self) -> bool {
-        (self.position, self.yaw, self.speed) != (before.position, before.yaw, before.speed)
-    }
-
     /// Its mounts, or one at its centre of mass if none were given.
     pub(crate) fn mounts(&self) -> Vec<Mount> {
         if self.mounts.is_empty() { vec![Mount::default()] } else { self.mounts.clone() }

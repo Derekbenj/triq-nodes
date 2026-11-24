@@ -3,7 +3,7 @@
 //! rapier runs in the world's own axes, north, east and down, so nothing is converted: gravity
 //! is `(0, 0, +g)`, and the ground is everything below down = 0. A body is made from a model's
 //! `Blueprint`, pushed by a model's `Actuation`, and read back as a model's `Motion`.
-use glam::{DQuat, DVec3};
+use glam::{DQuat, DVec3, DVec4, EulerRot};
 use rapier3d_f64::math::Pose;
 use rapier3d_f64::parry::query::intersection_test;
 use rapier3d_f64::prelude::{
@@ -31,7 +31,7 @@ pub struct World {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Handle(u64);
 
-/// Where a body starts, and how it moves there. It starts turning not at all.
+/// Where a body starts, and how it moves there. At the start it does not turn.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Start {
     /// From the world's origin, along the world's axes.
@@ -51,11 +51,20 @@ impl Start {
     }
 
     /// This start with its attitude made a unit quaternion, if it is all numbers and its attitude
-    /// is a turn.
+    /// is a turn: a quaternion longer than nothing and shorter than infinity. Its parts are first
+    /// divided by the largest of them, so that a length whose square is more or less than a
+    /// number can hold is still a turn.
     fn checked(self) -> Option<Self> {
-        let attitude = self.attitude.normalize();
-        let numbers = self.position.is_finite() && attitude.is_finite() && self.velocity.is_finite();
-        numbers.then_some(Self { attitude, ..self })
+        let parts = DVec4::from(self.attitude);
+        let attitude = DQuat::from_vec4((parts / parts.abs().max_element()).try_normalize()?);
+        (self.position.is_finite() && self.velocity.is_finite()).then_some(Self { attitude, ..self })
+    }
+
+    /// This start as a body held to the ground takes it: level, facing the same way, and with no
+    /// velocity down.
+    fn on_the_ground(self) -> Self {
+        let (yaw, ..) = self.attitude.to_euler(EulerRot::ZYX);
+        Self { attitude: DQuat::from_rotation_z(yaw), velocity: self.velocity.with_z(0.0), ..self }
     }
 }
 
@@ -141,22 +150,30 @@ impl World {
             angular_acceleration: DVec3::ZERO,
         };
         self.bodies.insert(handle, body);
-        self.place(handle, start.checked().unwrap_or_default());
+        self.put(handle, start.checked().unwrap_or_default());
         handle
     }
 
     /// Put a body at `start`, moving as it says, with nothing pushing it: a new start. What it
     /// feels next is what it feels from there, not the change from how it moved before.
     ///
-    /// It starts as near `start` as it may. A body held to the ground starts on it, and one that
-    /// collides with it does not start in it: asked to, it starts resting on it. One whose
-    /// velocity is imposed goes through the ground, and starts wherever it is asked. Then, if it
-    /// would start inside another body, it moves east by its own size, as many times as it
-    /// takes to touch none. A start that is not a number, or whose attitude is no turn, is not
-    /// taken: the body stays as it is.
+    /// It starts as near `start` as it may. A body held to the ground starts on it, level and
+    /// facing the start's way, with none of the start's velocity down; one that collides with the
+    /// ground does not start in it: asked to, it starts resting on it. One whose velocity is
+    /// imposed goes through the ground, and starts wherever it is asked. Then, if it would start
+    /// inside another body, it moves east by its own size, as many times as it takes to touch
+    /// none. A start that is not a number, or whose attitude is no turn, is not taken: the body
+    /// stays as it is.
     pub fn place(&mut self, body: Handle, start: Start) {
-        let Some(start) = start.checked() else { return };
+        if let Some(start) = start.checked() {
+            self.put(body, start);
+        }
+    }
+
+    /// Put a body at `start`, which is checked, as [`World::place`] says.
+    fn put(&mut self, body: Handle, start: Start) {
         let Some(kept) = self.bodies.get(&body) else { return };
+        let start = if kept.freedom == Freedom::Planar { start.on_the_ground() } else { start };
         let mut pose = self.seated(kept, Pose::from_parts(start.position, start.attitude));
         // Each move is its size east, and only so many bodies are in the way, so it comes to a
         // place that touches none, unless a move stops moving it: so far east that its size is

@@ -37,9 +37,9 @@ impl Kind for FixedWing {
     /// as its trim is, turned to its yaw, with its surfaces where the trim holds them. A speed it
     /// cannot be trimmed at is refused with the trim's reason. At 0 it starts as any body does,
     /// level and still.
-    fn start(settings: &Settings<model::Settings>, made: model::State) -> Result<(Start, model::State), String> {
+    fn start(settings: &Settings<model::Settings>, memory: model::State) -> Result<(Start, model::State), String> {
         if settings.speed == 0.0 {
-            return Ok((settings.level_start(), made));
+            return Ok((settings.level_start(), memory));
         }
         let trim = model::trim(&settings.model, settings.speed, GRAVITY)?;
         // The trim faces north, from the origin.

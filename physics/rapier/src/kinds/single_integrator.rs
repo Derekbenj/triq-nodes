@@ -33,14 +33,14 @@ impl Kind for SingleIntegrator {
 
     /// Its velocity is what it hears, and nothing heard is standing still: it starts still, and no
     /// other speed is taken.
-    fn start(settings: &Settings<model::Settings>, made: ()) -> Result<(Start, ()), String> {
+    fn start(settings: &Settings<model::Settings>, memory: ()) -> Result<(Start, ()), String> {
         if settings.speed != 0.0 {
             let speed = settings.speed;
             return Err(format!(
                 "speed is {speed}: a single integrator goes at the velocity it hears, and starts still"
             ));
         }
-        Ok((settings.level_start(), made))
+        Ok((settings.level_start(), memory))
     }
 
     fn hear(ports: &SingleIntegratorPorts, heard: &mut Held<wire::Velocity>, step: u64) -> triq::Result {
