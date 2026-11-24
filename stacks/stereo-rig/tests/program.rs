@@ -106,21 +106,19 @@ fn sees_the_face_as_drawn(map: &[f32], north: f64, east: f64, baseline: f64) -> 
     let [west, east_edge] = drawn(east, distance, baseline);
     let (least, most) = (west.min(east_edge) - PARABOLA_PX, west.max(east_edge) + PARABOLA_PX);
     let (nearest, farthest) = (focal_baseline / most, focal_baseline / least);
-    // As a share of the true distance, what the check allows.
-    let (under, over) = (1.0 - nearest / distance, farthest / distance - 1.0);
+    // What the check allows, as shares of the true distance: the pictures may show the face a
+    // little nearer or further than it is, and then both lie on one side of it.
+    let (low, high) = ((nearest / distance - 1.0) * 100.0, (farthest / distance - 1.0) * 100.0);
+    let allows = format!("{low:+.1}% to {high:+.1}% of its distance");
     assert!(
-        under <= AT_MOST && over <= AT_MOST,
-        "a check of the face {distance:.3} m away would allow -{:.1}% to +{:.1}%",
-        under * 100.0,
-        over * 100.0
+        low >= -AT_MOST * 100.0 && high <= AT_MOST * 100.0,
+        "a check of the face {distance:.3} m away would allow {allows}"
     );
     let depth = face_depth(map, north, east);
     let disparity = focal_baseline / depth;
     let said = format!(
         "the face {distance:.3} m away, drawn {west} and {east_edge} pixels apart at its edges, is seen {disparity:.2} \
-         pixels apart, at {depth:.3} m, which is to be within {nearest:.3} to {farthest:.3} m: -{:.1}% to +{:.1}%",
-        under * 100.0,
-        over * 100.0
+         pixels apart, at {depth:.3} m, which is to be within {nearest:.3} to {farthest:.3} m: {allows}"
     );
     println!("{baseline} m apart: {said}");
     ((least..=most).contains(&disparity), said)
