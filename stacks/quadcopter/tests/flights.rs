@@ -3,15 +3,20 @@
 //! and cascade, each with the settings `quadcopter_truth` gives it (`tests/support/plain.rs`).
 //!
 //! The bounds come from the legs' limits and what the tracks measured
-//! (`triq-algorithm-controllers`' README, "How the tracks fly"). Neither follower knows of the
-//! air: the rotors' drag across their discs, the thrust times 0.05 s/m times the speed, is
-//! c = 0.05·g = 0.49 m/s² per m/s near hover, which the position loops (1.5 m/s² per m, 0.01 per
-//! m s, 1.0 per m/s across) hold back only by falling behind. Taken as a linear system with the
-//! attitude instant, e'' + (kd + c)e' + kp·e + ki∫e = c·v along a leg at speed v. At the default
-//! limits, 3 m/s and 2.5 m/s², a quintic leg of 5.10 m, the longest of the square's, takes
-//! 3.43 s at up to 2.79 m/s, and that system falls 0.749 m behind it (worked out by integrating
-//! it along the leg). A long leg cruises at 3 m/s and falls behind by c·3/kp = 0.98 m. The
-//! cascade's lag in tilting is of the other sign to the drag, so what is flown is less.
+//! (`triq-algorithm-controllers`' README, "How the tracks fly" and "The drag fed forward"). The
+//! rotors' drag across their discs, the thrust times 0.05 s/m times the speed, is c = 0.05·g =
+//! 0.49 m/s² per m/s near hover, and the follower is given the body's 0.05 s/m to feed it forward.
+//! What is left is mostly the cascade's lag in tilting: its attitude loop, ω_n = 7.9 rad/s and
+//! ζ = 0.63, and then the rotors' 0.02 s, which together lag what is asked by some 0.18 s. Taken
+//! as a linear system, the follower's position loops (1.5 m/s² per m, 0.01 per m s, 1.0 per m/s
+//! across) ask for an acceleration, c times the reference's velocity included, which the vehicle
+//! makes through that lag, held back by c times its own velocity and by its body's drag,
+//! 0.0144 m/s² per (m/s)². Integrated along a quintic leg at the default limits, 3 m/s and
+//! 2.5 m/s², it falls behind by at most 0.303 m, along a leg of 4.5 to 5.1 m, the square's: a
+//! shorter leg asks for less, and a longer one has less jerk at its ends (0.25 m at 2 m, 0.21 m at
+//! 8 m, 0.075 m at 20 m). Each node hearing a step late at 100 Hz is 10 ms more of lag: 0.327 m.
+//! With nothing fed forward the same system falls 0.566 m behind the 5.10 m leg, 1.03 m behind
+//! one of 20 m, and both are what is flown.
 //!
 //! Every flight is flown again with each of `FAULTS`, and each of those fails what it promises.
 #[path = "support/plain.rs"]
@@ -31,13 +36,9 @@ const RATE: f64 = 400.0;
 /// Within this of where it stays, by the end of each stay: the brief's 5 cm.
 const HELD: f64 = 0.05;
 
-/// The farthest from the reference over the square, at either rate and either delivery: the
-/// linear system's 0.749 m along its longest leg.
-const SQUARE_OFF: f64 = 0.75;
-
-/// The farthest from the reference over a flight whose legs and brakes may cruise at the default
-/// 3 m/s: the linear system's c·3/kp = 0.98 m.
-const CRUISING_OFF: f64 = 1.0;
+/// The farthest from the reference over any flight here, at either rate and either delivery:
+/// the linear system's 0.303 m, and 0.327 m at 100 Hz a step late.
+const OFF: f64 = 0.35;
 
 fn waypoint(position: [f64; 3], yaw: f64, hold_seconds: f64) -> WaypointSettings {
     WaypointSettings { position, yaw, hold_seconds, ..WaypointSettings::default() }
@@ -119,10 +120,12 @@ fn named(phases: &[(u32, i32)]) -> Vec<String> {
     phases.iter().map(|(phase, waypoint)| format!("{} {waypoint}", phase_name(*phase).unwrap_or("?"))).collect()
 }
 
-/// The farthest the body was from where the manager said it should be.
+/// The farthest the body was from where the manager said it should be, while that was above the
+/// ground: landing, it is sent on to half a metre below it, and stops on it.
 fn farthest_off(flight: &Flight) -> f64 {
     let off = |moment: &plain::Moment| {
-        moment.trajectory.map(|trajectory| (moment.body.position - DVec3::from_array(trajectory.position)).length())
+        let above = moment.trajectory.filter(|trajectory| trajectory.position[2] < 0.0);
+        above.map(|trajectory| (moment.body.position - DVec3::from_array(trajectory.position)).length())
     };
     flight.moments.iter().filter_map(off).fold(0.0, f64::max)
 }
@@ -228,7 +231,7 @@ fn standing_with_no_mission_nothing_is_sent_and_its_rotors_are_still() {
 fn given_a_square_it_takes_off_flies_it_and_holds_at_each_corner() {
     // From the ground it climbs 1.9 m to 2 m up at 0.5 m/s in 7.125 s, holds 1 s, and flies
     // the corners, each leg 3.40 s but the first, 3.43 s: the last hold begins at 37.75 s.
-    flown_and_faulted(|fault| square_flight(RATE, Delivery::OnTime, fault), |flight| kept(flight, &SQUARE, SQUARE_OFF));
+    flown_and_faulted(|fault| square_flight(RATE, Delivery::OnTime, fault), |flight| kept(flight, &SQUARE, OFF));
     let flight = square_flight(RATE, Delivery::OnTime, None);
     let stays = stays(&flight);
     let last = stays.last().expect("it stays at the last corner");
@@ -255,7 +258,7 @@ fn told_to_land_it_comes_down_and_lands_and_the_stack_goes_quiet_and_its_rotors_
     let dt = 1.0 / RATE;
     let check = |flight: &Flight| -> Result<(), String> {
         let expected: Vec<(u32, i32)> = SQUARE.iter().copied().chain([(LANDING, -1), (LANDED, -1)]).collect();
-        kept(flight, &expected, SQUARE_OFF)?;
+        kept(flight, &expected, OFF)?;
         let [(touched, speed)] = flight.touchdowns[..] else {
             return Err(format!("it touched down {:?}, not once", flight.touchdowns));
         };
@@ -314,7 +317,7 @@ fn told_to_return_in_mid_leg_it_turns_for_home_then_holds_where_it_is_told_and_g
     };
     let expected = [&SQUARE[..5], &[(RETURNING, -1), (HOLDING, -1), (FLYING, 1), (HOLDING, 1)], &SQUARE[6..]].concat();
     let check = |flight: &Flight| -> Result<(), String> {
-        kept(flight, &expected, CRUISING_OFF)?;
+        kept(flight, &expected, OFF)?;
         // Where it was told to return, where it was told to hold, and where it held: each nearer
         // home, above where it started, than the one before.
         let told = |phase: (u32, i32)| {
@@ -353,7 +356,7 @@ fn a_second_mission_given_in_flight_is_flown_in_place_of_the_first() {
     };
     let expected = [&SQUARE[..5], &[(FLYING, 0), (HOLDING, 0), (FLYING, 1), (HOLDING, 1)]].concat();
     let check = |flight: &Flight| -> Result<(), String> {
-        kept(flight, &expected, CRUISING_OFF)?;
+        kept(flight, &expected, OFF)?;
         // After the takeoff's and the first corner's, it stays at each new waypoint, facing its way.
         for (stay, waypoint) in stays(flight)[2..].iter().zip(&new) {
             let place = DVec3::from_array(waypoint.position);
@@ -367,16 +370,30 @@ fn a_second_mission_given_in_flight_is_flown_in_place_of_the_first() {
 }
 
 #[test]
+fn after_a_long_leg_at_the_default_speed_it_holds_within_5_cm_of_its_waypoint() {
+    // 30 m north from where it takes off: a quintic leg of 18.8 s at up to 3 m/s. Fed no drag, the
+    // follower falls behind by up to c·3/kp = 0.98 m, and its integral, 0.01 per m s, learns what
+    // it falls behind: at rest it stands past the waypoint by what it learned over kp, 6.2 cm 6 s
+    // into its hold when tried, and lets it go only at ki/kp, 1/150 s. Fed the drag forward, it
+    // never falls far enough behind to learn it.
+    let long = |fault| {
+        let told = script(vec![cue(None, 1.0, Told::Mission(vec![waypoint([30.0, 0.0, -3.0], 0.0, 6.0)]))]);
+        fly(RATE, Delivery::OnTime, fault, 36.0, told)
+    };
+    flown_and_faulted(long, |flight| kept(flight, &SQUARE[..4], OFF));
+}
+
+#[test]
 fn the_square_flown_at_100_hz_or_with_each_node_a_step_late_keeps_the_same_bounds() {
     for (rate_hz, delivery) in [(100.0, Delivery::OnTime), (RATE, Delivery::Late), (100.0, Delivery::Late)] {
         let flight = square_flight(rate_hz, delivery, None);
-        if let Err(broken) = kept(&flight, &SQUARE, SQUARE_OFF) {
+        if let Err(broken) = kept(&flight, &SQUARE, OFF) {
             panic!("at {rate_hz} Hz, {delivery:?}: {broken}");
         }
         measured(&flight);
         for fault in FAULTS {
             let faulted = square_flight(rate_hz, delivery, Some(fault));
-            assert!(kept(&faulted, &SQUARE, SQUARE_OFF).is_err(), "at {rate_hz} Hz, {delivery:?}, {fault:?}");
+            assert!(kept(&faulted, &SQUARE, OFF).is_err(), "at {rate_hz} Hz, {delivery:?}, {fault:?}");
         }
     }
 }
