@@ -22,7 +22,7 @@
 //! ```
 mod quadcopter;
 
-pub use quadcopter::{BodySettings, LONGEST_NAME, MEMBERS, Quadcopter};
+pub use quadcopter::{BodySettings, Quadcopter, longest_name};
 
 use triq::{Error, Runtime};
 use triq_physics_rapier::{Physics, WorldSettings};

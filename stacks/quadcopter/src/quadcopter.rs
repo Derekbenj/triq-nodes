@@ -17,13 +17,17 @@ use triq_physics_rapier::MULTIROTOR;
 /// A multirotor body's settings: where it starts, its timeout and mounts, and its model's own.
 pub type BodySettings = triq_physics_rapier::Settings<multirotor::Settings>;
 
-/// What the nodes of a quadcopter are called within it: those of one called `alpha` are
-/// `alpha.body`, `alpha.planner` and so on.
-pub const MEMBERS: [&str; 5] = ["body", "planner", "manager", "follower", "cascade"];
+/// The most characters triq gives the whole name of a node.
+const NODE_NAME: usize = 32;
 
-/// The most characters a quadcopter's name may have: triq's 32 for the whole name of a node,
-/// less `.follower`, the end of its longest.
-pub const LONGEST_NAME: usize = 23;
+/// The most characters the name of a quadcopter of `kind` may have: triq's 32 for the whole name
+/// of a node, less a dot and the name of the kind's longest node. A quadcopter called `alpha` is
+/// the nodes `alpha.body`, `alpha.planner` and so on; for `quadcopter_truth` that is 23, as its
+/// longest is `follower`.
+pub fn longest_name(kind: &Group) -> usize {
+    let longest = kind.nodes.iter().map(|member| member.name.len()).max().unwrap_or(0);
+    NODE_NAME.saturating_sub(longest + 1)
+}
 
 /// The settings a quadcopter's group gives each of its nodes. A node of a group takes what its
 /// group gives it, not the settings of the request that made the group, so every quadcopter
@@ -68,10 +72,12 @@ impl Quadcopter {
     /// `others`, with the body and the stack that flies it, which hears how the body moves on
     /// `estimate`: the body's own `state`, or an output of `others` that estimates it.
     fn flown(&self, others: Group, estimate: &str) -> triq::Result<Group> {
-        // The body is the world's to run, on the program's own thread: its placement is not used.
         let pool = || Placement::pool(POOL);
+        // The world runs the body itself, on the program's own thread, and takes no placement for
+        // it: a group asks for one, and this one is not used.
+        let the_worlds = Placement::Dedicated;
         Ok(others
-            .spawn(MULTIROTOR, "body", pool(), serde_json::to_value(&self.body)?)
+            .spawn(MULTIROTOR, "body", the_worlds, serde_json::to_value(&self.body)?)
             .spawn(PLANNER, "planner", pool(), serde_json::to_value(&self.planner)?)
             .spawn(MANAGER, "manager", pool(), serde_json::to_value(self.manager)?)
             .spawn(TRAJECTORY_FOLLOWER, "follower", pool(), serde_json::to_value(&self.follower)?)
