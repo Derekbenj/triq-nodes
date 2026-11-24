@@ -26,8 +26,11 @@ pub struct Waypoint {
 #[repr(C)]
 #[type_name("Mission")]
 pub struct Mission {
-    /// Counts the changes to the mission. One with the revision of the last heard is that
-    /// mission again; any other revision, higher or lower, is a new mission.
+    /// Counts the changes to the mission. One with the revision, the waypoints and the `repeat`
+    /// of the last heard is that mission again, and changes nothing. Any other is a new mission:
+    /// other waypoints under any revision, as from a planner that started again and counts from
+    /// the start, or the same waypoints under another revision, higher or lower, which says to
+    /// fly them again.
     pub revision: u64,
     /// After the last waypoint, go to the first again.
     pub repeat: bool,

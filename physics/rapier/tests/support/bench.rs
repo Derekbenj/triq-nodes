@@ -24,6 +24,7 @@ pub struct Bench {
     pub drive: Output<wire::Drive>,
     pub wrench: Output<wire::Wrench>,
     pub rotors: Output<wire::Rotors>,
+    pub surfaces: Output<wire::Surfaces>,
     pub state: Input<wire::Motion>,
     pub mounts: Input<Mounts>,
     pub bodies: Input<[wire::Body], wire::World>,

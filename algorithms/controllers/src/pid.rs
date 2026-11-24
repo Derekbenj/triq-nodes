@@ -91,6 +91,22 @@ impl Pid {
     /// again. A sample that cannot be used, or whose output would not be a number, is refused
     /// and changes nothing.
     pub fn step(&mut self, target: f64, measured: f64, rate: Option<f64>, dt: f64) -> Result<f64, String> {
+        self.step_within(target, measured, rate, dt, f64::NEG_INFINITY, f64::INFINITY)
+    }
+
+    /// The same, with the output held this step within `least..=most` as well as the loop's own
+    /// limits: for a loop whose output has something added to it before a limit, so that what
+    /// it may give changes from step to step. Limits that leave nothing of the loop's own are
+    /// refused, and change nothing.
+    pub fn step_within(
+        &mut self,
+        target: f64,
+        measured: f64,
+        rate: Option<f64>,
+        dt: f64,
+        least: f64,
+        most: f64,
+    ) -> Result<f64, String> {
         let error = target - measured;
         if ![target, measured, error].iter().all(|value| value.is_finite()) || rate.is_some_and(|r| !r.is_finite()) {
             return Err(format!("target {target}, measurement {measured} and rate {rate:?}: each must be a number"));
@@ -99,7 +115,12 @@ impl Pid {
             return Err(format!("dt is {dt} s: it must be more than 0"));
         }
         let PidGains { kp, ki, kd, tau, .. } = self.gains;
-        let (min, max) = self.gains.limits();
+        let (own_min, own_max) = self.gains.limits();
+        let (min, max) = (own_min.max(least), own_max.min(most));
+        if least.is_nan() || most.is_nan() || min > max {
+            let (typed_min, typed_max) = (shown(self.gains.min), shown(self.gains.max));
+            return Err(format!("{least} to {most} leaves nothing of the loop's own {typed_min} to {typed_max}"));
+        }
         let last = self.last.filter(|_| dt <= 1.0);
         let derivative = match (rate, last) {
             (Some(rate), _) => rate,

@@ -26,18 +26,21 @@ cargo test -p triq-physics-rapier
 | `double_integrator` | `acceleration: Acceleration` | a ball that gravity does not pull, pushed by the force and torque that give it the acceleration it hears |
 | `unicycle` | `drive: Drive` | a box that starts on the ground and cannot leave it, roll or pitch: it only goes north, east and turns. Its collider has no friction: its tyres' forces are its model's. |
 | `multirotor` | `wrench: Wrench`, `rotors: Rotors` | a box pushed by its rotors and held back by the air, as its model says |
+| `fixed_wing` | `surfaces: Surfaces` | a capsule, its fuselage, pushed by the air and its propeller as its model says, with its surfaces and throttle set as it hears. Started at a speed, it starts trimmed for it (see [The fixed wing](#the-fixed-wing)). |
 
 Each sends `state: Motion`, how it moves, and `mounts: Mounts`, how each place on it where sensors
 and cameras sit moves; each allows 32 inputs. `world` sends `bodies: [Body] + World`: every body,
-paused or not, with its name, its shape (the `shapes` constant of its kind), its size (the width of
-the smallest ball about its centre that holds its collider) and where it is. An empty world sends an
-empty list.
+paused or not, with its name, its shape (the `shapes` constant of its kind), its size and where it
+is. Its size is the width of the smallest ball about its centre that holds its collider; a fixed
+wing's is the longer of its span and its length, as its wing is wider than the fuselage it collides
+as. An empty world sends an empty list.
 
 A body acts on the last thing each input heard, until it has heard nothing on it for its `timeout`.
 Then its model is told nothing: the single integrator stands still, the double integrator stops
-accelerating and coasts, the unicycle brakes and stops turning, and a multirotor's rotors spin
-down. A multirotor's two inputs are timed apart: it makes the wrench on top of the throttles while
-both are heard, and either alone while only it is.
+accelerating and coasts, the unicycle brakes and stops turning, a multirotor's rotors spin down,
+and a fixed wing's surfaces centre and its throttle closes, so that it glides. A multirotor's two
+inputs are timed apart: it makes the wrench on top of the throttles while both are heard, and
+either alone while only it is.
 
 ## Settings
 
@@ -45,26 +48,28 @@ Each body's, as JSON; anything left out keeps its default, and a field that is n
 error:
 
 ```json
-{ "position": [0, 0, -1], "yaw": 0.5, "timeout": 0.25, "mounts": [{ "position": [0.1, 0, 0], "pitch": -0.3 }], "model": { "mass": 2.0 } }
+{ "position": [0, 0, -1], "yaw": 0.5, "speed": 2.0, "timeout": 0.25, "mounts": [{ "position": [0.1, 0, 0], "pitch": -0.3 }], "model": { "mass": 2.0 } }
 ```
 
 **Settings are replaced whole.** New settings are all of a body's settings, and anything they leave
 out is its default again. Sent only `{"timeout": 0.5}`, a body flying at `[3, 4, -20]` is put on
-the ground at the origin, at rest: a new start. A change must carry `position`, `yaw` and `model` as
-they are. The settings the runtime shows for a node are all of them: change those, and send them
-back. Sent back unchanged, they change nothing.
+the ground at the origin, at rest: a new start. A change must carry `position`, `yaw`, `speed` and
+`model` as they are. The settings the runtime shows for a node are all of them: change those, and
+send them back. Sent back unchanged, they change nothing.
 
 | Field | Default | What it is |
 | --- | --- | --- |
 | `position` | `[0, 0, 0]` | where it starts, metres north, east and down of the world's origin: no more than 1e6 m from it along each, where a place still holds to a ten-billionth of a metre |
-| `yaw` | 0 | which way it faces at the start, radians to the right of north; it starts level |
+| `yaw` | 0 | which way it faces at the start, radians to the right of north; it starts level, but for a fixed wing at a speed |
+| `speed` | 0 | how fast it goes at the start, metres a second along the way it faces, 0 or more. A fixed wing at more than 0 starts trimmed for it. A single integrator goes at the velocity it hears, and still when it hears none, so it is given no speed: any but 0 is refused. |
 | `timeout` | 0.25 | seconds an input may be quiet before what it heard is not there: counted in steps, `timeout / dt` to the nearest step, and at least one |
 | `mounts` | none, which is one at its centre of mass facing its way | at most 8 (`triq_models::mount::Mount`), sent in this order |
 | `model` | the model's defaults | its model's own settings, as its model says (`triq_models::<kind>::Settings`) |
 
 Where a body starts is where it is asked to, but for these:
 
-- A body held to the ground starts on it, whatever down says.
+- A body held to the ground starts on it, whatever down says, level and facing its way, with no
+  velocity down.
 - A body that collides with the ground does not start in it: asked to, it starts resting on it. The
   default position puts every body but the single integrator resting on the ground at the origin.
   A multirotor in the air or on the ground is only a matter of its position.
@@ -75,18 +80,27 @@ Where a body starts is where it is asked to, but for these:
   every body at each place it tries, so the time grows as the cube of how many: 100 multirotors
   asked for one place took 32 ms, 200 took 0.11 s and 400 took 0.7 s, all within one step.
 
-Settings are checked as they arrive, with the model's own blueprint. A field that is not known, or
-not of its type, is refused by the runtime: no node is made, or its settings stay as they were.
+Settings are checked as they arrive, with the model's own blueprint, and a new start as its kind
+starts it: a fixed wing's speed with its trim. A field that is not known, or not of its type, is
+refused by the runtime: no node is made, or its settings stay as they were.
 Settings that cannot be a body when the node is made leave a node with no body, which says why on
 the node and is made when settings that can be arrive. Settings that cannot be a body later are
 said on the node, and the body keeps those it had. (The runtime still shows the ones it was given.)
 
-New settings while it runs: a new `position` or `yaw` puts the body there, at rest, with what its
-model remembers as at the start. New `model` settings make the body again where it is, moving as it
-is, with what its model remembered that still fits: a multirotor keeps its rotors turning, if it
-has as many as before, and starts them from still if not. A body made again is seated as a new
-start is: a body held to the ground stands on it, and one that is now in it is lifted out to rest
-on it. New `mounts` or `timeout` are taken as they are.
+A body starts moving at its `speed`, level and along the way it faces: what it feels from the first
+step is what it feels going at that speed, with no spike from being put there. Told nothing, a
+double integrator coasts on, a unicycle brakes, and a multirotor whose rotors are still falls as it
+goes. A fixed wing at a speed starts as its trim says instead.
+
+New settings while it runs: a new `position`, `yaw` or `speed` puts the body there, moving at that
+speed, with what its model remembers as at the start. New `model` settings make the body again
+where it is, moving as it is, with what its model remembered that still fits: a multirotor keeps its
+rotors turning, if it has as many as before, and starts them from still if not, and a fixed wing
+keeps its surfaces where they are. How it would start is not asked: a fixed wing flying at 20 m/s
+may be made heavier than it can be trimmed at there, and flies on so, where the same settings for
+a new body are refused. A body made again is seated as a new start is: a body held to the ground
+stands on it, and one that is now in it is lifted out to rest on it. New `mounts` or `timeout` are
+taken as they are.
 
 Pause holds a body where it is, keeping its velocity: it is still listed, sends nothing, and nothing
 moves or touches it: other bodies go through it. It keeps hearing, so that what it heard before is
@@ -118,17 +132,19 @@ machine is. `step()` is the same step with no clock at all.
 | `src/world.rs` | `World`: rapier, and nothing else. Bodies made from a blueprint, pushed by an actuation, read back as a motion. No triq and no model. |
 | `src/physics.rs` | `Physics`: the world and its bodies as nodes. `step()` and `run()` |
 | `src/kinds.rs` | `Kind`, what a kind of body is, and `BodiesOf` a kind, its nodes: what is asked of them, how they are driven, and what they send; the step goes through every kind's as `Bodies` |
-| `src/kinds/<kind>.rs` | each kind: its ports, its model, and how what it hears becomes what its model is told |
+| `src/kinds/<kind>.rs` | each kind: its ports, its model, and how what it hears becomes what its model is told; and how it starts, how large it is drawn and what its model keeps when its settings change, where it is not as every kind is |
 | `src/held.rs` | what an input last heard, and at which step |
 | `src/bin/triq-physics-rapier.rs` | a program that hosts a world |
 | `tests/world.rs` | the world alone, flown with the models: no triq |
+| `tests/flight.rs` | a fixed wing flown in the world alone, from its trim: no triq |
 | `tests/pacing.rs` | when `run()` steps next, with no clock |
-| `tests/{offer,inputs,settings,pause,groups,run}.rs` | the nodes over triq, a file for each subject; `tests/support/bench.rs` is the node they drive them with |
+| `tests/{offer,inputs,settings,pause,groups,run,fixed_wing}.rs` | the nodes over triq, a file for each subject; `tests/support/bench.rs` is the node they drive them with |
 
 ## The world
 
-rapier runs in the world's own axes, north, east and down: gravity is `(0, 0, +9.81)`, and the
-ground is everything below down = 0, a half space. Nothing is converted. rapier's angular velocity
+rapier runs in the world's own axes, north, east and down: gravity is `(0, 0, +9.81)`, the
+earth's `triq_models::earth::GRAVITY`, which is the number a fixed wing's trim is told as well; and
+the ground is everything below down = 0, a half space. Nothing is converted. rapier's angular velocity
 is along the world's axes; a body's rates are that turned into its own.
 
 Each step the world pushes each body as its model asked, steps rapier by `dt`, and forgets the
@@ -173,8 +189,9 @@ stopped within the step, it feels 5 m/s over 2.5 ms, 2000 m/s² upward, where a 
 would feel a shorter, sharper knock with the same change of velocity. A single integrator whose
 velocity is set anew feels the change in one step the same way.
 
-`v₀` and `ω₀` are what the last step ended with, or what the body was last put at: a new start
-is at rest, and a body made again keeps its own. So a new start, a pause and a resume show no spike.
+`v₀` and `ω₀` are what the last step ended with, or what the body was last put at: a new start's
+velocity and no turning, and a body made again keeps its own. So a new start, a pause and a resume
+show no spike.
 They are kept rather than read from rapier as a step begins, because a single integrator's velocity
 is set before the step.
 
@@ -229,6 +246,114 @@ or one too large for a number once turned into the world's axes, is not made, an
 command with such a part as none. A mount whose motion is not a number takes its body out with it:
 spun at 1e155 rad/s, a body is still a number to rapier, but a mount a metre out is not.
 
+## The fixed wing
+
+Its model is `triq_models::fixed_wing`: the air's force and moment and its propeller's, with its
+surfaces following what it is told through a lag of 0.01 s, as that crate's README says. Here it is
+a free body whose collider is its fuselage, a capsule 1.2 m long and 0.2 m thick by default; its
+wing is in its model, not its collider. It is drawn as large as its span, 2.08 m.
+
+**Its start.** With a `speed` of 0 it starts level and still, as any body does, and falls. With more,
+it starts trimmed for it: `trim(settings, speed, GRAVITY)` against the world's own gravity, its
+attitude and velocity those of the trim (which faces north) turned to its `yaw`, and its surfaces
+where the trim holds them, so that told the trim's own command it flies on straight and level.
+Started on the ground, it rests the lowest point of its pitched fuselage on it, its centre 0.1178 m
+up at 20 m/s, and skims it held up by its wing, the ground pushing it not at all. The trim is
+worked out when it starts, and only then. A speed it cannot be trimmed at is refused with the
+trim's reason, such as `a fixed wing with these settings cannot fly straight and level at 5 m/s:
+its wing would be stalled, ...`, and no body is made, or the body keeps the settings it had. The
+default trims from 10.3 to 30 m/s. At 20 m/s its angle of attack is −0.0357 rad (−2.04°), its bank
+−4.4 · 10⁻⁴ rad, and its command aileron 0.0047, elevator 0.337, rudder −0.00076 and throttle 0.664.
+
+**It stays trimmed.** Started at 20 m/s, 200 m up, and told its trim's command every step for 10 s,
+facing 0, 0.7, π/2, π, −2.5 and 4.0 rad, it strays from its start by no more than this, the worst
+of those yaws and the yaw it is at:
+
+| | Height | Airspeed | Heading |
+| --- | --- | --- | --- |
+| 400 Hz | none | 7.1 · 10⁻¹⁵ m/s (−2.5) | 3.4 · 10⁻¹³ rad (π/2) |
+| 100 Hz | none | 2.6 · 10⁻¹³ m/s (4.0) | 2.3 · 10⁻¹³ rad (π/2) |
+| `rigid.rs` (RK4), 400 Hz, facing 0 and 0.7 | none | 3.6 · 10⁻¹⁵ m/s (0.7) | 1.7 · 10⁻¹³ rad (0) |
+
+Its height does not change at all: its velocity down, under 10⁻¹⁶ m/s, moves it less in a step than
+a number at 200 m can show. Over 60 s its heading strays at most 5.5 · 10⁻¹¹ rad (π/2, 400 Hz), as
+its spiral takes up what rounding leaves. Facing 0 and 0.7 rapier at 400 Hz and `rigid.rs` stray by
+the same numbers to the last figure shown: at an equilibrium nothing changes for the order of a
+step to get wrong, and both are at rounding. `tests/flight.rs` asks, at five of those yaws, for
+10⁻⁶ m, m/s and rad/s and 10⁻⁵ rad, from what the trim may leave over (under 10⁻⁹ N and N m) and
+the spiral's doubling in 11 s.
+
+Away from an equilibrium the order shows. Kicked from that trim by the same angular impulse at each
+rate, J (0, 0.1, 0) over its first step, and flown 10 s on the trim's command, its speed at 100 Hz
+and at 200 Hz are at most 8.1 · 10⁻⁵ m/s apart; at 200 and 400, 4.0 · 10⁻⁵; at 400 and 800,
+2.0 · 10⁻⁵. Each halving of the step halves the gap, as it does for a step of first order
+(`tests/flight.rs`).
+
+**What it feels in trimmed flight.** Level and unaccelerated, an accelerometer feels only what
+holds it up: the weight's `(0, 0, g)` turned into its axes and reversed, which pitched by θ and
+rolled by φ is `(g sin θ, −g cos θ sin φ, −g cos θ cos φ)`. Level with no sideslip, tan θ = tan α cos φ,
+so θ is the angle of attack to φ² of it. At the 20 m/s trim that is (−0.3498, 0.00434, −9.8038)
+m/s²: its nose is 2° below level, so its weight pulls it forward along its front by g sin 2°, and
+what holds it in level flight pushes it back as much. Facing 0.7 rad, its `state` says
+(−0.34977314511447, 0.00433863256970, −9.80376151909175) at the first step, within 4 · 10⁻¹⁵ of
+that. Over 10 s and the yaws above it stays within 2.8 · 10⁻¹² of it (π/2, 400 Hz), and a gyroscope
+reads nothing: its rates stay under 2.7 · 10⁻¹³ rad/s (π/2, 400 Hz).
+
+**Told nothing.** From the 20 m/s trim with nothing heard, its throttle closes at once and its
+surfaces centre in a few hundredths of a second. Its elevator had held its nose down against its
+C_m0; centred, the nose comes up, to 0.50 rad (29°) at 2.06 s. Its angle of attack passes the stall,
+0.18 rad, at 3.27 s; it is highest, 12.4 m up, at 3.31 s and slowest, 7.5 m/s, at 3.33 s; its angle
+of attack is most, 0.325 rad, at 3.62 s. Its nose is lowest, −0.734 rad (−42°), at 4.37 s. It dives
+to 19.4 m/s at 6.5 s, bottoms out 9.8 m below where it started at 7 s and climbs again: at 10 s it
+is 0.8 m above its start at 8.2 m/s, 131 m north. Its heading and bank barely move, within 0.004 and
+0.001 rad. At 100 Hz each of those is the same to 0.2 m and 0.15 m/s. Over 30 s it comes down 30 m,
+its phugoid swinging it between 8 and 17 m/s about the 13.06 m/s of a steady glide with its surfaces
+centred (L/D 11.3, sinking 1.15 m/s). Its energy falls every step, at either rate, at 13.2 W/kg over
+the 30 s against that glide's 11.3. Left longer, its spiral banks it: 0.06 rad at 60 s, 0.55 at 90 s
+and 0.81 at 120 s, when it is 169 m down, turning, at 17.5 m/s. It does not fly itself; whatever
+flies it holds its bank.
+
+**Each control.** A tenth more of each surface than its trim, 4°, from the 20 m/s trim at 400 Hz.
+Each way does much the same with the signs turned: within 1% over the first half second.
+
+- *Aileron*, rolls it right. Over the first step, with the aileron 22% of the way over, it spins up
+  at J⁻¹ of its moment: 2.949 rad/s² of roll and 0.211 of yaw (its product of inertia couples them).
+  Its roll damping meets the aileron at (C_lδa / −C_lp)(2V / b) δa = 0.4475 rad/s; it rolls at 0.415
+  at 0.1 s, its roll mode's 0.034 s and the aileron's lag 93% of the way there, and then a little
+  slower, 0.36 at 0.5 s, as the sideslip it makes holds it back. Banked, it turns right: 0.37 rad of
+  bank and 0.039 rad of heading at 1 s, 1.18 and 0.55 at 3 s.
+- *Elevator*, pitches its nose down: −1.252 rad/s² over the first step. Its short period overshoots
+  to −0.193 rad/s at 0.1 s and settles on −0.118 at 0.3 s and −0.120 at 0.5 s, where the short
+  period at constant speed says −0.1209; then its phugoid takes over, −0.111 at 1 s.
+- *Rudder*, turns its nose left: −0.480 rad/s² of yaw and −0.075 of roll over the first step. Its
+  yaw rate reaches −0.197 rad/s at 0.2 s and swings in its Dutch roll; the sideslip rolls it the
+  same way through its dihedral, so it banks and turns left: −0.16 rad of bank and −0.080 of heading
+  at 1 s, −0.51 and −0.40 at 3 s.
+
+**On the ground** it is its capsule, with the friction 0.5 of its blueprint against the ground's 1.
+Trimmed at 20 m/s 2 m up, with the trim's surfaces and its throttle closed, it sinks, its nose
+dropping. Its nose touches first, at 2.5275 s, 8° down and going 1.98 m/s down and 17.64 m/s
+along, and feels 278 m/s² from one g for that step; it pivots level, and its belly lands at
+2.5875 s going 0.85 m/s down, and is stopped from sinking within the step: 350 m/s² from one g, as
+any body here that lands feels its stop within a step (69 and 97 m/s² at 100 Hz). It bounces up at
+no more than 0.07 m/s, slides on, level, as its wing holds less of it up, and stops 61 m on at
+8.3 s, 5.8 s after it touched. Stopped, it lies on its round fuselage, which
+nothing stops from rolling: this one went on rolling about its front at 0.011 rad/s. Its wings,
+which would stop that, are not in its collider, and nor are wheels: a landing is a slide on its
+belly.
+
+## What was checked and changed
+
+Nothing here is ported: the fixed wing's arithmetic is the models crate's, and its README records
+what was checked of it against ROSflight. The plan's suspects for the fixed wing are all in that
+model (parasitic drag, the rudder's filter, the stall, the aerodynamics below 2 m/s, a propeller
+turning backward). Flown here: the rudder lags as the other surfaces do (its first step turns the
+body as a rudder 22% of the way over would, as the aileron's does, where an unfiltered rudder would
+turn it as one all of the way over); the air
+is switched off at no speed, which is the model's, and a fixed wing started still falls freely in
+its first step, as no air goes past it; and a closed throttle never pushes, nor does a windmilling
+propeller (with nothing heard its energy falls every step).
+
 ## Left out
 
 - A paused body is out of the world: others go through it (rapier disables its collider with it;
@@ -236,5 +361,5 @@ spun at 1e155 rad/s, a body is still a number to rapier, but a mount a metre out
   of more to keep. A body is not started inside a paused one.
 - A unicycle that starts on the ground cannot be pushed off it, or lifted.
 - A body made larger is lifted out of the ground, but not moved out of another body it now overlaps.
-- The fixed wing, which is someone else's to add as a fifth kind: a file in `src/kinds/`, a name in
-  `lib.rs` and a line in `Physics::new`.
+- A fixed wing's wheels, and a runway: it lands on its fuselage. Wind: the air is still.
+- A body does not turn at the start: there is no setting for its rates then.

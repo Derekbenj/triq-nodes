@@ -41,11 +41,11 @@ impl Kind for Multirotor {
 
     /// Its rotors keep turning as they were, if it has as many as before: how fast they turn is
     /// part of how it moves.
-    fn carry(remembered: &model::State, mut start: model::State) -> model::State {
-        if remembered.speeds.len() == start.speeds.len() {
-            start.speeds.clone_from(&remembered.speeds);
+    fn carry(remembered: &model::State, mut memory: model::State) -> model::State {
+        if remembered.speeds.len() == memory.speeds.len() {
+            memory.speeds.clone_from(&remembered.speeds);
         }
-        start
+        memory
     }
 
     fn hear(ports: &MultirotorPorts, heard: &mut Heard, step: u64) -> triq::Result {
