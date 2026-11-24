@@ -42,7 +42,7 @@ pub use limits::Limits;
 pub use pose::{Pose, nearest_heading};
 pub use profile::{Leg, Profile};
 pub use quintic::QuinticLeg;
-pub use route::{Action, ManagerNode, ManagerPorts, ON_THE_GROUND, Refusal, Route, RouteSettings};
+pub use route::{Action, ManagerNode, ManagerPorts, Refusal, Route, RouteSettings};
 pub use spline::{MotionBounds, SplineLeg, SplineLimits};
 pub use trapezoidal::TrapezoidalLeg;
 

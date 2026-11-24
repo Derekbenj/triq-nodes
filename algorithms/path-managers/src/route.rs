@@ -3,13 +3,16 @@
 //!
 //! It is always on its way to a goal, or staying at one: the height it takes off to, a waypoint,
 //! where it was told to hold, above where it started, or the ground. On its way it brakes from
-//! what it was sending and then flies one leg, from where the brake stops; the brake takes no time
-//! from rest. A leg takes the time it takes, and a stay begins the moment its leg ends, whether or
-//! not the vehicle has kept up: keeping up is the follower's work. So what it sends goes on by
+//! what it was sending, which takes no time from rest, and then flies one leg, from where the
+//! brake stops. A leg takes the time it takes, and a stay begins the moment its leg ends, whether
+//! or not the vehicle has kept up: keeping up is the follower's work. So what it sends goes on by
 //! the estimates' time alone, and never jumps in position or velocity.
 //!
-//! What it is told is its [`Action`], which says what it is to be doing. A change of action, or
-//! a new mission, brakes from the last trajectory it sent, at that trajectory's time.
+//! A brake keeps the profile and limits of what it brakes out of, so that it always starts from a
+//! state they made; the leg after it is planned with the settings of the moment.
+//!
+//! What it is told is its [`Action`]. A change of action, or a new mission, brakes from the last
+//! trajectory it sent, at that trajectory's time.
 mod node;
 
 pub use node::{ManagerNode, ManagerPorts};
@@ -19,29 +22,23 @@ use glam::{DQuat, DVec3};
 use serde::{Deserialize, Serialize};
 use triq_message_types::{Mission, Motion, Navigation, Trajectory, Waypoint, phases};
 
-/// Metres: an estimate no higher than this above the ground is on it. flightstack lands within
-/// as much (`mission.rs:10`), for the bias an estimate of height keeps after touchdown. A
-/// multirotor 0.2 m tall rests with its centre 0.1 m above the ground.
-pub const ON_THE_GROUND: f64 = 0.2;
-
-/// Seconds: a lap of a repeating mission shorter than this is not flown again. One that takes
-/// no time, its waypoints all one place with no holds, would go round for ever within one
-/// estimate.
-const SHORTEST_LAP: f64 = 1e-3;
+/// Seconds: an estimate older than the last by this or more is of another world, which started
+/// again; one older by less, or of the same time, is passed over.
+const ANOTHER_WORLD: f64 = 1.0;
 
 /// The most hand-overs from one step to the next for one estimate. A route behind its timetable
 /// by more, as one whose laps take a millisecond after a gap of minutes in the estimates, catches
 /// up over the estimates that follow.
 const HAND_OVERS: usize = 100_000;
 
-/// What a path manager is told to do: a setting. It is done when the setting changes to it, from
-/// the last trajectory sent, and `go_on` every time settings arrive that say it. As JSON it is
-/// `"fly"`, `"hold"`, `"go_on"`, `"return"` or `"land"`.
+/// What a path manager is told to do: a setting. It says what the route is to be doing; see
+/// [`Route::set`] for when each is done. As JSON it is `"fly"`, `"hold"`, `"go_on"`, `"return"` or
+/// `"land"`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Action {
     /// Fly the mission: from a hold, a return or a landing, on to the waypoint it was flying to
-    /// or staying at, taking off first if the vehicle is on the ground.
+    /// or staying at, by way of the height it takes off to if it is lower.
     #[default]
     Fly,
     /// Hold where it is, braking first.
@@ -60,34 +57,53 @@ impl Action {
     }
 }
 
-/// A path manager's settings.
+/// A path manager's settings. They are replaced whole: what a message of settings leaves out is
+/// its default.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct RouteSettings {
-    /// Which kind of leg it flies. A change applies from the next leg.
+    /// Which kind of leg it flies.
     pub profile: Profile,
-    /// What every leg keeps within. A change applies from the next leg.
+    /// What every leg keeps within.
     pub limits: Limits,
+    /// What it is told to do.
     pub action: Action,
-    /// Metres down of the ground, flat, which it lands on and takes off from.
+    /// Metres down of the ground, flat, which it takes off from and lands on.
     pub ground: f64,
-    /// Metres it climbs above where it stands, when a mission begins on the ground.
+    /// Metres above the ground: lower than this, it climbs here first, straight up, and holds.
     pub takeoff_height: f64,
-    /// Seconds it stays at that height before it flies to the first waypoint.
+    /// Metres per second: the fastest it climbs there.
+    pub takeoff_speed: f64,
+    /// Seconds it stays there before it flies on.
     pub takeoff_hold_seconds: f64,
+    /// Metres per second: the fastest it comes down when it lands.
+    pub landing_speed: f64,
+    /// Metres below the ground it comes down to when it lands, so that a vehicle whose estimate of
+    /// its height reads up to this much low still comes down to the ground.
+    pub landing_depth: f64,
+    /// It has landed once its reference has reached the ground and the vehicle has moved slower
+    /// than this, in metres per second, for `settle_seconds`.
+    pub settle_speed: f64,
+    pub settle_seconds: f64,
 }
 
 impl Default for RouteSettings {
     fn default() -> Self {
-        // flightstack's takeoff (`TakeoffConfig`, and ROScopter's `multirotor.yaml`): 2 m up and
-        // a second held. The world's origin is on its ground.
+        // flightstack's takeoff (`TakeoffConfig`, `mission.rs:253-262`), and its landing:
+        // `landing_speed` (`:205`), 0.5 m below the ground (`:917-925`), settled at 0.1 m/s for a
+        // second (`:927-935`, `:1088`). The world's origin is on its ground.
         Self {
             profile: Profile::default(),
             limits: Limits::default(),
             action: Action::default(),
             ground: 0.0,
             takeoff_height: 2.0,
+            takeoff_speed: 0.5,
             takeoff_hold_seconds: 1.0,
+            landing_speed: 0.4,
+            landing_depth: 0.5,
+            settle_speed: 0.1,
+            settle_seconds: 1.0,
         }
     }
 }
@@ -97,15 +113,25 @@ impl RouteSettings {
     pub fn check(&self) -> Result<(), String> {
         self.profile.check().map_err(|error| error.to_string())?;
         self.limits.check().map_err(|error| error.to_string())?;
-        let (ground, height, hold) = (self.ground, self.takeoff_height, self.takeoff_hold_seconds);
-        if !ground.is_finite() {
-            return Err(format!("ground is {ground}: it must be a finite number"));
+        if !self.ground.is_finite() {
+            return Err(format!("ground is {}: it must be a finite number", self.ground));
         }
-        if !(height.is_finite() && height > 0.0) {
-            return Err(format!("takeoff_height is {height}: it must be a number more than zero"));
+        let more = [
+            ("takeoff_height", self.takeoff_height),
+            ("takeoff_speed", self.takeoff_speed),
+            ("landing_speed", self.landing_speed),
+            ("settle_speed", self.settle_speed),
+        ];
+        if let Some((name, value)) = more.into_iter().find(|(_, value)| !(value.is_finite() && *value > 0.0)) {
+            return Err(format!("{name} is {value}: it must be a number more than zero"));
         }
-        if !(hold.is_finite() && hold >= 0.0) {
-            return Err(format!("takeoff_hold_seconds is {hold}: it must be 0 or more"));
+        let some = [
+            ("takeoff_hold_seconds", self.takeoff_hold_seconds),
+            ("landing_depth", self.landing_depth),
+            ("settle_seconds", self.settle_seconds),
+        ];
+        if let Some((name, value)) = some.into_iter().find(|(_, value)| !(value.is_finite() && *value >= 0.0)) {
+            return Err(format!("{name} is {value}: it must be 0 or more"));
         }
         Ok(())
     }
@@ -122,8 +148,11 @@ pub enum Refusal {
     Speed { waypoint: usize, speed: f64 },
     /// A waypoint holds for less than no time.
     Hold { waypoint: usize, seconds: f64 },
-    /// The way from where the route is to its first waypoint cannot be made.
-    Leg(Error),
+    /// The leg to a waypoint cannot be made: from the one before it, or from where the route is.
+    Leg { waypoint: usize, error: Error },
+    /// It repeats, and would go round in no time: its waypoints are all one place, facing one
+    /// way, with no holds.
+    NoTime,
 }
 
 impl std::fmt::Display for Refusal {
@@ -137,7 +166,10 @@ impl std::fmt::Display for Refusal {
             Refusal::Hold { waypoint, seconds } => {
                 write!(f, "waypoint {waypoint} holds for {seconds} s: it must be 0 or more")
             }
-            Refusal::Leg(error) => write!(f, "its first leg cannot be made: {error}"),
+            Refusal::Leg { waypoint, error } => write!(f, "the leg to waypoint {waypoint} cannot be made: {error}"),
+            Refusal::NoTime => f.write_str(
+                "it repeats, and goes round in no time: its waypoints are all one place, facing one way, with no holds",
+            ),
         }
     }
 }
@@ -148,7 +180,7 @@ impl std::error::Error for Refusal {}
 #[derive(Debug, Clone)]
 pub struct Route {
     settings: RouteSettings,
-    mission: Flown,
+    mission: Heard,
     /// The waypoint of the mission it is flying to or staying at, or flies on to when it is told
     /// to fly again.
     waypoint: usize,
@@ -159,13 +191,17 @@ pub struct Route {
     /// What it sent last. While it is silent after landing it is kept, so that its yaw goes on
     /// from there when it sets off again.
     sent: Option<Trajectory>,
-    /// The time of the last estimate, and whether the vehicle was on the ground.
-    heard: Option<(f64, bool)>,
+    /// The time of the last estimate it took.
+    last: Option<f64>,
+    /// While it lands: since when the vehicle has been slower than `settle_speed`, its reference
+    /// on or below the ground.
+    settled: Option<f64>,
 }
 
-/// A mission as it was heard; none heard yet has no waypoints and no revision.
-#[derive(Debug, Clone, Default)]
-struct Flown {
+/// The mission it has heard, and flies when it is told to fly; none heard yet has no waypoints
+/// and no revision.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct Heard {
     waypoints: Vec<Waypoint>,
     repeat: bool,
     revision: Option<u64>,
@@ -175,32 +211,53 @@ struct Flown {
 struct Doing {
     goal: Goal,
     step: Step,
-    /// When it last set off for the first waypoint: when its lap began.
-    lap: f64,
 }
 
 /// What it is on its way to or staying at.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Goal {
-    /// The height it takes off to, above where it stood.
+    /// The height it takes off to, above where it was.
     Takeoff,
-    /// A waypoint of the mission, by its number.
-    Waypoint(usize, Waypoint),
+    /// The waypoint the mission is at, `Route::waypoint`.
+    Waypoint,
     /// Where it was told to hold.
     Here,
     /// Above where it started.
     Home,
-    /// The ground below it.
+    /// Below the ground under it.
     Ground,
+    /// Where it was when the way on could not be made, and why.
+    Stuck(Error),
+}
+
+/// The profile and limits a leg or a brake was planned with: what a brake out of it brakes with.
+#[derive(Debug, Clone, Copy)]
+struct Planned {
+    profile: Profile,
+    limits: Limits,
 }
 
 #[derive(Debug, Clone)]
 enum Step {
-    /// Braking from what it was sending, and then on a leg from where the brake stops, since
-    /// `began`, in seconds of the estimates' time. A leg is large, and a stay small.
-    Going { brake: Box<Leg>, leg: Box<Leg>, began: f64 },
+    /// Braking from what it was sending, as that was planned, and then on a leg from where the
+    /// brake stops, since `began`, in seconds of the estimates' time. A leg is boxed, as it is
+    /// large, so that a stay does not take its room.
+    Going { brake: Box<Leg>, braked: Planned, leg: Box<Leg>, planned: Planned, began: f64 },
     /// At rest at its goal since `since`.
     Staying { at: Pose, since: f64 },
+}
+
+/// What follows a step that ends: a stay where its leg ended, or a waypoint, from a stay.
+enum Next {
+    Stay(Pose),
+    Waypoint { number: usize, from: Pose },
+}
+
+/// How an estimate's time stands to the last's.
+enum Age {
+    Later,
+    PassedOver,
+    AnotherWorld,
 }
 
 impl Route {
@@ -213,50 +270,54 @@ impl Route {
     fn silent(settings: RouteSettings) -> Self {
         Self {
             settings,
-            mission: Flown::default(),
+            mission: Heard::default(),
             waypoint: 0,
             home: Pose::default(),
             doing: None,
             sent: None,
-            heard: None,
+            last: None,
+            settled: None,
         }
     }
 
-    /// New settings, checked: if refused, nothing changes. A new action is done from the last
-    /// trajectory sent, at its time, and `go_on` is done again even when it was the action before.
-    /// The leg being flown goes on as it was planned; a new profile or new limits apply from the
-    /// next leg, and from any brake.
+    /// New settings, checked, which replace all of the old: if refused, nothing changes. Then
+    /// what it is told is done, from the last trajectory sent and at its time. `hold`, `return`
+    /// and `land` are done when the action changes to them. `fly` and `go_on` set off for the
+    /// mission from a hold, a return or a landing, and from a hold where the way on could not be
+    /// made, where they try again. `go_on` also goes on now from a stay of the mission, every
+    /// time settings arrive that say it, even when it was the action before. A new profile or new
+    /// limits apply to what is planned after them; the leg being flown goes on as it was.
     pub fn set(&mut self, settings: RouteSettings) -> Result<(), String> {
         settings.check()?;
         let was = self.settings.action;
         let mut next = self.clone();
         next.settings = settings;
-        if settings.action != was || settings.action == Action::GoOn {
-            next.act(was).map_err(|error| format!("{:?} cannot be done from where it is: {error}", settings.action))?;
-        }
+        next.act(was).map_err(|error| format!("{:?} cannot be done from where it is: {error}", settings.action))?;
         *self = next;
         Ok(())
     }
 
-    /// A mission heard. One that cannot be flown is refused and changes nothing. One of the
-    /// revision it already has is that mission again, and changes nothing either. A new one is
-    /// flown from its first waypoint: at once, braking from the last trajectory sent, while it is
-    /// told to fly; once it has taken off, while it is taking off; and when it is told to fly
-    /// again, while it holds, returns or lands, or is silent.
+    /// A mission heard. One that cannot be flown is refused and changes nothing: each leg from
+    /// one waypoint to the next, and round to the first if it repeats, is tried as it would be
+    /// flown now. One with the revision, the waypoints and the repeat it already has is that
+    /// mission again, and changes nothing either. A new one is flown from its first waypoint: at
+    /// once, braking from the last trajectory sent, while it is told to fly; once it has taken
+    /// off, while it is taking off; and when it is told to fly, while it holds, returns, lands or
+    /// is silent.
     pub fn hear(&mut self, waypoints: &[Waypoint], mission: Mission) -> Result<(), Refusal> {
         check(waypoints)?;
-        if self.mission.revision == Some(mission.revision) {
+        let heard = Heard { waypoints: waypoints.to_vec(), repeat: mission.repeat, revision: Some(mission.revision) };
+        if heard == self.mission {
             return Ok(());
         }
+        self.try_legs(&heard)?;
         let mut next = self.clone();
-        next.mission =
-            Flown { waypoints: waypoints.to_vec(), repeat: mission.repeat, revision: Some(mission.revision) };
-        next.waypoint = 0;
-        if let (Some(doing), Some(from), Some(first)) = (&next.doing, next.sent, next.goal_at(0))
+        (next.mission, next.waypoint) = (heard, 0);
+        if let (Some(doing), Some(from)) = (&next.doing, next.sent)
             && next.settings.action.flies()
             && doing.goal != Goal::Takeoff
         {
-            next.head_for(first, &from, from.time).map_err(Refusal::Leg)?;
+            next.set_off(&from, from.time).map_err(|error| Refusal::Leg { waypoint: 0, error })?;
         }
         *self = next;
         Ok(())
@@ -264,222 +325,307 @@ impl Route {
 
     /// What to send for an estimate: where the vehicle should be and what the route is doing, both
     /// at the estimate's time; nothing while it is silent. An estimate whose time, position,
-    /// velocity or attitude is not a number is refused, and changes nothing. One of a time before
-    /// the last starts the route again, silent and with no mission, as the world has.
+    /// velocity or attitude is not a number is refused. One of the time of the last, or less than
+    /// a second before it, is passed over: nothing is sent for it, and nothing changes. One a
+    /// second or more before it is of another world, which started again: the route starts again,
+    /// silent and with no mission.
     pub fn step(&mut self, estimate: &Motion) -> Result<Option<(Trajectory, Navigation)>, String> {
+        check_estimate(estimate)?;
         let time = estimate.time;
-        if !time.is_finite() {
-            return Err(format!("an estimate's time is {time}: it must be a number"));
+        match self.age(time) {
+            Age::PassedOver => return Ok(None),
+            Age::AnotherWorld => *self = Self::silent(self.settings),
+            Age::Later => {}
         }
-        let numbers = estimate.position.iter().chain(&estimate.velocity).chain(&estimate.attitude);
-        if !numbers.copied().all(f64::is_finite) {
-            return Err("an estimate's position, velocity or attitude is not a finite number".into());
+        self.last = Some(time);
+        if self.doing.is_none() && !self.wake(estimate)? {
+            return Ok(None);
         }
-        if self.heard.is_some_and(|(last, _)| time < last) {
-            *self = Self::silent(self.settings);
-        }
-        let on_ground = estimate.position[2] >= self.settings.ground - ON_THE_GROUND;
-        self.heard = Some((time, on_ground));
-        if self.doing.is_none() {
-            if !self.settings.action.flies() || self.mission.waypoints.is_empty() {
-                return Ok(None);
-            }
-            self.start(estimate).map_err(|error| format!("it cannot set off from the estimate: {error}"))?;
-        }
-        self.catch_up(time).map_err(|error| format!("it holds where it is, as the way on cannot be made: {error}"))?;
+        self.catch_up(time);
         let Some(doing) = &self.doing else { return Ok(None) };
-        if let (Goal::Ground, Step::Staying { at, .. }, true) = (doing.goal, &doing.step, on_ground) {
-            let landed = Trajectory { time, ..at.at_rest() };
-            (self.doing, self.sent) = (None, Some(landed));
-            return Ok(Some((landed, Navigation { time, phase: phases::LANDED, waypoint: -1 })));
+        let trajectory = Trajectory { time, ..doing.sample(time).map_err(|error| error.to_string())? };
+        let mut navigation = Navigation { time, phase: doing.phase(), waypoint: doing.waypoint(self.waypoint) };
+        if self.has_landed(estimate, &trajectory) {
+            navigation.phase = phases::LANDED;
+            (self.doing, self.settled) = (None, None);
         }
-        let trajectory = match &doing.step {
-            Step::Going { brake, leg, began } => {
-                let elapsed = time - began;
-                if elapsed < brake.duration() { brake.sample(elapsed) } else { leg.sample(elapsed - brake.duration()) }
-            }
-            Step::Staying { at, .. } => Ok(at.at_rest()),
-        };
-        let trajectory = Trajectory { time, ..trajectory.map_err(|error| error.to_string())? };
-        let navigation = Navigation { time, phase: doing.phase(), waypoint: doing.waypoint() };
         self.sent = Some(trajectory);
         Ok(Some((trajectory, navigation)))
     }
 
-    /// Begins to send, from the vehicle as the estimate has it, which is where it returns to.
-    fn start(&mut self, estimate: &Motion) -> Result<(), Error> {
-        let facing = heading(estimate.attitude);
-        let yaw = match self.sent {
-            Some(last) => nearest_heading(last.yaw, facing)?,
-            None => facing,
-        };
-        let from = Trajectory {
-            time: estimate.time,
-            position: estimate.position,
-            velocity: estimate.velocity,
-            yaw,
-            ..Trajectory::default()
-        };
-        self.home = Pose { position: estimate.position, yaw };
-        self.set_off(&from, estimate.time)
-    }
-
-    /// Sets off from `from` for the waypoint the mission is at, taking off first if the vehicle
-    /// is on the ground.
-    fn set_off(&mut self, from: &Trajectory, at: f64) -> Result<(), Error> {
-        let on_ground = self.heard.is_some_and(|(_, on_ground)| on_ground);
-        match self.goal_at(self.waypoint) {
-            Some(_) if on_ground => self.head_for(Goal::Takeoff, from, at),
-            Some(goal) => self.head_for(goal, from, at),
-            None => Ok(()),
+    /// Why it holds where it is, if it does because the way on could not be made. Told to fly, it
+    /// tries again.
+    pub fn stuck(&self) -> Option<Error> {
+        match self.doing.as_ref()?.goal {
+            Goal::Stuck(error) => Some(error),
+            _ => None,
         }
     }
 
-    /// Does what it is now told, having been told `was` before.
+    fn age(&self, time: f64) -> Age {
+        match self.last {
+            Some(last) if last - time >= ANOTHER_WORLD => Age::AnotherWorld,
+            Some(last) if time <= last => Age::PassedOver,
+            _ => Age::Later,
+        }
+    }
+
+    /// Begins to send, if it is told to fly and has a mission, from the vehicle as the estimate
+    /// has it, which is where it returns to: whether it began.
+    fn wake(&mut self, estimate: &Motion) -> Result<bool, String> {
+        if !self.settings.action.flies() || self.mission.waypoints.is_empty() {
+            return Ok(false);
+        }
+        let cannot = |error: Error| format!("it cannot set off from the estimate: {error}");
+        let facing = heading(estimate.attitude);
+        let yaw = match self.sent {
+            Some(last) => nearest_heading(last.yaw, facing).map_err(cannot)?,
+            None => facing,
+        };
+        let (time, position, velocity) = (estimate.time, estimate.position, estimate.velocity);
+        let from = Trajectory { time, position, velocity, yaw, ..Trajectory::default() };
+        self.home = Pose { position, yaw };
+        self.set_off(&from, time).map_err(cannot)?;
+        Ok(true)
+    }
+
+    /// Does what it is now told, having been told `was` before, as `set` says. The arms are
+    /// tried in order.
     fn act(&mut self, was: Action) -> Result<(), Error> {
         let (Some(doing), Some(from)) = (&self.doing, self.sent) else {
             // Silent: the next estimate sets off, if it is told to fly and has a mission.
             return Ok(());
         };
-        let staying = matches!(doing.step, Step::Staying { .. });
-        let at = from.time;
-        match (self.settings.action, doing.goal) {
-            (Action::Hold, _) => self.head_for(Goal::Here, &from, at),
-            (Action::Return, _) => self.head_for(Goal::Home, &from, at),
-            (Action::Land, _) => self.head_for(Goal::Ground, &from, at),
-            (Action::Fly | Action::GoOn, _) if !was.flies() => self.set_off(&from, at),
-            (Action::GoOn, Goal::Takeoff | Goal::Waypoint(..)) if staying => match self.after_stay(at) {
-                Some(goal) => self.head_for(goal, &from, at),
-                None => Ok(()),
-            },
-            (Action::Fly | Action::GoOn, _) => Ok(()),
+        let (goal, staying, at) = (doing.goal, matches!(doing.step, Step::Staying { .. }), from.time);
+        let told = self.settings.action;
+        match told {
+            Action::Hold | Action::Return | Action::Land if told == was => Ok(()),
+            Action::Hold => self.head_for(Goal::Here, &from, at),
+            Action::Return => self.head_for(Goal::Home, &from, at),
+            Action::Land => self.head_for(Goal::Ground, &from, at),
+            Action::Fly | Action::GoOn if !was.flies() || matches!(goal, Goal::Stuck(_)) => self.set_off(&from, at),
+            Action::GoOn if staying => self.go_on(goal, &from, at),
+            Action::Fly | Action::GoOn => Ok(()),
         }
+    }
+
+    /// Goes on now from a stay of the mission: from the takeoff's to the waypoint the mission is
+    /// at, and from a waypoint's to the next, if there is one.
+    fn go_on(&mut self, goal: Goal, from: &Trajectory, at: f64) -> Result<(), Error> {
+        let number = match goal {
+            Goal::Takeoff => self.waypoint,
+            Goal::Waypoint => match self.after(self.waypoint) {
+                Some(number) => number,
+                None => return Ok(()),
+            },
+            _ => return Ok(()),
+        };
+        self.waypoint = number;
+        self.head_for(Goal::Waypoint, from, at)
+    }
+
+    /// Sets off from `from` for the waypoint the mission is at: lower than the height it takes off
+    /// to, by way of that height, straight up.
+    fn set_off(&mut self, from: &Trajectory, at: f64) -> Result<(), Error> {
+        let brake = self.brake(from, at)?;
+        let lower = brake.0.finish().position[2] > self.settings.ground - self.settings.takeoff_height;
+        self.go(if lower { Goal::Takeoff } else { Goal::Waypoint }, brake, at)
     }
 
     /// Heads from `from` for `goal`, from `at`: a brake, and then a leg from where it stops.
     fn head_for(&mut self, goal: Goal, from: &Trajectory, at: f64) -> Result<(), Error> {
-        let RouteSettings { profile, limits, .. } = self.settings;
-        let brake = Leg::brake(profile, from, limits)?;
-        let start = brake.finish();
-        let [north, east, down] = start.position;
-        let (finish, limits) = match goal {
-            Goal::Takeoff => (Pose { position: [north, east, down - self.settings.takeoff_height], ..start }, limits),
-            Goal::Waypoint(_, waypoint) => {
-                let limits = Limits { max_speed: limits.max_speed.min(waypoint.speed), ..limits };
-                (Pose { position: waypoint.position, yaw: waypoint.yaw }, limits)
+        let brake = self.brake(from, at)?;
+        self.go(goal, brake, at)
+    }
+
+    /// A brake from `from`, which was sent at `at`, planned as what was sent then was.
+    fn brake(&self, from: &Trajectory, at: f64) -> Result<(Leg, Planned), Error> {
+        let braked = match self.doing.as_ref().map(|doing| &doing.step) {
+            Some(Step::Going { brake, braked, planned, began, .. }) => {
+                if at - began < brake.duration() {
+                    *braked
+                } else {
+                    *planned
+                }
             }
-            Goal::Here => (start, limits),
+            // At rest, or from the estimate before it sent anything.
+            _ => Planned { profile: self.settings.profile, limits: self.settings.limits },
+        };
+        Ok((Leg::brake(braked.profile, from, braked.limits)?, braked))
+    }
+
+    /// Heads for `goal` after `brake`, from `at`, on a leg from where the brake stops, planned with
+    /// the settings of the moment.
+    fn go(&mut self, goal: Goal, (brake, braked): (Leg, Planned), at: f64) -> Result<(), Error> {
+        let start = brake.finish();
+        let (finish, limits) = self.target(goal, start);
+        let profile = self.settings.profile;
+        let leg = Leg::new(profile, start, finish, limits)?;
+        let (brake, leg, planned) = (Box::new(brake), Box::new(leg), Planned { profile, limits });
+        self.doing = Some(Doing { goal, step: Step::Going { brake, braked, leg, planned, began: at } });
+        Ok(())
+    }
+
+    /// Where a leg to `goal` from `start` ends, and the limits it keeps.
+    fn target(&self, goal: Goal, start: Pose) -> (Pose, Limits) {
+        let RouteSettings { limits, ground, .. } = self.settings;
+        let [north, east, down] = start.position;
+        let slower = |speed: f64| Limits { max_speed: limits.max_speed.min(speed), ..limits };
+        match goal {
+            Goal::Takeoff => {
+                let height = ground - self.settings.takeoff_height;
+                (Pose { position: [north, east, height], ..start }, slower(self.settings.takeoff_speed))
+            }
+            // A route has a mission whenever it heads for a waypoint of one.
+            Goal::Waypoint => match self.mission.waypoints.get(self.waypoint) {
+                Some(waypoint) => self.toward(waypoint),
+                None => (start, limits),
+            },
+            Goal::Here | Goal::Stuck(_) => (start, limits),
             Goal::Home => {
                 let [north, east, _] = self.home.position;
                 (Pose { position: [north, east, down], yaw: self.home.yaw }, limits)
             }
-            Goal::Ground => (Pose { position: [north, east, self.settings.ground], ..start }, limits),
-        };
-        let leg = Leg::new(profile, start, finish, limits)?;
-        let lap = match (goal, &self.doing) {
-            (Goal::Waypoint(0, _), _) | (_, None) => at,
-            (_, Some(doing)) => doing.lap,
-        };
-        if let Goal::Waypoint(number, _) = goal {
-            self.waypoint = number;
+            Goal::Ground => {
+                let below = ground + self.settings.landing_depth;
+                (Pose { position: [north, east, below], ..start }, slower(self.settings.landing_speed))
+            }
         }
-        self.doing =
-            Some(Doing { goal, step: Step::Going { brake: Box::new(brake), leg: Box::new(leg), began: at }, lap });
+    }
+
+    /// Where a leg to `waypoint` ends, and the limits it keeps: no faster than its speed.
+    fn toward(&self, waypoint: &Waypoint) -> (Pose, Limits) {
+        let limits = Limits { max_speed: self.settings.limits.max_speed.min(waypoint.speed), ..self.settings.limits };
+        (Pose { position: waypoint.position, yaw: waypoint.yaw }, limits)
+    }
+
+    /// Why `heard` cannot be flown as the route would fly it now, if it cannot: a leg from one
+    /// waypoint to the next, or round to the first if it repeats, that cannot be made, by the
+    /// waypoint it goes to; or a lap that takes no time.
+    fn try_legs(&self, heard: &Heard) -> Result<(), Refusal> {
+        let waypoints = &heard.waypoints;
+        let legs = if heard.repeat { waypoints.len() } else { waypoints.len() - 1 };
+        let mut lap = 0.0;
+        for number in 0..legs {
+            let (from, to) = (&waypoints[number], (number + 1) % waypoints.len());
+            let (finish, limits) = self.toward(&waypoints[to]);
+            let start = Pose { position: from.position, yaw: from.yaw };
+            let leg = Leg::new(self.settings.profile, start, finish, limits)
+                .map_err(|error| Refusal::Leg { waypoint: to, error })?;
+            lap += leg.duration() + waypoints[to].hold_seconds;
+        }
+        if heard.repeat && lap == 0.0 && !waypoints.iter().any(|waypoint| waypoint.hold_forever) {
+            return Err(Refusal::NoTime);
+        }
         Ok(())
     }
 
     /// Hands over from each step that has ended by `time` to the next, at the moment it ended. If
-    /// the way on cannot be made, it stays where it is, holding.
-    fn catch_up(&mut self, time: f64) -> Result<(), Error> {
+    /// the way on cannot be made, it holds where it is, stuck, until it is told to fly again.
+    fn catch_up(&mut self, time: f64) {
         for _ in 0..HAND_OVERS {
-            let Some(end) = self.ends().filter(|end| *end <= time) else { break };
-            if let Err(error) = self.hand_over(end) {
-                if let Some(doing) = &mut self.doing {
-                    doing.goal = Goal::Here;
+            let Some((end, next)) = self.ends().filter(|(end, _)| *end <= time) else { return };
+            match next {
+                Next::Stay(at) => {
+                    if let Some(doing) = &mut self.doing {
+                        doing.step = Step::Staying { at, since: end };
+                    }
                 }
-                return Err(error);
+                Next::Waypoint { number, from } => {
+                    self.waypoint = number;
+                    if let Err(error) = self.head_for(Goal::Waypoint, &from.at_rest(), end) {
+                        if let Some(doing) = &mut self.doing {
+                            doing.goal = Goal::Stuck(error);
+                        }
+                        return;
+                    }
+                }
             }
         }
-        Ok(())
     }
 
-    /// When the step it is on ends; none for a stay that lasts until it is told otherwise.
-    fn ends(&self) -> Option<f64> {
+    /// When the step it is on ends, and what follows it; none for a stay that lasts until it is
+    /// told otherwise: where it was told to hold, above where it started, on the ground, where it
+    /// is stuck, and at a waypoint that holds until told to go on or has none after it.
+    fn ends(&self) -> Option<(f64, Next)> {
         let doing = self.doing.as_ref()?;
         match &doing.step {
-            Step::Going { brake, leg, began } => Some(began + brake.duration() + leg.duration()),
-            Step::Staying { since, .. } => {
-                let hold = match doing.goal {
-                    Goal::Takeoff => self.settings.takeoff_hold_seconds,
-                    Goal::Waypoint(_, waypoint) if !waypoint.hold_forever => waypoint.hold_seconds,
+            Step::Going { brake, leg, began, .. } => {
+                Some((began + brake.duration() + leg.duration(), Next::Stay(leg.finish())))
+            }
+            Step::Staying { at, since } => {
+                let (hold, number) = match doing.goal {
+                    Goal::Takeoff => (self.settings.takeoff_hold_seconds, self.waypoint),
+                    Goal::Waypoint => {
+                        let waypoint = self.mission.waypoints.get(self.waypoint)?;
+                        if waypoint.hold_forever {
+                            return None;
+                        }
+                        (waypoint.hold_seconds, self.after(self.waypoint)?)
+                    }
                     _ => return None,
                 };
-                let end = since + hold;
-                self.after_stay(end).map(|_| end)
+                Some((since + hold, Next::Waypoint { number, from: *at }))
             }
         }
     }
 
-    fn hand_over(&mut self, end: f64) -> Result<(), Error> {
-        let Some(doing) = &mut self.doing else { return Ok(()) };
-        match &doing.step {
-            Step::Going { leg, .. } => {
-                doing.step = Step::Staying { at: leg.finish(), since: end };
-                Ok(())
-            }
-            Step::Staying { at, .. } => {
-                let here = at.at_rest();
-                match self.after_stay(end) {
-                    Some(goal) => self.head_for(goal, &here, end),
-                    None => Ok(()),
-                }
-            }
-        }
+    /// The waypoint after waypoint `number`: the next, or after the last the first again if the
+    /// mission repeats.
+    fn after(&self, number: usize) -> Option<usize> {
+        if number + 1 < self.mission.waypoints.len() { Some(number + 1) } else { self.mission.repeat.then_some(0) }
     }
 
-    /// What follows its stay, if it ends at `end`: after the takeoff, the waypoint the mission is
-    /// at; after a waypoint, the next; after the last, the first again if the mission repeats and
-    /// its lap took time. Nothing follows a stay anywhere else.
-    fn after_stay(&self, end: f64) -> Option<Goal> {
-        let doing = self.doing.as_ref()?;
-        match doing.goal {
-            Goal::Takeoff => self.goal_at(self.waypoint),
-            Goal::Waypoint(number, _) if number + 1 < self.mission.waypoints.len() => self.goal_at(number + 1),
-            Goal::Waypoint(..) if self.mission.repeat && end - doing.lap >= SHORTEST_LAP => self.goal_at(0),
-            _ => None,
+    /// Whether it has landed: landing, with its reference, `trajectory`, on or below the ground,
+    /// and the vehicle slower than `settle_speed` for `settle_seconds` since it was first so.
+    fn has_landed(&mut self, estimate: &Motion, trajectory: &Trajectory) -> bool {
+        let landing = self.doing.as_ref().is_some_and(|doing| doing.goal == Goal::Ground);
+        let down = trajectory.position[2] >= self.settings.ground;
+        let slow = DVec3::from(estimate.velocity).length() < self.settings.settle_speed;
+        if !(landing && down && slow) {
+            self.settled = None;
+            return false;
         }
-    }
-
-    /// Waypoint `number` of the mission as a goal, if the mission has it.
-    fn goal_at(&self, number: usize) -> Option<Goal> {
-        self.mission.waypoints.get(number).map(|waypoint| Goal::Waypoint(number, *waypoint))
+        let since = *self.settled.get_or_insert(estimate.time);
+        estimate.time - since >= self.settings.settle_seconds
     }
 }
 
 impl Doing {
+    /// Where to be at `time`, a time of its step's or later.
+    fn sample(&self, time: f64) -> Result<Trajectory, Error> {
+        match &self.step {
+            Step::Going { brake, leg, began, .. } => {
+                let elapsed = time - began;
+                if elapsed < brake.duration() { brake.sample(elapsed) } else { leg.sample(elapsed - brake.duration()) }
+            }
+            Step::Staying { at, .. } => Ok(at.at_rest()),
+        }
+    }
+
     fn phase(&self) -> u32 {
         let going = matches!(self.step, Step::Going { .. });
         match self.goal {
             Goal::Takeoff if going => phases::TAKING_OFF,
             Goal::Takeoff => phases::TAKEOFF_HOLDING,
-            Goal::Waypoint(..) if going => phases::FLYING,
+            Goal::Waypoint if going => phases::FLYING,
             Goal::Home if going => phases::RETURNING,
-            Goal::Waypoint(..) | Goal::Here | Goal::Home => phases::HOLDING,
+            Goal::Waypoint | Goal::Here | Goal::Home | Goal::Stuck(_) => phases::HOLDING,
             Goal::Ground => phases::LANDING,
         }
     }
 
-    /// The number of the waypoint it is flying to or staying at; -1 for none.
-    fn waypoint(&self) -> i32 {
+    /// The number of the waypoint it is flying to or staying at, `number`; -1 for none.
+    fn waypoint(&self, number: usize) -> i32 {
         match self.goal {
-            Goal::Waypoint(number, _) => i32::try_from(number).unwrap_or(i32::MAX),
+            Goal::Waypoint => i32::try_from(number).unwrap_or(i32::MAX),
             _ => -1,
         }
     }
 }
 
-/// Why a mission cannot be flown, if it cannot: the first waypoint that cannot be flown, by its
-/// first reason.
+/// Why a mission cannot be flown, if one of its waypoints cannot be: the first that cannot, by
+/// its first reason.
 fn check(waypoints: &[Waypoint]) -> Result<(), Refusal> {
     if waypoints.is_empty() {
         return Err(Refusal::Empty);
@@ -495,6 +641,19 @@ fn check(waypoints: &[Waypoint]) -> Result<(), Refusal> {
         if waypoint.hold_seconds < 0.0 {
             return Err(Refusal::Hold { waypoint: number, seconds: waypoint.hold_seconds });
         }
+    }
+    Ok(())
+}
+
+/// Why an estimate cannot be taken, if its time, position, velocity or attitude is not a number.
+fn check_estimate(estimate: &Motion) -> Result<(), String> {
+    let time = estimate.time;
+    if !time.is_finite() {
+        return Err(format!("an estimate's time is {time}: it must be a number"));
+    }
+    let numbers = estimate.position.iter().chain(&estimate.velocity).chain(&estimate.attitude);
+    if !numbers.copied().all(f64::is_finite) {
+        return Err("an estimate's position, velocity or attitude is not a finite number".into());
     }
     Ok(())
 }

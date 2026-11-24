@@ -4,7 +4,8 @@
 //! It runs when either input has something. It takes the newest mission, then answers every
 //! estimate waiting, in order, each with a trajectory and a navigation of the estimate's time,
 //! while it has something to send. A mission it cannot fly, or an estimate whose time is not a
-//! number, is reported as the node's error and changes nothing.
+//! number, is reported as the node's error and changes nothing; so is the reason it holds where
+//! it is, while the way on cannot be made.
 use super::{Route, RouteSettings};
 use triq::prelude::*;
 use triq_message_types::{Mission, Motion, Navigation, Trajectory, Waypoint};
@@ -49,10 +50,14 @@ impl Node for ManagerNode {
                 Err(problem) => refused = Some(problem),
             }
         }
+        if let Some(error) = self.route.stuck() {
+            refused = Some(format!("it holds where it is, as the way on cannot be made, until told to fly: {error}"));
+        }
         refused.map_or(Ok(()), |problem| Err(Error::Other(problem)))
     }
 
-    /// The new settings take the next estimate; an action is done at once, from what was sent last.
+    /// The new settings replace all of the old, and take the next estimate; an action is done at
+    /// once, from what was sent last.
     fn set_params(&mut self, settings: RouteSettings) -> triq::Result {
         self.route.set(settings).map_err(Error::Mismatch)
     }
