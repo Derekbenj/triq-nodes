@@ -154,13 +154,13 @@ fn read_at(body: &Body, tick: u32) -> triq::Result {
     let origin = Origin::default();
     let field = earth::magnetic_field(Place::from(origin), 2025.0).map_err(Error::Other)?;
     let air = earth::air(origin.altitude).map_err(Error::Other)?;
-    if tick % 8 == 0 {
+    if tick.is_multiple_of(8) {
         body.magnetometer.send(Magnetometer { time, field: field.to_array() })?;
     }
-    if tick % 4 == 0 {
+    if tick.is_multiple_of(4) {
         body.barometer.send(Barometer { time, pressure: air.pressure, temperature: air.temperature })?;
     }
-    if tick % 40 == 0 {
+    if tick.is_multiple_of(40) {
         let (latitude, longitude, altitude) = (origin.latitude, origin.longitude, origin.altitude);
         body.gnss.send(Gnss { time, latitude, longitude, altitude, velocity: [0.0; 3], fix: fixes::FULL })?;
     }
