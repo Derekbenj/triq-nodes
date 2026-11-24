@@ -213,6 +213,9 @@ fn the_process_noise_is_how_fast_the_receiver_the_barometer_and_the_gyroscope_wa
         assert!((noise.states[state] - variance).abs() < 1e-15, "state {state}: {}", noise.states[state]);
     }
     assert_eq!((noise.accelerometer, noise.gyroscope), (0.01f64.powi(2), 0.00113f64.powi(2)));
+    // What a reading held across a gap may miss: the reference vehicle's legs keep their jerk under
+    // 20 m/s³, and its tilt turns at up to their snap over g, 100/9.81 rad/s².
+    assert_eq!((noise.jerk, noise.angular_acceleration), (20.0 * 20.0, 10.0 * 10.0));
     let receivers = RoscopterSettings::default().process(-10.5).states[0].sqrt();
     assert!((receivers - 0.0664).abs() < 1e-4, "{receivers}");
 }
@@ -233,6 +236,8 @@ fn settings_that_make_no_estimator_are_refused_by_name() {
         (RoscopterSettings { magnetometer_noise: f64::INFINITY, ..Default::default() }, "magnetometer_noise"),
         (RoscopterSettings { gnss_position_noise: 0.0, ..Default::default() }, "gnss_position_noise"),
         (RoscopterSettings { gyroscope_bias_walk: f64::NAN, ..Default::default() }, "gyroscope_bias_walk"),
+        (RoscopterSettings { jerk: -1.0, ..Default::default() }, "jerk"),
+        (RoscopterSettings { angular_acceleration: f64::INFINITY, ..Default::default() }, "angular_acceleration"),
         (RoscopterSettings { barometer_bias_walk: -1.0, ..Default::default() }, "barometer_bias_walk"),
         (RoscopterSettings { gnss_horizontal_sigma: -1.0, ..Default::default() }, "gnss_horizontal_sigma"),
         (RoscopterSettings { gnss_vertical_sigma: f64::INFINITY, ..Default::default() }, "gnss_vertical_sigma"),

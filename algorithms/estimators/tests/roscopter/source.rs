@@ -196,6 +196,49 @@ pub fn swaying(start: Truth) -> Flight {
     })
 }
 
+/// Flying level along its front, `speed` m/s, as it starts.
+pub fn cruising(start: Truth, speed: f64) -> Flight {
+    let yaw = start.angles().z;
+    Flight::still(Truth { velocity: DVec3::new(yaw.cos(), yaw.sin(), 0.0) * speed, ..start })
+}
+
+/// Flying level along its front at `speed` m/s, and from 2 s easing over 2 s into turning right at
+/// `rate` rad/s, banked as a coordinated turn is, atan(speed·rate/g), so that the accelerometer
+/// reads level: its specific force is along the body's down. Its angles are set and its rates
+/// follow from them.
+pub fn turning(start: Truth, speed: f64, rate: f64) -> Flight {
+    let yaw = start.angles().z;
+    let start = Truth { velocity: DVec3::new(yaw.cos(), yaw.sin(), 0.0) * speed, ..start };
+    Flight::new(start, move |t| {
+        let x = ((t - 2.0) / 2.0).clamp(0.0, 1.0);
+        let (ease, easing) = (x * x * (3.0 - 2.0 * x), 3.0 * x * (1.0 - x));
+        // The yaw has turned by the rate times the time eased: 2·(x³ − x⁴/2) seconds over the
+        // two of easing, and a second for each after.
+        let eased = 2.0 * (x.powi(3) - x.powi(4) / 2.0) + (t - 4.0).max(0.0);
+        let (turn, turning) = (rate * ease, rate * easing);
+        let heading = yaw + rate * eased;
+        let lean = speed / GRAVITY;
+        let bank = (lean * turn).atan();
+        let banking = lean * turning / (1.0 + (lean * turn).powi(2));
+        let toward = DVec3::new(-heading.sin(), heading.cos(), 0.0) * speed * turn;
+        (toward, DVec3::new(banking, turn * bank.sin(), turn * bank.cos()))
+    })
+}
+
+/// From rest, from 2 s it eases over 2 s into accelerating every way, up to 2 m/s², and turning
+/// about every axis at up to 1.4 rad/s, the rates changing at up to 1.8 rad/s²: in waves of a
+/// few seconds, for no more than a minute, before its set rates tumble it.
+pub fn tossing(start: Truth) -> Flight {
+    Flight::new(start, |t| {
+        let x = ((t - 2.0) / 2.0).clamp(0.0, 1.0);
+        let ease = x * x * (3.0 - 2.0 * x);
+        let s = t - 2.0;
+        let acceleration = DVec3::new(2.0 * (1.1 * s).sin(), 1.5 * (0.9 * s + 1.0).sin(), -(1.3 * s).sin());
+        let rates = DVec3::new(0.9 * (2.0 * s).sin(), 0.9 * (1.7 * s + 1.0).sin(), 0.6 * (1.3 * s).sin());
+        (acceleration * ease, rates * ease)
+    })
+}
+
 /// Normal numbers from a seed: SplitMix64 for uniform ones, and the Box–Muller transform.
 pub struct Normal {
     state: u64,
@@ -541,11 +584,14 @@ pub struct Run {
     pub tick: u64,
     /// Whether the receiver gives fixes.
     pub fixes: bool,
+    /// Whether the IMU's readings reach the estimator. Lost, each is still the mean over its own
+    /// interval: the one after them is the mean over its own alone.
+    pub imu: bool,
 }
 
 impl Run {
     pub fn new(settings: RoscopterSettings, sensors: Sensors, flight: Flight, hz: u64) -> Self {
-        Self { estimator: Roscopter::new(settings).unwrap(), sensors, flight, hz, tick: 0, fixes: true }
+        Self { estimator: Roscopter::new(settings).unwrap(), sensors, flight, hz, tick: 0, fixes: true, imu: true }
     }
 
     /// The time of IMU reading `tick`.
@@ -579,7 +625,19 @@ impl Run {
         let (specific_force, rates) = self.flight.means();
         let reading = self.sensors.imu_of(truth.time, specific_force, rates);
         self.tick += 1;
+        if !self.imu {
+            return Ok(None);
+        }
         self.estimator.step(&reading)
+    }
+
+    /// Lose the IMU's next `readings` readings, while the other sensors read on.
+    pub fn lose_imu_readings(&mut self, readings: u64) {
+        self.imu = false;
+        for _ in 0..readings {
+            self.try_step().unwrap();
+        }
+        self.imu = true;
     }
 
     /// Fly on for `seconds`: the truth and the answer at each IMU reading.

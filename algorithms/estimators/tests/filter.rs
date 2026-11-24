@@ -13,7 +13,7 @@ fn still() -> ImuReading {
 
 /// No noise at all: a prediction moves the covariance by the motion alone.
 fn quiet() -> ProcessNoise {
-    ProcessNoise { states: State::zeros(), accelerometer: 0.0, gyroscope: 0.0 }
+    ProcessNoise { states: State::zeros(), accelerometer: 0.0, gyroscope: 0.0, jerk: 0.0, angular_acceleration: 0.0 }
 }
 
 /// ROScopter's noise at 400 Hz, as densities: each variance per step divided by 1/400 s.
@@ -23,6 +23,7 @@ fn roscopters() -> ProcessNoise {
         states: State::from_iterator(per_step.map(|variance| variance / 400.0)),
         accelerometer: 0.24525f64.powi(2) / 400.0,
         gyroscope: 0.13f64.to_radians().powi(2) / 400.0,
+        ..quiet()
     }
 }
 
@@ -273,6 +274,92 @@ fn a_filter_is_made_only_of_a_usable_state_and_a_positive_definite_covariance() 
     let mut steep = State::zeros();
     steep[PITCH] = -PITCH_LIMIT - 0.01;
     assert!(Filter::new(steep, Covariance::identity()).is_err());
+}
+
+/// No noise but a held reading's: the accelerometer's white noise of 0.01 m/s² per √Hz, whose
+/// reading at 400 Hz is off by 0.2 m/s², and a jerk of 20 m/s³.
+fn holding() -> ProcessNoise {
+    ProcessNoise { accelerometer: 1e-4, jerk: 400.0, ..quiet() }
+}
+
+/// Level, still and facing north, sure of everything to 1e-12, held for a gap at 400 Hz and
+/// stepped `steps` times.
+fn held_for(steps: usize) -> Filter {
+    let mut filter = Filter::new(State::zeros(), Covariance::identity() * 1e-12).unwrap();
+    filter.hold(&holding(), 400.0, 1.0 / 800.0);
+    for _ in 0..steps {
+        filter.predict(&still(), 1.0 / 400.0, &holding()).unwrap();
+    }
+    filter
+}
+
+#[test]
+fn a_reading_held_across_a_gap_brings_its_one_error_and_what_holding_it_misses() {
+    // A gap of 0.2 s, 80 steps of dt = 1/400 s, with the reading before it held: it stands for
+    // the middle of its interval, dt/2 before the gap. Its error e, the same at every step, moves
+    // the front velocity by e·0.2 s: a variance of 0.2²·R, with R = 0.01²·400 = 0.04 the
+    // reading's own. A specific force that changes at m from the reading's middle moves it by m
+    // times the sum over the steps of the time from there to each step's middle, (j + 1)·dt:
+    // dt²·80·81/2 = 0.02025 s², a variance of that squared times 20². North follows the velocity a
+    // step behind: e·dt²·80·79/2 = 0.01975 s² and m·dt³·79·80·81/6 = 1.3331e-3 s³.
+    //
+    // Held as white noise instead, a new error each step, the velocity's variance would be
+    // 0.2 s times the density squared, 2e-5: eighty times less than the error held, and nothing of
+    // the change.
+    let mut filter = held_for(80);
+    filter.release();
+    let (dt, r, m) = (1.0f64 / 400.0, 0.04, 400.0);
+    let (velocity, velocity_change) = (0.2, dt * dt * 80.0 * 81.0 / 2.0);
+    let (north, north_change) = (dt * dt * 80.0 * 79.0 / 2.0, dt.powi(3) * 79.0 * 80.0 * 81.0 / 6.0);
+    let covariance = filter.covariance();
+    let expect = |got: f64, want: f64| assert!((got - want).abs() < 1e-10 * (1.0 + want), "{got} against {want}");
+    expect(covariance[(3, 3)], velocity * velocity * r + velocity_change * velocity_change * m + 1e-12);
+    expect(covariance[(0, 0)], north * north * r + north_change * north_change * m + 1e-12);
+    expect(covariance[(0, 3)], north * velocity * r + north_change * velocity_change * m);
+    // The accelerometer errs on each axis alike, and the jerk is the same each way.
+    expect(covariance[(4, 4)], covariance[(3, 3)]);
+    expect(covariance[(5, 5)], covariance[(3, 3)]);
+    expect(covariance[(1, 1)], covariance[(0, 0)]);
+}
+
+#[test]
+fn a_correction_within_a_gap_takes_what_it_reads_out_of_what_the_held_reading_does() {
+    // Half way across the same gap the front velocity is read exactly: it is then known, and so
+    // is what the held reading's error and change had done to it. The second half moves it by
+    // e·0.1 s and m·dt²·(81·80 − 41·40)/2 = m·0.015125 s² more, of the same e and m, which a
+    // filter that knew nothing of the first half's would count again: 0.1547 m²/s², not 0.0919.
+    let mut filter = held_for(40);
+    let mut front = SMatrix::<f64, 1, 12>::zeros();
+    front[(0, 3)] = 1.0;
+    filter.correct(&one(0.0), &front, &variance(1e-12), 10.0).unwrap();
+    for _ in 0..40 {
+        filter.predict(&still(), 1.0 / 400.0, &holding()).unwrap();
+    }
+    filter.release();
+    let (dt, r, m) = (1.0f64 / 400.0, 0.04, 400.0);
+    let change = dt * dt * (81.0 * 80.0 - 41.0 * 40.0) / 2.0;
+    let velocity = 0.1 * 0.1 * r + change * change * m;
+    let got = filter.covariance()[(3, 3)];
+    assert!((got - velocity).abs() < 1e-9, "{got} against {velocity}");
+}
+
+#[test]
+fn a_velocity_taken_for_the_truth_within_a_gap_no_longer_holds_what_the_held_reading_did() {
+    // Half way across the same gap the velocity is taken for the truth, with a variance of 0.01
+    // each way: it no longer depends on the held reading's error or change, and the second half
+    // adds to it what it adds when read exactly, 0.0919 m²/s².
+    let mut filter = held_for(40);
+    let taken = SMatrix::<f64, 3, 3>::identity() * 0.01;
+    filter.replace(3, &Vector3::zeros(), &taken).unwrap();
+    for _ in 0..40 {
+        filter.predict(&still(), 1.0 / 400.0, &holding()).unwrap();
+    }
+    filter.release();
+    let (dt, r, m) = (1.0f64 / 400.0, 0.04, 400.0);
+    let change = dt * dt * (81.0 * 80.0 - 41.0 * 40.0) / 2.0;
+    let velocity = 0.01 + 0.1 * 0.1 * r + change * change * m;
+    let got = filter.covariance()[(3, 3)];
+    assert!((got - velocity).abs() < 1e-9, "{got} against {velocity}");
 }
 
 /// The covariance after a second at rest, from almost nothing, predicted at `hz`.

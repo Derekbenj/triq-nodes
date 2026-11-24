@@ -1,12 +1,12 @@
 //! When readings are put in: each at its own time, and what the time between IMU readings does.
-use crate::source::{Errors, Flight, Run, Sensors, Truth, answer, attitude};
+use crate::source::{Flight, Run, Sensors, Truth, answer, attitude, turning};
 use glam::DVec3;
 use nalgebra::Vector3;
 use std::f64::consts::PI;
 use triq_algorithm_estimators::corrections;
 use triq_algorithm_estimators::model::ImuReading;
 use triq_algorithm_estimators::{Roscopter, RoscopterSettings};
-use triq_message_types::Gnss;
+use triq_message_types::{Gnss, Imu};
 use triq_models::earth::Origin;
 
 fn standing() -> Truth {
@@ -144,38 +144,85 @@ fn time_going_back_starts_it_again_as_a_new_estimator() {
 
 #[test]
 fn a_gap_up_to_the_longest_is_predicted_through_and_a_longer_one_starts_it_again() {
-    // At 256 Hz, whose times are exact in binary. A gap of the longest, 1 s exactly, without IMU
-    // readings or anything else, and it goes on at once. Then one of 1 + 1/256 s, and it starts
-    // again, says why, and finds itself again once it has a hundred pressures from then, which at
-    // 128 Hz take 99/128 s.
-    let mut run =
-        Run::new(RoscopterSettings::default(), Sensors::exact(Origin::default()), Flight::still(standing()), 256);
-    run.fly(3.0);
-    run.tick += 255;
+    // A gap of the longest, 0.2 s, without IMU readings or anything else, and it goes on at once:
+    // the difference of two times that are each a number of 1/400 s is 0.2 but for rounding, and
+    // rounding is no gap. Then one of 0.2025 s, and it starts again, says why, and finds itself
+    // again once it has a hundred pressures from then, which at 100 Hz take 0.99 s.
+    let mut run = found();
+    run.tick += 79;
     let answer = run.step();
     assert!(answer.estimate.is_some() && answer.notes.is_empty(), "{:?}", answer.notes);
-    run.tick += 256;
+    run.tick += 80;
     let after = run.time(run.tick);
     let flown = run.fly(2.0);
     assert!(flown[0].1.estimate.is_none());
     assert!(flown[0].1.notes.iter().any(|note| note.contains("longest gap")), "{:?}", flown[0].1.notes);
     let first = flown.iter().position(|(_, answer)| answer.estimate.is_some()).unwrap();
-    assert!(flown[first].0.time >= after + 99.0 / 128.0, "{} after the gap at {after}", flown[first].0.time);
+    assert!(flown[first].0.time >= after + 0.99, "{} after the gap at {after}", flown[first].0.time);
 }
 
 #[test]
 fn a_gap_is_crossed_with_the_reading_before_it_held() {
-    // Still, read exactly, until 2.9975 s; then nothing until a reading of 3.2 s that feels
+    // Still, read exactly, until 2.9975 s; then nothing until a reading of 3.1 s that feels
     // 1 m/s² forward. The reading before the gap, still, is held across it, and the new one over
     // its own interval, 1/400 s, at the gap's end: the velocity gains 1 m/s² for 1/400 s, and
-    // nothing for the 0.2 s before. Taken for the whole gap, it would gain 0.2 m/s.
+    // nothing for the 0.1 s before. Taken for the whole gap, it would gain 0.1 m/s.
     let mut run = found();
-    let still = run.sensors.imu(&Truth { time: 3.2, ..standing() });
+    let still = run.sensors.imu(&Truth { time: 3.1, ..standing() });
     let mut forward = still;
     forward.acceleration[0] += 1.0;
     let estimate = answer(&mut run.estimator, &forward).estimate.unwrap();
     let gained = DVec3::from_array(estimate.velocity).length();
     assert!((gained - 1.0 / 400.0).abs() < 1e-6, "{gained} m/s");
+}
+
+#[test]
+fn a_gap_is_crossed_holding_the_reading_before_it_and_its_error_with_it() {
+    // A reading of 3 s, and the next of 3.1 s with nothing between: the filter is held from 3 s to
+    // the start of the new reading's own interval, 3.0975 s, in 39 steps of the usual 1/400 s, the
+    // held reading read at 400 Hz and standing for the middle of its interval, 1/800 s before the
+    // gap; then the new reading covers its own interval. A filter stepped so by hand is the
+    // estimator's.
+    let mut run = found();
+    let still = run.sensors.imu(&Truth { time: 3.0, ..standing() });
+    answer(&mut run.estimator, &still);
+    let mut twin = run.estimator.filter().unwrap().clone();
+    let noise = RoscopterSettings::default().process(run.estimator.anchor().unwrap().slope);
+    let mut forward = run.sensors.imu(&Truth { time: 3.1, ..standing() });
+    forward.acceleration[0] += 1.0;
+    answer(&mut run.estimator, &forward);
+    let reading = |imu: &Imu| ImuReading {
+        specific_force: Vector3::from(imu.acceleration),
+        rates: Vector3::from(imu.angular_rate),
+    };
+    twin.hold(&noise, 400.0, 1.0 / 800.0);
+    for _ in 0..39 {
+        twin.predict(&reading(&still), (3.1 - 1.0 / 400.0 - 3.0) / 39.0, &noise).unwrap();
+    }
+    twin.release();
+    twin.predict(&reading(&forward), 1.0 / 400.0, &noise).unwrap();
+    let filter = run.estimator.filter().unwrap();
+    assert!((filter.state() - twin.state()).amax() < 1e-12, "{}", filter.state() - twin.state());
+    let apart = (filter.covariance() - twin.covariance()).amax() / twin.covariance().amax();
+    assert!(apart < 1e-9, "{apart}");
+}
+
+#[test]
+fn a_gap_in_a_steady_turn_is_crossed_in_steps_of_the_usual_interval() {
+    // Turning at 1 rad/s at 5 m/s, read exactly, the IMU feels the same each reading: the reading
+    // held across a gap of 0.2 s misses nothing, and the estimate after it is as good as without
+    // the gap, 7e-7 m. The pressures that come in the gap cut it into pieces of 0.01 s; each taken
+    // in one step rather than in steps of the usual interval would leave what Heun's step leaves
+    // of an arc, v·r²·dt³/12, 4e-7 m a piece and 7e-6 m in all. No fix comes in the gap to put the
+    // position right.
+    let mut run =
+        Run::new(RoscopterSettings::default(), Sensors::exact(Origin::default()), turning(standing(), 5.0, 1.0), 400);
+    run.fly(8.0);
+    run.fixes = false;
+    run.lose_imu_readings(79);
+    let estimate = run.step().estimate.unwrap();
+    let off = (DVec3::from_array(estimate.position) - run.flight.truth.position).length();
+    assert!(off < 2e-6, "{off} m");
 }
 
 #[test]
@@ -187,54 +234,6 @@ fn a_reading_from_inside_a_gap_longer_than_the_longest_is_refused_as_it_starts_a
     run.estimator.barometer(&run.sensors.barometer(&Truth { time: 3.1, ..standing() }));
     run.tick = 1700;
     assert_eq!(run.step().status.rejected_barometer, 1);
-}
-
-#[test]
-fn a_fifth_of_a_second_without_the_imu_at_5_m_s_is_predicted_through() {
-    // Flying north at 5 m/s with sensors as noisy as the settings say, and the filter's error taken
-    // against where the receiver and the barometer put it, as its covariance is. At 10 s the IMU's readings
-    // stop for 0.2 s while the others go on; they are held, and put in at their times when it
-    // comes again, the filter predicted to each with the last IMU reading held.
-    //
-    // Holding one reading for 0.2 s holds its error too: 0.2 m/s² for the accelerometer and
-    // 0.0226 rad/s for the gyroscope, one deviation at 400 Hz. Four of them, over the gap, are
-    // 0.16 m/s and 0.018 rad, and half the first times 0.2 s is 0.016 m: the estimate comes again
-    // at once, within that of the truth besides four of the deviations it had before, and no fix
-    // is refused, after or within the gap.
-    let settings = RoscopterSettings::default();
-    let errors = Errors::as_settings_say(&settings, 400.0);
-    let cruising = Truth { velocity: DVec3::new(5.0, 0.0, 0.0), ..standing() };
-    let mut run = Run::new(settings, Sensors::noisy(Origin::default(), errors, 7), Flight::still(cruising), 400);
-    run.fly(10.0);
-    let before = run.estimator.filter().unwrap().covariance().diagonal();
-    for tick in 4000..4080u64 {
-        run.flight.to(run.time(tick));
-        let truth = run.flight.truth;
-        if tick % 8 == 0 {
-            let reading = run.sensors.magnetometer(&truth);
-            run.estimator.magnetometer(&reading);
-        }
-        if tick % 4 == 0 {
-            let reading = run.sensors.barometer(&truth);
-            run.estimator.barometer(&reading);
-        }
-        if tick % 40 == 0 {
-            let reading = run.sensors.gnss(&truth);
-            run.estimator.gnss(&reading);
-        }
-    }
-    run.tick = 4080;
-    let answer = run.step();
-    assert!(answer.estimate.is_some() && answer.notes.is_empty(), "{:?}", answer.notes);
-    let error = run.own_error();
-    let deviation = |state: usize| 4.0 * before[state].sqrt();
-    for state in 0..3 {
-        assert!(error[state].abs() < 0.016 + deviation(state), "position {state}: {}", error[state]);
-        assert!(error[3 + state].abs() < 0.16 + deviation(3 + state), "velocity {state}: {}", error[3 + state]);
-        assert!(error[6 + state].abs() < 0.018 + deviation(6 + state), "angle {state}: {}", error[6 + state]);
-    }
-    let flown = run.fly(5.0);
-    assert_eq!(flown.last().unwrap().1.status.rejected_gnss, 0);
 }
 
 #[test]

@@ -1,10 +1,11 @@
 //! Whether the estimator is as sure as it says: its errors against the covariance it reports, and
 //! the filter's own against the sensors' own accounts, averaged over sixteen runs with different
 //! errors, on sensors with white noise alone and on sensors made as this workspace's are.
-use crate::source::{Errors, Flight, Run, Sensors, Truth, attitude, manoeuvring, swaying};
+use crate::source::{Errors, Flight, Run, Sensors, Truth, attitude, cruising, manoeuvring, swaying, tossing, turning};
 use glam::DVec3;
 use std::sync::OnceLock;
-use triq_algorithm_estimators::RoscopterSettings;
+use triq_algorithm_estimators::{Answer, RoscopterSettings};
+use triq_message_types::EstimatorStatus;
 use triq_models::earth::Origin;
 
 fn standing() -> Truth {
@@ -48,7 +49,7 @@ fn for_white_sensors() -> RoscopterSettings {
 /// say.
 #[derive(Clone, Copy)]
 struct Trial {
-    flight: fn(Truth) -> Flight,
+    flight: Flying,
     /// The IMU's rate.
     hz: u64,
     /// When the receiver stops, if it does.
@@ -56,7 +57,7 @@ struct Trial {
 }
 
 impl Trial {
-    fn at(flight: fn(Truth) -> Flight) -> Self {
+    fn at(flight: Flying) -> Self {
         Self { flight, hz: 400, fixes_stop: None }
     }
 }
@@ -225,5 +226,98 @@ fn on_this_workspaces_sensors_down_is_as_sure_as_it_reports_for_ten_minutes() {
     let measured = on_this_workspaces_sensors();
     for (time, nees) in measured.times.iter().zip(&measured.down) {
         assert!(ONE_STATE_BAND.0 < *nees && *nees < ONE_STATE_BAND.1, "at {time} s down's mean NEES is {nees}");
+    }
+}
+
+/// A flight from where it starts.
+type Flying = fn(Truth) -> Flight;
+
+/// Flights to lose the IMU's readings in: hovering; cruising at 5 m/s; turning at 1 rad/s, banked
+/// 27°; and tossing, turning at up to 1.4 rad/s every way.
+const FLIGHTS: [(&str, Flying); 4] = [
+    ("hovering", Flight::still),
+    ("cruising", |start| cruising(start, 5.0)),
+    ("turning", |start| turning(start, 5.0, 1.0)),
+    ("tossing", tossing),
+];
+
+/// What sixteen runs on white sensors make of a gap: flying `flight`, the IMU's readings are lost
+/// after the one of 5 s, `lost` of them at 400 Hz, while the others read on. The mean NEES at the
+/// reading after the gap, if there is an estimate then; and each run's answers, from the one before
+/// the gap to three seconds after it.
+fn across_a_gap(flight: Flying, lost: u64) -> (Option<f64>, Vec<Vec<Answer>>) {
+    let runs: Vec<(Option<f64>, Vec<Answer>)> = std::thread::scope(|scope| {
+        let threads: Vec<_> = (0..16)
+            .map(|seed| {
+                scope.spawn(move || {
+                    let settings = for_white_sensors();
+                    let errors = Errors::as_settings_say(&settings, 400.0);
+                    let sensors = Sensors::noisy(Origin::default(), errors, seed + 1);
+                    let mut run = Run::new(settings, sensors, flight(standing()), 400);
+                    let before = run.fly(5.0025).pop().unwrap().1;
+                    run.lose_imu_readings(lost);
+                    let after = run.step();
+                    let nees = after.estimate.map(|_| run.nees());
+                    let answers = [before, after].into_iter().chain(run.fly(3.0).into_iter().map(|(_, answer)| answer));
+                    (nees, answers.collect())
+                })
+            })
+            .collect();
+        threads.into_iter().map(|thread| thread.join().unwrap()).collect()
+    });
+    let nees: Option<Vec<f64>> = runs.iter().map(|(nees, _)| *nees).collect();
+    (nees.map(|nees| nees.iter().sum::<f64>() / 16.0), runs.into_iter().map(|(_, answers)| answers).collect())
+}
+
+#[test]
+fn across_a_gap_up_to_the_longest_it_is_no_surer_than_it_should_be_and_refuses_nothing() {
+    // Gaps of 0.05 s, 0.1975 s and the longest, 0.2 s, between two IMU readings. The held
+    // reading's error is one for the whole gap, and the hold misses what the vehicle does in it:
+    // at the reading after the gap the mean NEES is in the band, or below it where the jerk and
+    // the angular acceleration it allows are more than the flight's. Nothing is refused, in the
+    // gap or after it, and nothing is taken for the truth.
+    for (name, flight) in FLIGHTS {
+        for lost in [19, 78, 79] {
+            let gap = f64::from(lost as u32 + 1) / 400.0;
+            let (nees, runs) = across_a_gap(flight, lost);
+            let nees = nees.unwrap_or_else(|| panic!("{name}: no estimate after a gap of {gap} s"));
+            assert!(nees < BAND.1, "{name}: after a gap of {gap} s the mean NEES is {nees}");
+            for answers in runs {
+                let (before, rest) = answers.split_first().unwrap();
+                for answer in rest {
+                    assert!(
+                        answer.estimate.is_some() && answer.notes.is_empty(),
+                        "{name}, {gap} s: {:?}",
+                        answer.notes
+                    );
+                    let (status, then) = (&answer.status, &before.status);
+                    let counts = |status: &EstimatorStatus| {
+                        (status.rejected_gnss, status.rejected_barometer, status.rejected_magnetometer)
+                    };
+                    assert_eq!(counts(status), counts(then), "{name}, {gap} s, at {} s", status.time);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_gap_just_over_the_longest_starts_it_again_and_it_finds_itself_refusing_nothing_after() {
+    // 0.2025 s between two IMU readings: the reading after starts the estimator again, and says
+    // so. The readings of the others in the gap are older than where it starts again, and are
+    // refused; from then on none is, and it finds itself again with the hundredth pressure.
+    for (name, flight) in FLIGHTS {
+        let (nees, runs) = across_a_gap(flight, 80);
+        assert!(nees.is_none(), "{name}");
+        for answers in runs {
+            let after = &answers[1];
+            assert!(after.notes.iter().any(|note| note.contains("longest gap")), "{name}: {:?}", after.notes);
+            let found = answers.iter().skip(2).position(|answer| answer.estimate.is_some());
+            assert!(found.is_some_and(|found| found < 440), "{name}: found again {found:?} readings after");
+            for answer in &answers[2..] {
+                assert!(answer.notes.is_empty(), "{name}: {:?}", answer.notes);
+                assert_eq!(answer.status.rejected_gnss, after.status.rejected_gnss, "{name}");
+            }
+        }
     }
 }
