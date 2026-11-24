@@ -439,31 +439,32 @@ fn assert_close(actual: DVec2, expected: [f64; 2]) {
 
 #[test]
 fn let_go_of_the_left_stick_it_asks_for_a_velocity_toward_a_place_ahead_of_it() {
-    // Flown forward, at (3, −4) going (3, 1.5) m/s when let go: the place is 4/3 s of that on, at
-    // (7, −2), and what it asks is 3·((7, −2) − ((3, −4) + (3, 1.5))) = (3, 1.5), the velocity it
-    // has: nothing jumps.
+    // Flown forward, at (3, −4) going (1.5, 0.75) m/s when let go: the place is 4/3 s of that on,
+    // at (5, −3), and what it asks is 3·((5, −3) − ((3, −4) + (1.5, 0.75))) = (1.5, 0.75), the
+    // velocity it has: nothing jumps.
     let mut pilot = Pilot::new(settings()).unwrap();
     pilot.hear(XboxState { left_y: LEAST, ..pad() });
-    pilot.answer(&going([3.0, -4.0], [3.0, 1.5], 1.0)).unwrap();
+    pilot.answer(&going([3.0, -4.0], [1.5, 0.75], 1.0)).unwrap();
     pilot.hear(pad());
-    assert_close(level(pilot.answer(&going([3.0, -4.0], [3.0, 1.5], 1.0625)).unwrap().unwrap().values), [3.0, 1.5]);
-    // Then, wherever the vehicle is: at (6, −2.5) going (0.5, 0), toward the place from 6.5 m on,
-    // 3·(0.5, 0.5); at rest on the place, nothing; going past it, back.
-    assert_close(would_ask(&pilot, going([6.0, -2.5], [0.5, 0.0], 1.125)), [1.5, 1.5]);
-    assert_close(would_ask(&pilot, going([7.0, -2.0], [0.0, 0.0], 1.125)), [0.0, 0.0]);
-    assert_close(would_ask(&pilot, going([7.2, -2.0], [0.1, 0.0], 1.125)), [-0.9, 0.0]);
+    let let_go = pilot.answer(&going([3.0, -4.0], [1.5, 0.75], 1.0625)).unwrap().unwrap().values;
+    assert_close(level(let_go), [1.5, 0.75]);
+    // Then, wherever the vehicle is: at (4, −3) going (0.5, 0), toward the place from 4.5 m on,
+    // 3·(0.5, 0); at rest on the place, nothing; going past it, back.
+    assert_close(would_ask(&pilot, going([4.0, -3.0], [0.5, 0.0], 1.125)), [1.5, 0.0]);
+    assert_close(would_ask(&pilot, going([5.0, -3.0], [0.0, 0.0], 1.125)), [0.0, 0.0]);
+    assert_close(would_ask(&pilot, going([5.2, -3.0], [0.1, 0.0], 1.125)), [-0.9, 0.0]);
     // The turn and the triggers go on working meanwhile, and the place stays.
     pilot.hear(XboxState { right_x: FULL, right_trigger: FULL, ..pad() });
-    let values = pilot.answer(&going([7.0, -2.0], [0.0, 0.0], 1.125)).unwrap().unwrap().values;
+    let values = pilot.answer(&going([5.0, -3.0], [0.0, 0.0], 1.125)).unwrap().unwrap().values;
     assert_close(level(values), [0.0, 0.0]);
     assert_eq!((values[2], values[3]), (-7.0 - 1.5 / 16.0, 0.8));
-    let values = pilot.answer(&going([7.0, -2.0], [0.0, 0.0], 1.1875)).unwrap().unwrap().values;
+    let values = pilot.answer(&going([5.0, -3.0], [0.0, 0.0], 1.1875)).unwrap().unwrap().values;
     assert_close(level(values), [0.0, 0.0]);
     assert_eq!(values[2], -7.0 - 3.0 / 16.0);
     // Moved again, the stick is flown; let go again, a new place is taken from there: going
     // 1.5 m/s east from (8, 0), (8, 2).
     pilot.hear(XboxState { left_x: FULL, ..pad() });
-    assert_close(level(pilot.answer(&going([7.0, -2.0], [0.0, 0.0], 1.25)).unwrap().unwrap().values), [0.0, 2.0]);
+    assert_close(level(pilot.answer(&going([5.0, -3.0], [0.0, 0.0], 1.25)).unwrap().unwrap().values), [0.0, 2.0]);
     pilot.hear(pad());
     pilot.answer(&going([8.0, 0.0], [0.0, 1.5], 1.3125)).unwrap();
     assert_close(would_ask(&pilot, going([8.0, 2.0], [0.0, 0.0], 1.375)), [0.0, 0.0]);
@@ -499,19 +500,19 @@ fn a_controller_lost_in_flight_stops_the_vehicle_as_if_let_go() {
     for lost in [Some(XboxState::default()), None] {
         let mut pilot = Pilot::new(settings()).unwrap();
         pilot.hear(XboxState { left_y: LEAST, ..pad() });
-        pilot.answer(&going([0.0, 0.0], [2.0, 0.0], 1.0)).unwrap();
+        pilot.answer(&going([0.0, 0.0], [1.5, 0.0], 1.0)).unwrap();
         if let Some(state) = lost {
             pilot.hear(state);
         }
         // Lost by its age at 1.3125 s, by its word at once.
         for n in 1..=5 {
-            pilot.answer(&going([0.125 * f64::from(n), 0.0], [2.0, 0.0], 1.0 + f64::from(n) / 16.0)).unwrap();
+            pilot.answer(&going([0.09375 * f64::from(n), 0.0], [1.5, 0.0], 1.0 + f64::from(n) / 16.0)).unwrap();
         }
-        let values = pilot.answer(&going([0.75, 0.0], [1.0, 0.0], 1.375)).unwrap().unwrap().values;
-        // Taken by 1.3125 s at the latest, at 0.625 m going 2 m/s: 0.625 + 8/3 m. From 0.75 m going
-        // 1 m/s, 3·(0.625 + 8/3 − 1.75); taken at once, at 0.125 m: 3·(0.125 + 8/3 − 1.75).
-        let place = if lost.is_some() { 0.125 } else { 0.625 } + 2.0 * 4.0 / 3.0;
-        assert!((values[0] - 3.0 * (place - 1.75)).abs() < 1e-12, "lost as {lost:?}: {values:?}");
+        let values = pilot.answer(&going([1.5, 0.0], [0.5, 0.0], 1.375)).unwrap().unwrap().values;
+        // Taken at once, at 0.09375 m going 1.5 m/s: the place is 2 m on from there. Taken by its
+        // age at 1.3125 s, at 0.46875 m. From 1.5 m going 0.5 m/s, 3·(place − 2).
+        let place = if lost.is_some() { 0.09375 } else { 0.46875 } + 1.5 * 4.0 / 3.0;
+        assert!((values[0] - 3.0 * (place - 2.0)).abs() < 1e-12, "lost as {lost:?}: {values:?}");
     }
 }
 
