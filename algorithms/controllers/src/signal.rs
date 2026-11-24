@@ -13,7 +13,9 @@
 //! - sine: (1 − cos 2πφ)/2.
 //!
 //! Each starts at its default, and an edge belongs to what comes after it. Its time is the
-//! estimates': φ is the fraction of the seconds since its first estimate, times the frequency.
+//! estimates': φ is the fraction of the periods since its first estimate, or, where they are more
+//! than any f64, what the seconds leave over whole periods. A signal is sampled at the estimates'
+//! times, so one faster than half their rate aliases: nothing here knows their rate.
 mod node;
 
 pub use node::{SignalNode, SignalPorts};
@@ -111,7 +113,8 @@ impl SignalGenerator {
     /// The command for an estimate of `time`, with that time: none for an estimate of the same
     /// moment as the last. The first estimate, and time that goes back (the world started again),
     /// start the signal; a gap changes nothing, the signal is where its time says. A time that is
-    /// not a number is refused, and changes nothing.
+    /// not a number, or so far from the start that the seconds between are none, is refused, and
+    /// changes nothing.
     pub fn answer(&mut self, time: f64) -> Result<Option<ControlCommand>, String> {
         if !time.is_finite() {
             return Err(format!("an estimate's time is {time}: it must be a number"));
@@ -123,8 +126,16 @@ impl SignalGenerator {
             (Some(start), Some(last)) if time > last => start,
             _ => time,
         };
+        let elapsed = time - start;
+        if !elapsed.is_finite() {
+            return Err(format!("an estimate's time is {time}, and the signal started at {start}: too far apart"));
+        }
         let SignalSettings { mode, value, waveform, defaults, magnitude, frequency } = self.settings;
-        let phase = ((time - start) * frequency).fract();
+        // The periods since the start, and the share of one left over. Where they are more than any
+        // f64, the share is what the seconds leave over whole periods, which is never more than one.
+        let periods = elapsed * frequency;
+        let phase =
+            if periods.is_finite() { periods.fract() } else { ((elapsed % (1.0 / frequency)) * frequency).fract() };
         let share = match waveform {
             Waveform::Step => 1.0,
             Waveform::Square => {

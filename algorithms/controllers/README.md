@@ -365,7 +365,11 @@ from 0 to less than 1, the signal is `magnitude` times:
 | `sine` | (1 − cos 2πφ)/2 | ½, 1, ½ | none |
 
 Each periodic one starts at its default. Its time is the estimates': φ is the fraction of
-`frequency` times the seconds since its first estimate. It answers every estimate, the first too.
+`frequency` times the seconds since its first estimate, or, where that is more than any f64, what
+the seconds leave over whole periods, as a share of one. It answers every estimate, the first too. It is a signal sampled at the estimates' times, so
+one faster than half their rate aliases, and nothing refuses it, as the node does not know their
+rate: 400 Hz on estimates at 400 Hz sends the default throughout, and 399 Hz a 1 Hz sawtooth running
+backwards.
 Time that goes back (the world started again) starts the signal again; a gap changes nothing, as
 the signal is where its time says. An estimate of the same moment as the last is passed over; one
 whose time is not a number is refused, reported, and changes nothing. New settings start the signal
@@ -1004,14 +1008,19 @@ ROScopter's square is −1 then +1 about the centre, by `int(2ft) % 2`: low for 
 high from exactly the half, low again from exactly the end. Its sawtooth is the centre plus twice the
 amplitude times the fraction less a half: the default plus the magnitude times the fraction, which
 drops back at the period's end and never sends its top. Its triangle rises from the default to the
-top at the half; its sine is −cos, from the default too. flightstack agrees, from a phase it carries
-(`signals.rs:179-185`). Each is pinned here at a quarter, a half and three quarters of its period,
+top at the half; its sine is −cos, from the default too. flightstack's formulas agree
+(`signals.rs:179-185`), but it carries its phase from sample to sample, adding each step's share of a
+period, and at 400 Hz the sums' rounding lands the square's and the sawtooth's edges a sample late. Each is pinned here at a quarter, a half and three quarters of its period,
 and a 256th of a second either side of each edge, at times binary fractions hold exactly.
 
 **Its clock.** ROScopter's runs on the wall clock, at a publishing rate, less the time paused; here
 it is the estimates', and each estimate is answered. Its `int` of 2ft overflows after 2³¹ half
 periods, and flightstack carries the phase to avoid it; here φ is the fraction of ft in f64, which
-holds to 4·10⁻⁹ of a period after a year at 1 Hz, as finely as the estimates' time itself.
+holds to 4·10⁻⁹ of a period after a year at 1 Hz, as finely as the estimates' time itself. Where ft
+is more than any f64, as at 10³⁰⁸ Hz after 2 s, it is t mod (1/f) times f, never more than 1;
+t mod (1/f) is not used throughout because 1/f is seldom exact, and edges at whole periods would
+then fall either side as rounding goes. A time so far from the start that the seconds between are
+no number is refused.
 
 **A frequency of 0.** ROScopter logs an error and keeps the frequency it had (`:436-441`), which is
 0 if it never had one: the signal then sits at its default, and a single period never ends.
