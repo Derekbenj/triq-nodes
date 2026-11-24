@@ -11,6 +11,7 @@ use rapier3d_f64::prelude::{
     RigidBodyBuilder, RigidBodyHandle, RigidBodyType, SharedShape, SpringCoefficients,
 };
 use std::collections::BTreeMap;
+use std::f64::consts::TAU;
 use triq_models::mount::{self, Mount};
 use triq_models::{Actuation, Blueprint, Freedom, Motion, Shape, Wrench};
 
@@ -272,6 +273,7 @@ impl World {
         self.rapier.step();
         self.steps += 1;
         let quarantined = self.rapier.quarantine().bodies().to_vec();
+        let substeps = self.rapier.integration_parameters.num_solver_iterations;
         let mut gone = Vec::new();
         for (handle, kept) in &mut self.bodies {
             let rigid = &mut self.rapier.bodies[kept.rapier];
@@ -284,8 +286,11 @@ impl World {
             let (velocity, turning, turn) = (rigid.linvel(), rigid.angvel(), *rigid.rotation());
             // Its rates are the turn it made over the step, about its own axes, over the step's
             // time: turning at them for the step takes it from where it faced to where it faces.
-            // rapier's turning at the step's end is not that (see the README).
-            let turned = rotation_vector(kept.attitude.inverse() * turn);
+            // rapier's turning at the step's end is not that (see the README). An attitude says
+            // where a turn ends, not how many times round it went: the turn is taken the way round
+            // nearest the one rapier makes over a step at the turning the body ends with.
+            let rapiers_turn = turn_in_a_step(turn.inverse() * turning, self.dt, substeps);
+            let turned = rotation_vector(kept.attitude.inverse() * turn, rapiers_turn);
             let rates = turned / self.dt;
             // The change of its velocity over the step is its mean acceleration over it, along
             // the world's axes, whatever made it: a push, or the ground stopping it. An
@@ -294,9 +299,10 @@ impl World {
             // axes it turned through, to second order in the turn (see the README).
             let halfway = kept.attitude * DQuat::from_scaled_axis(turned / 2.0);
             let specific_force = halfway.inverse() * ((velocity - kept.velocity) / self.dt - self.rapier.gravity);
-            // Its turning along its own axes is R⁻¹ω. Its axes turn about ω itself, which leaves
-            // ω along them as it is, so that changes only as ω does: R⁻¹ω̇.
-            let angular_acceleration = turn.inverse() * ((turning - kept.turning) / self.dt);
+            // Its turning along its own axes is R⁻¹ω, and its spin-up is the mean over the step of
+            // how fast that grows: its change over the step. R₁⁻¹(ω₁ − ω₀) is that only to first
+            // order, as the body turns under ω₀ (see the README).
+            let angular_acceleration = (turn.inverse() * turning - kept.attitude.inverse() * kept.turning) / self.dt;
             let numbers = [rigid.translation(), velocity, turning, rates, specific_force, angular_acceleration];
             // rapier itself holds a body whose motion stopped being a number where it last was.
             if quarantined.contains(&kept.rapier) || !turn.is_finite() || !numbers.iter().all(|v| v.is_finite()) {
@@ -326,16 +332,20 @@ impl World {
         })
     }
 
-    /// How fast a body's turning grew over the last step, about its own axes.
+    /// How fast a body's turning about its own axes grew over the last step: the mean over it.
     pub fn angular_acceleration(&self, body: Handle) -> Option<DVec3> {
         self.bodies.get(&body).map(|kept| kept.angular_acceleration)
     }
 
     /// How a place fixed to a body moves: `mount::at` of the body's motion and its angular
-    /// acceleration. `None` for a body that is not in the world.
+    /// acceleration, but for its velocity. That is of the moment, as the body's is, and so turns
+    /// at the body's turning at the step's end, where the body's rates are the mean over the step.
+    /// `None` for a body that is not in the world.
     pub fn mount(&self, body: Handle, place: &Mount) -> Option<Motion> {
         let kept = self.bodies.get(&body)?;
-        Some(mount::at(place, &self.motion(body)?, kept.angular_acceleration))
+        let motion = self.motion(body)?;
+        let swinging = kept.turning.cross(motion.attitude * DVec3::from_array(place.position));
+        Some(Motion { velocity: motion.velocity + swinging, ..mount::at(place, &motion, kept.angular_acceleration) })
     }
 
     /// Whether `body`, put at `pose`, would be inside another body.
@@ -412,15 +422,27 @@ fn gravity_scale(blueprint: &Blueprint) -> f64 {
     if blueprint.weightless { 0.0 } else { 1.0 }
 }
 
-/// The axis `turn` turns about times the angle it turns by, the shorter way round: at most half
-/// a turn. glam's `to_scaled_axis` goes the longer way round when w is negative, and takes a
-/// turn of under 2 · 10⁻⁸ rad for none.
-fn rotation_vector(turn: DQuat) -> DVec3 {
+/// The axis `turn` turns about times the angle it turns by, the way round nearest `near`: the
+/// shorter way, and as many whole turns more about its axis as bring it nearest. glam's
+/// `to_scaled_axis` goes the longer way round when w is negative, and takes a turn of under
+/// 2 · 10⁻⁸ rad for none.
+fn rotation_vector(turn: DQuat, near: DVec3) -> DVec3 {
     // q and −q are the same turn, and the one whose w is not negative goes the shorter way.
     let turn = if turn.w < 0.0 { -turn } else { turn };
-    // Its x, y and z are the axis times the sine of half the angle, and w is the cosine.
+    // Its x, y and z are the axis times the sine of half the angle, and w is the cosine. A turn
+    // of nothing has no axis of its own: whole turns are counted about the one `near` is about.
     let sine = turn.xyz().length();
-    if sine == 0.0 { DVec3::ZERO } else { turn.xyz() * (2.0 * sine.atan2(turn.w) / sine) }
+    let angle = 2.0 * sine.atan2(turn.w);
+    let axis = if sine == 0.0 { near.normalize_or_zero() } else { turn.xyz() / sine };
+    let whole_turns = ((axis.dot(near) - angle) / TAU).round();
+    axis * (angle + whole_turns * TAU)
+}
+
+/// The turn rapier makes over a step of `dt` in `substeps`, of a body turning at `turning` about
+/// its own axes: by 2 atan(|ω| h / 2) about ω in each substep of h, which is less than half a turn.
+fn turn_in_a_step(turning: DVec3, dt: f64, substeps: usize) -> DVec3 {
+    let substeps = substeps as f64;
+    turning.normalize_or_zero() * (2.0 * substeps * (turning.length() * dt / substeps / 2.0).atan())
 }
 
 /// What a body of `shape` collides as.
