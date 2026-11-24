@@ -7,9 +7,10 @@ pub use node::{PlannerNode, PlannerPorts};
 use serde::{Deserialize, Serialize};
 use triq_message_types::{Mission, Waypoint};
 
-/// The most waypoints a mission may have. triq declares no most for a list: a list output starts
-/// with room for 1024 and grows by powers of two when a longer one is sent, and growing makes
-/// new shared memory that each listener must open. A mission longer than this is refused.
+/// The most waypoints a mission may have: a choice. triq declares no most for a list, and
+/// delivered 4096 when its review tried: a list output starts with room for 1024 and grows by powers of two
+/// when a longer one is sent, and growing makes new shared memory that each listener must open. A
+/// mission longer than this is refused, so that the output never grows.
 pub const MOST_WAYPOINTS: usize = 1024;
 
 /// A planner's settings, which are its mission.

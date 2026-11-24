@@ -38,15 +38,18 @@ waypoint that cannot be flown is refused by its place in the list, as a path man
 it: `waypoints[1].speed is 0: it must be a finite number more than zero`. Refused settings leave
 the old mission as it was.
 
-**At most 1024 waypoints** (`MOST_WAYPOINTS`). triq declares no most for a list: an output of
-one, as `Output<[Waypoint], Mission>` is, starts with room for 1024 and grows by powers of two
-when a longer list is sent or loaned (`Output::loan(len)`), and growing makes new shared memory
-that each listener must open. No `#[port(...)]` option sets a length. A mission longer than 1024
-is refused, so that the output never grows.
+**At most 1024 waypoints** (`MOST_WAYPOINTS`), a choice. triq declares no most for a list, and
+delivered 4096 when the review tried: an output of one, as `Output<[Waypoint], Mission>` is,
+starts with room for 1024 and grows by powers of two when a longer list is sent or loaned
+(`Output::loan(len)`), and growing makes new shared memory that each listener must open. No
+`#[port(...)]` option sets a length. A mission longer than 1024 is refused, so that the output
+never grows.
 
 **Its revision counts the changes to its settings**, from 0 when it is made. Settings that make
-the same mission again are not a change: a path manager takes the same revision as the same
-mission, and goes on flying it as it was.
+the same mission again are not a change: a path manager takes the same revision, repeat and
+waypoints as the same mission, and goes on flying it as it was. A planner that starts again
+counts from 0 again; a manager hears its mission as a new one if its waypoints or its repeat are
+not the ones it flies.
 
 **It sends once a second**, the same revision again and again, so that a path manager that
 starts late, or starts again after its world did, hears it. New settings go out at the next

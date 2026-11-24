@@ -13,7 +13,9 @@ fn main() -> triq::Result {
     println!("  triq connect <world>/<body>/state {name}/manager/estimate");
     println!("  triq connect <planner>/mission {name}/manager/mission");
     println!("  triq connect {name}/manager/trajectory <follower>/trajectory");
-    println!("  triq set {name}/manager '{{\"action\": \"land\"}}'");
+    println!("  triq set {name}/manager '{{\"profile\": \"spline\", \"action\": \"land\"}}'");
+    println!("Settings are replaced whole: a change says every setting that is not its default.");
+    println!("Every settings message that says go_on goes on again.");
     rt.wait();
     Ok(())
 }

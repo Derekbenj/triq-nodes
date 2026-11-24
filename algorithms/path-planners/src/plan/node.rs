@@ -1,6 +1,6 @@
 //! The plan as a node: it hears nothing, and sends its mission once a second, so that a path
-//! manager that starts late, or starts again, hears it. A manager takes the same revision again
-//! as the same mission, so this changes nothing for one that is flying it.
+//! manager that starts late, or starts again, hears it. A manager takes the same revision, repeat
+//! and waypoints as the same mission, so this changes nothing for one that is flying it.
 use super::{Plan, PlannerSettings};
 use std::time::Duration;
 use triq::prelude::*;
