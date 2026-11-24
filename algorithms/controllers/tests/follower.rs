@@ -21,6 +21,7 @@ fn settings() -> FollowerSettings {
         yaw: OFF,
         descent_window: 3.0,
         min_lift: 0.4,
+        induced_drag: 0.0,
         timeout: 0.5,
     }
 }
@@ -449,4 +450,76 @@ fn while_the_least_lift_holds_the_force_does_not_change_upward() {
     let [roll, _, yaw_rate, thrust] = asked(t);
     assert!(roll.abs() > 0.1 && (thrust - 8.0).abs() < 1e-12, "roll {roll}, thrust {thrust}");
     assert!((yaw_rate - turning.x_axis.y).abs() < 1e-8, "{yaw_rate}, not {}", turning.x_axis.y);
+}
+
+/// The same vehicle, whose rotors drag 0.05 s/m: c = 0.05·10 = 0.5 m/s² per m/s near hover.
+fn dragged() -> FollowerSettings {
+    FollowerSettings { induced_drag: 0.05, ..settings() }
+}
+
+#[test]
+fn at_a_steady_velocity_the_acceleration_to_make_leans_into_the_wind_by_the_drag_over_the_mass() {
+    // On a trajectory going steadily at 2 m/s north, 1 west and 0.5 down, on it and level. The
+    // rotors' drag across their discs is the thrust, about the weight, times 0.05 s/m times the
+    // level speed: 20 N·0.05·(2, −1) = (2, −1) N, over 2 kg 1 and 0.5 m/s² back. To hold the
+    // speed the thrust makes as much forward: the force per unit of mass is (1, −0.5, −10), so it
+    // pitches forward by atan(1/10) and rolls left by the atan of 0.5 over the rest, √101. Going
+    // down drags nothing across the discs, and asks nothing; the thrust holds the weight up.
+    let going = Trajectory { velocity: [2.0, -1.0, 0.5], ..hold([1.0, 2.0, -3.0], 0.0) };
+    let motion = Motion { velocity: going.velocity, ..hovering(going.position, 0.0) };
+    let values = step(dragged(), &motion, &going);
+    assert_near(values, [(-0.5f64).atan2(101f64.sqrt()), (-1.0f64).atan2(10.0), 0.0, 20.0], 1e-12);
+    // With none, it asks for nothing, as before.
+    assert_eq!(step(settings(), &motion, &going), [0.0, 0.0, 0.0, 20.0]);
+    // Facing east, north is to its left and west behind it: for the same force it rolls left by
+    // the atan of 1 over √100.25 and pitches back by atan(0.5/10).
+    let east = Motion { attitude: DQuat::from_rotation_z(FRAC_PI_2).to_array(), ..motion };
+    let values = step(dragged(), &east, &Trajectory { yaw: FRAC_PI_2, ..going });
+    assert_near(values, [(-1f64).atan2(0.5f64.hypot(10.0)), 0.5f64.atan2(10.0), 0.0, 20.0], 1e-12);
+}
+
+#[test]
+fn with_drag_the_yaw_rate_asked_is_still_how_fast_the_attitude_asked_turns() {
+    // The drag fed forward changes as the velocity does, by c times the acceleration, and that is
+    // fed forward too: so the pitch asked turns as the trajectory's jerk and c times its level
+    // acceleration say. Along a trajectory whose velocity, acceleration and jerk are each the
+    // derivative of the one before, rolling, with its heading turning right at 0.8 rad/s, the
+    // yaw rate asked is checked against the turn about its own down of the attitudes asked either
+    // side, as above. Without c times the acceleration, it is off by some 0.1 rad/s.
+    let heading = |t: f64| 0.3 + 0.8 * t;
+    let trajectory = |t: f64| Trajectory {
+        velocity: [-3.0 * (0.7 * t).cos() / 0.7, 4.0 * (0.5 * t).sin() / 0.5, t],
+        acceleration: [3.0 * (0.7 * t).sin(), 4.0 * (0.5 * t).cos(), 1.0],
+        jerk: [2.1 * (0.7 * t).cos(), -2.0 * (0.5 * t).sin(), 0.0],
+        yaw: heading(t),
+        yaw_rate: 0.8,
+        ..Trajectory::default()
+    };
+    let asked = |t: f64| {
+        let motion = Motion { rates: [0.0, 0.0, 0.8], ..hovering([0.0; 3], heading(t)) };
+        Follower::new(dragged()).unwrap().step(&motion, &trajectory(t), DT).unwrap().values
+    };
+    let attitude_at = |t: f64| {
+        let [roll, pitch, ..] = asked(t);
+        DMat3::from_quat(attitude(roll, pitch, heading(t)))
+    };
+    for t in [0.0, 0.7, 1.9, 3.1] {
+        let h = 1e-5;
+        let turning = attitude_at(t).transpose() * ((attitude_at(t + h) - attitude_at(t - h)) * (0.5 / h));
+        let [roll, _, yaw_rate, _] = asked(t);
+        assert!(roll.abs() > 0.1, "at {t} s the roll is {roll}: the test needs one");
+        assert!((yaw_rate - turning.x_axis.y).abs() < 1e-8, "at {t} s: {yaw_rate}, not {}", turning.x_axis.y);
+    }
+}
+
+#[test]
+fn the_rotors_drag_is_a_setting_of_none_by_default_and_refused_if_less() {
+    assert_eq!(FollowerSettings::default().induced_drag, 0.0);
+    let settings: FollowerSettings = serde_json::from_value(json!({ "induced_drag": 0.05 })).unwrap();
+    assert_eq!(settings, FollowerSettings { induced_drag: 0.05, ..FollowerSettings::default() });
+    for drag in [-0.01, f64::NAN, f64::INFINITY] {
+        let settings = FollowerSettings { induced_drag: drag, ..FollowerSettings::default() };
+        let reason = settings.check().expect_err(&format!("{drag} should be refused"));
+        assert!(reason.contains("induced_drag"), "{reason}");
+    }
 }

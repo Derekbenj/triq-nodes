@@ -21,6 +21,7 @@ fn settings() -> FlatnessSettings {
         descent_window: 3.0,
         min_lift: 0.4,
         max_tilt: None,
+        induced_drag: 0.0,
         timeout: 0.5,
     }
 }
@@ -447,4 +448,84 @@ fn kept_upright_the_rates_are_how_the_attitude_built_turns_through_the_floor_and
     let crossing = (2.0f64 / 3.0).asin() / 0.9;
     let step = (rates(crossing + 1e-7) - rates(crossing - 1e-7)).length();
     assert!(step > 1e-3, "the rates step by {step}");
+}
+
+/// The same vehicle, flown as told, whose rotors drag 0.05 s/m: c = 0.05·10 = 0.5 m/s² per m/s
+/// near hover.
+fn dragged() -> FlatnessSettings {
+    FlatnessSettings { induced_drag: 0.05, ..settings() }
+}
+
+#[test]
+fn at_a_steady_velocity_the_thrust_leans_into_the_wind_by_the_drag_over_the_mass() {
+    // Going steadily at 2 m/s north, 1 west and 0.5 down, on its trajectory. The rotors drag
+    // 20 N·0.05·(2, −1) = (2, −1) N across their discs, over 2 kg 1 and 0.5 m/s² back, and the
+    // thrust makes as much forward: the force per unit of mass is (1, −0.5, −10) less nothing, its
+    // down axis along (−1, 0.5, 10), and its thrust 2 kg times √101.25. Nothing changes, so
+    // nothing turns. Going down drags nothing across the discs. Both the reference and what it
+    // aims at lean so.
+    let going = Trajectory { velocity: [2.0, -1.0, 0.5], yaw: 0.3, ..Trajectory::default() };
+    let motion = Motion { velocity: going.velocity, ..Motion::ORIGIN };
+    let command = FlatnessFollower::new(dragged()).unwrap().step(&motion, &going, DT).unwrap();
+    let down = DVec3::new(-1.0, 0.5, 10.0).normalize();
+    for (attitude, thrust) in
+        [(command.reference.attitude, command.reference.thrust), (command.attitude, command.thrust)]
+    {
+        let built = DMat3::from_quat(DQuat::from_array(attitude));
+        assert!((built.z_axis - down).length() < 1e-15, "{command:?}");
+        assert!((thrust - 2.0 * 101.25f64.sqrt()).abs() < 1e-12, "{command:?}");
+    }
+    assert_still(&command.reference);
+    // With none it is level, as before.
+    let command = FlatnessFollower::new(settings()).unwrap().step(&motion, &going, DT).unwrap();
+    assert!(apart(command.reference.attitude, DQuat::from_rotation_z(0.3)) < 1e-15, "{command:?}");
+}
+
+/// `waving`, with the velocity its acceleration is the derivative of.
+fn waving_with_velocity(t: f64) -> Trajectory {
+    let (a, b, c) = (1.1 * t, 0.8 * t, 1.3 * t);
+    Trajectory { velocity: [-3.0 / 1.1 * a.cos(), -2.0 / 0.8 * b.sin(), -1.5 / 1.3 * c.cos() + 0.5 * t], ..waving(t) }
+}
+
+#[test]
+fn with_drag_the_rates_and_angular_acceleration_are_still_how_the_attitude_built_turns() {
+    // The drag fed forward, c times the level velocity, changes as c times the level acceleration
+    // and that as c times the level jerk: fed forward into the jerk and the snap, the reference's
+    // rates and angular acceleration are still, by central differences as above, how the attitude
+    // it builds turns. Without c times the level acceleration in the jerk, the rates are off by
+    // some 0.05 rad/s.
+    let reference = |t: f64| {
+        let command =
+            FlatnessFollower::new(dragged()).unwrap().step(&Motion::ORIGIN, &waving_with_velocity(t), DT).unwrap();
+        command.reference
+    };
+    let h = 1e-4;
+    let turning = |t: f64| {
+        let skew = matrix(&reference(t)).transpose() * (matrix(&reference(t + h)) - matrix(&reference(t - h)));
+        DVec3::new(skew.y_axis.z, skew.z_axis.x, skew.x_axis.y) / (2.0 * h)
+    };
+    let rates = |t: f64| DVec3::from_array(reference(t).rates);
+    for n in 0..40 {
+        let t = 0.2 * f64::from(n);
+        let (built, measured) = (rates(t), turning(t));
+        assert!((built - measured).length() < 1e-7, "at {t} s: {built}, not {measured}");
+        let changing = (rates(t + h) - rates(t - h)) / (2.0 * h);
+        let built = DVec3::from_array(reference(t).angular_acceleration);
+        assert!((built - changing).length() < 1e-6, "at {t} s: {built}, not {changing}");
+    }
+    // And the drag is in it: the reference is not the one of the trajectory alone.
+    let alone = flat(&waving_with_velocity(1.3));
+    assert!(apart(reference(1.3).attitude, DQuat::from_array(alone.attitude)) > 0.05, "{alone:?}");
+}
+
+#[test]
+fn the_rotors_drag_is_a_setting_of_none_by_default_and_refused_if_less() {
+    assert_eq!(FlatnessSettings::default().induced_drag, 0.0);
+    let settings: FlatnessSettings = serde_json::from_value(json!({ "induced_drag": 0.05 })).unwrap();
+    assert_eq!(settings, FlatnessSettings { induced_drag: 0.05, ..FlatnessSettings::default() });
+    for drag in [-0.01, f64::NAN, f64::INFINITY] {
+        let settings = FlatnessSettings { induced_drag: drag, ..FlatnessSettings::default() };
+        let reason = settings.check().expect_err(&format!("{drag} should be refused"));
+        assert!(reason.contains("induced_drag"), "{reason}");
+    }
 }

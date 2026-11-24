@@ -308,6 +308,56 @@ fn each_track_follows_a_figure_of_eight_with_a_turning_heading() {
     }
 }
 
+/// Both tracks with the rotors' drag fed forward at the model's own 0.05 s/m.
+fn fed_forward() -> [(&'static str, Box<dyn Track>); 2] {
+    let follower = Follower::new(FollowerSettings { induced_drag: 0.05, ..FollowerSettings::default() }).unwrap();
+    let cascaded = Cascaded(follower, Cascade::new(CascadeSettings::default()).unwrap());
+    let follower =
+        FlatnessFollower::new(FlatnessSettings { induced_drag: 0.05, ..FlatnessSettings::default() }).unwrap();
+    let flat = Flat(follower, QuaternionController::new(QuaternionSettings::default()).unwrap());
+    [("the cascade track", Box::new(cascaded)), ("the quaternion track", Box::new(flat))]
+}
+
+/// How far off `path` each of `tracks` flies, from 10 s to 30 s.
+fn worst(tracks: [(&'static str, Box<dyn Track>); 2], path: &dyn Fn(f64) -> Trajectory) -> [(&'static str, f64); 2] {
+    tracks.map(|(name, mut track)| {
+        let mut vehicle = Vehicle::on(&path(0.0), Settings::default());
+        (name, farthest(after(&fly(track.as_mut(), &mut vehicle, path, 30.0), 10.0).map(Moment::off)))
+    })
+}
+
+#[test]
+fn with_the_rotors_drag_fed_forward_each_track_follows_the_figure_of_eight_closely() {
+    // The eight above, in the reference vehicle's air, with c·v added to the level acceleration
+    // to make. What is left of the air is the body's own drag, 0.0144 m/s² per (m/s)², up to
+    // 0.029 m/s² at the eight's 1.4 m/s; the rotors' drag growing with the thrust, 1/cos of the
+    // tilt, and across a tilted disc, under 0.014 m/s² more. The drag fed forward is of the
+    // trajectory's velocity, the drag of the body's: the difference, c times the velocity error,
+    // damps the loops, kd + c in place of kd, and the largest gain of 1/(kp − ω² + (kd + c)iω) is
+    // 0.69 m per m/s². So the quaternion track, fed forward all else, is within 0.03 m. The
+    // cascade's tilt lags 0.18 s, which misses 0.18 s times the jerk: 0.18 m/s² east at 1 rad/s,
+    // where the gain is 1/|0.5 + 1.48i| = 0.64, and 0.045 north at 0.5 rad/s, where it is 0.69:
+    // with the air left, within 0.18 m. Without it fed forward they are 0.41 m and 0.50 m off;
+    // fed forward the wrong way round, twice as far as that.
+    let [(cascade, cascade_off), (quaternion, quaternion_off)] = worst(fed_forward(), &eight(2.0, 0.5, 0.3));
+    assert!(cascade_off < 0.2, "{cascade} was {cascade_off} m off");
+    assert!(quaternion_off < 0.04, "{quaternion} was {quaternion_off} m off");
+}
+
+#[test]
+fn with_the_rotors_drag_fed_forward_each_track_follows_a_fast_circle_closely() {
+    // 2 m round at 1 rad/s, 2 m/s, facing a heading that turns at 0.3 rad/s. Left of the air: the
+    // body's drag, 0.057 m/s², and the rotors' growing with the thrust at the circle's 2 m/s², a
+    // tilt of 11.5°, by 2% of c·v, 0.020 m/s²: 0.078 m/s², both against the velocity, at 1 rad/s,
+    // where the gain is 0.64: within 0.05 m for the quaternion track. The cascade's lag misses
+    // 0.18 s times the jerk, 2 m/s³, along the velocity: with the air left, (0.36 + 0.08)·0.64 =
+    // 0.28 m at most. Without it fed forward, c·v = 0.98 m/s² is left, and they are 0.45 m and
+    // 0.68 m off; fed forward the wrong way round, twice that.
+    let [(cascade, cascade_off), (quaternion, quaternion_off)] = worst(fed_forward(), &circle(2.0, 1.0, 0.3));
+    assert!(cascade_off < 0.28, "{cascade} was {cascade_off} m off");
+    assert!(quaternion_off < 0.07, "{quaternion} was {quaternion_off} m off");
+}
+
 #[test]
 fn in_still_air_on_the_same_smooth_trajectory_the_quaternion_track_follows_more_closely() {
     // The figure of eight above, in no air, so that what is left is what the tracks differ in.
