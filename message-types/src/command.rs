@@ -169,7 +169,11 @@ pub struct ControlCommand {
     /// One of [`modes`].
     pub mode: u32,
     pub values: [f64; 4],
-    /// Whether to follow it. One that is not valid tells the controller there is nothing to hold.
+    /// Whether to follow it. One that is not valid tells the controller there is nothing to
+    /// hold: it lets go at once, and what it drives stops. That is how whoever sends commands
+    /// says the flying is over, as after a landing. A sender that goes quiet without it has
+    /// failed with the vehicle in the air, and the controller then holds the vehicle level,
+    /// carrying its weight, for as long as it takes.
     pub valid: bool,
 }
 
@@ -204,7 +208,8 @@ pub struct AttitudeCommand {
     pub attitude: [f64; 4],
     /// Newtons, upward along the axes to aim for. Never negative.
     pub thrust: f64,
-    /// Whether to follow it.
+    /// Whether to follow it: as [`ControlCommand::valid`], one that is not valid says the flying
+    /// is over, and a sender that goes quiet without it has failed.
     pub valid: bool,
 }
 

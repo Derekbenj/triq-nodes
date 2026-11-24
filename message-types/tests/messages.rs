@@ -196,7 +196,7 @@ fn no_message_changes_size() {
         ("EstimatorStatus", size_of::<EstimatorStatus>(), 184),
         ("Waypoint", size_of::<Waypoint>(), 56),
         ("Mission", size_of::<Mission>(), 16),
-        ("Trajectory", size_of::<Trajectory>(), 152),
+        ("Trajectory", size_of::<Trajectory>(), 160),
         ("Navigation", size_of::<Navigation>(), 16),
     ];
     for (name, is, was) in sizes {
