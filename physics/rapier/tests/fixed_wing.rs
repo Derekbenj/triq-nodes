@@ -8,7 +8,7 @@ use glam::{DQuat, DVec3};
 use serde_json::{Value, json};
 use triq::prelude::*;
 use triq_message_types::{self as wire, shapes};
-use triq_models::fixed_wing::{self, Trim};
+use triq_models::fixed_wing::{self, Trim, propeller};
 use triq_physics_rapier::world::GRAVITY;
 use triq_physics_rapier::{FIXED_WING, Physics, WorldSettings, offer};
 
@@ -51,25 +51,30 @@ fn held_up(state: &wire::Motion) -> DVec3 {
     DQuat::from_array(state.attitude).inverse() * DVec3::new(0.0, 0.0, -GRAVITY)
 }
 
+/// That `first`, a step on from a start at `position` facing `yaw` and trimmed as `trim`, is where
+/// that start goes, moving as it does: the trim, which faces north, turned to the yaw.
+fn assert_trimmed_from(first: &wire::Motion, position: DVec3, yaw: f64, trim: &Trim) {
+    let facing = DQuat::from_rotation_z(yaw);
+    let velocity = facing * trim.motion.velocity;
+    let at = format!("facing {yaw}: {first:?}");
+    assert!(DQuat::from_array(first.attitude).abs_diff_eq(facing * trim.motion.attitude, 1e-12), "{at}");
+    assert!((vector(first.velocity) - velocity).length() < 1e-9, "{at}");
+    assert!((vector(first.position) - (position + velocity * DT)).length() < 1e-9, "{at}");
+    // Its surfaces start where the trim holds them, so it neither turns nor speeds up: centred,
+    // its elevator's lag would have pitched it up at 0.04 rad/s in the step.
+    assert!(vector(first.rates).length() < 1e-9, "{at}");
+    assert!((vector(first.specific_force) - held_up(first)).length() < 1e-9, "{at}");
+}
+
 #[test]
 fn spawned_at_a_speed_it_starts_trimmed_for_it_turned_to_its_yaw_and_is_listed_as_large_as_its_span() -> triq::Result {
     let runtime = Runtime::new(&unique("trimmed"))?;
     let mut physics = offer(&runtime, WorldSettings::default())?;
-    let bench = plane(&runtime, json!({ "position": [10.0, 0.0, -100.0], "yaw": 0.7, "speed": 20.0 }))?;
+    let bench = plane(&runtime, json!({ "position": [10.0, 0.0, -100.0], "yaw": -2.5, "speed": 20.0 }))?;
     let trim = trimmed(20.0);
     let first = tell(&mut physics, &bench, surfaces(&trim))?;
     assert_eq!(first.time, DT);
-    // The trim faces north: its attitude and velocity are turned to the yaw together.
-    let facing = DQuat::from_rotation_z(0.7);
-    let velocity = facing * trim.motion.velocity;
-    assert!(DQuat::from_array(first.attitude).abs_diff_eq(facing * trim.motion.attitude, 1e-12), "{first:?}");
-    assert!((vector(first.velocity) - velocity).length() < 1e-9, "{first:?}");
-    let went = DVec3::new(10.0, 0.0, -100.0) + velocity * DT;
-    assert!((vector(first.position) - went).length() < 1e-9, "{first:?}");
-    // Its surfaces start where the trim holds them, so it neither turns nor speeds up: centred,
-    // its elevator's lag would have pitched it up at 0.04 rad/s in the step.
-    assert!(vector(first.rates).length() < 1e-9, "{first:?}");
-    assert!((vector(first.specific_force) - held_up(&first)).length() < 1e-9, "{first:?}");
+    assert_trimmed_from(&first, DVec3::new(10.0, 0.0, -100.0), -2.5, &trim);
     let mounts = next_mounts(&bench);
     assert_eq!((mounts.count, mounts.get(0)), (1, Some(&first)));
     // It collides as its fuselage, 1.2 m long; its wing is 2.08 m from tip to tip.
@@ -77,6 +82,47 @@ fn spawned_at_a_speed_it_starts_trimmed_for_it_turned_to_its_yaw_and_is_listed_a
     let (_, list) = next_list(&mut physics, &bench);
     let listed = listed(&list, "plane").expect("listed");
     assert_eq!((listed.shape, listed.size), (shapes::FIXED_WING, 2.08));
+    bench.states();
+    // Facing any way: a yaw past a turn is the same yaw.
+    for (north, yaw) in [(200.0, 4.0), (400.0, 0.7), (600.0, 4.0 - std::f64::consts::TAU)] {
+        runtime.set_params("plane", json!({ "position": [north, 0.0, -100.0], "yaw": yaw, "speed": 20.0 }))?;
+        let first = tell(&mut physics, &bench, surfaces(&trim))?;
+        assert_trimmed_from(&first, DVec3::new(north, 0.0, -100.0), yaw, &trim);
+    }
+    Ok(())
+}
+
+#[test]
+fn spawned_on_the_ground_at_a_speed_it_rests_its_lowest_point_on_it_and_skims_it_trimmed() -> triq::Result {
+    // Pitched as its trim is, θ = −0.0357 rad, its capsule's nose end is 0.5 |sin θ| = 0.0178 m
+    // below its centre, and the capsule's radius, 0.1 m, below that: its centre rests 0.1178 m up.
+    // Seated as though it were level, it would start 1.8 cm in the ground and be thrown out of it.
+    let runtime = Runtime::new(&unique("ground"))?;
+    let mut physics = offer(&runtime, WorldSettings::default())?;
+    let bench = plane(&runtime, json!({ "position": [0.0, 0.0, 0.0], "speed": 20.0 }))?;
+    let trim = trimmed(20.0);
+    let (_, pitch, _) = trim.motion.attitude.to_euler(glam::EulerRot::ZYX);
+    let resting = -(0.1 + 0.5 * pitch.sin().abs());
+    assert!((resting + 0.1178).abs() < 1e-4, "{resting}");
+    // Its wing holds it up, so the ground it touches pushes it not at all.
+    for step in 0..40 {
+        let skimming = tell(&mut physics, &bench, surfaces(&trim))?;
+        let start = DVec3::new(0.0, 0.0, resting);
+        let went = start + trim.motion.velocity * DT * f64::from(step + 1);
+        assert!((vector(skimming.position) - went).length() < 1e-9, "{skimming:?} at step {step}");
+        assert!((vector(skimming.velocity) - trim.motion.velocity).length() < 1e-9, "{skimming:?}");
+        assert!((vector(skimming.specific_force) - held_up(&skimming)).length() < 1e-9, "{skimming:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn it_is_drawn_as_large_as_the_longer_of_its_span_and_its_fuselage() -> triq::Result {
+    let runtime = Runtime::new(&unique("long"))?;
+    let mut physics = offer(&runtime, WorldSettings::default())?;
+    let bench = plane(&runtime, json!({ "position": [0.0, 0.0, -100.0], "model": { "length": 3.0 } }))?;
+    let (_, list) = next_list(&mut physics, &bench);
+    assert_eq!(listed(&list, "plane").map(|plane| plane.size), Some(3.0));
     Ok(())
 }
 
@@ -146,10 +192,19 @@ fn each_surface_it_hears_turns_it_about_its_own_axis_the_way_the_wire_says() -> 
         let yawed = rates(first_step_told(&|told| told.rudder += by)?);
         assert!(yawed.z < 0.0 && yawed.z.abs() > 5.0 * yawed.x.abs() && yawed.y.abs() < 1e-6, "{yawed}, rudder {by}");
     }
-    // More throttle pushes it on from the first step: the propeller settles at each step's throttle.
-    let trim_push = first_step_told(&|_| ())?.specific_force[0];
-    let pushed = first_step_told(&|told| told.throttle += 0.2)?.specific_force[0];
-    assert!(pushed > trim_push + 0.1, "{pushed} against {trim_push} m/s²");
+    // Full throttle pushes it on from the first step by what its propeller makes more there, along
+    // its front, over its 4.5 kg: the propeller settles at each step's throttle. The air comes along
+    // its shaft at 20 cos α.
+    let settings = fixed_wing::Settings::default();
+    let shaft = (trim.motion.attitude.inverse() * trim.motion.velocity).x;
+    let more =
+        propeller::at(&settings, 1.0, shaft).thrust - propeller::at(&settings, trim.command.throttle, shaft).thrust;
+    assert!(more > 10.0, "{more} N");
+    let full = first_step_told(&|told| told.throttle = 1.0)?;
+    // Along its front, what holds it up and the push; the roll its motor gives it turns nothing
+    // about its front.
+    let pushed = full.specific_force[0] - held_up(&full).x;
+    assert!((pushed - more / 4.5).abs() < 1e-6, "{pushed} m/s² against {}", more / 4.5);
     Ok(())
 }
 
@@ -211,6 +266,38 @@ fn new_model_settings_in_flight_keep_it_where_it_is_moving_as_it_is_with_its_sur
     changed.lists();
     let (_, list) = next_list(&mut first, &changed);
     assert_eq!(listed(&list, "plane").map(|plane| plane.size), Some(2.08));
+    Ok(())
+}
+
+#[test]
+fn a_new_model_in_flight_is_made_again_where_it_is_with_no_trim_but_a_new_start_must_be_trimmed() -> triq::Result {
+    // 30 kg cannot be carried straight and level at 20 m/s: m g / ½ρV²S = 2.23, past its most lift
+    // of 1.29. Made again in flight, it is not trimmed, only made heavier where it is.
+    let runtime = Runtime::new(&unique("heavier"))?;
+    let mut physics = offer(&runtime, WorldSettings::default())?;
+    let bench = plane(&runtime, json!({ "position": [0.0, 0.0, -100.0], "speed": 20.0 }))?;
+    let trim = trimmed(20.0);
+    let mut flown = tell(&mut physics, &bench, surfaces(&trim))?;
+    for _ in 0..20 {
+        flown = tell(&mut physics, &bench, surfaces(&trim))?;
+    }
+    let heavier = json!({ "position": [0.0, 0.0, -100.0], "speed": 20.0, "model": { "mass": 30.0 } });
+    runtime.set_params("plane", heavier.clone())?;
+    let remade = tell(&mut physics, &bench, surfaces(&trim))?;
+    assert!(problem(&runtime, "plane").is_none(), "{:?}", problem(&runtime, "plane"));
+    // A step on from where it was, moving as it was but for the step: what held up 4.5 kg now
+    // pushes 30, which feels 4.5 / 30 of one g and falls away at the rest of it.
+    let went = vector(flown.position) + vector(flown.velocity) * DT;
+    assert!((vector(remade.position) - went).length() < GRAVITY * DT * DT, "{remade:?} after {flown:?}");
+    assert!((vector(remade.velocity) - vector(flown.velocity)).length() < GRAVITY * DT, "{remade:?}");
+    assert!((vector(remade.specific_force) - held_up(&remade) * 4.5 / 30.0).length() < 1e-9, "{remade:?}");
+    // Asked to start so, it is refused with the trim's reason, and no body is made.
+    runtime.spawn_kind(FIXED_WING, "other", Placement::Dedicated, heavier)?;
+    bench.lists();
+    let (_, list) = next_list(&mut physics, &bench);
+    assert!(listed(&list, "other").is_none() && listed(&list, "plane").is_some());
+    let why = problem(&runtime, "other").unwrap_or_default();
+    assert!(why.contains("cannot fly straight and level at 20 m/s"), "{why}");
     Ok(())
 }
 

@@ -1,13 +1,15 @@
-//! A fixed wing flown in the world alone, as its kind flies one: started trimmed at 20 m/s against
-//! the world's own gravity, then told its trim, told nothing, or moved by one control. No triq.
+//! A fixed wing flown in the world alone, with its model and no triq: started trimmed at 20 m/s
+//! against the world's own gravity, then told its trim, told nothing, or moved by one control.
+//! These try the world and the model. The start here is made as the kind makes one, but by this
+//! file; that the kind makes it so is tried over triq, in `tests/fixed_wing.rs`.
 //!
 //! Its numbers are the default's, ROSflight's Anaconda (`triq_models::fixed_wing::Settings`): 4.5 kg,
 //! S = 0.52 m², b = 2.08 m, c = 0.235 m, ρ = 1.2682 kg/m³, surfaces that turn 40° at a command of 1
 //! and follow it with a lag of 0.01 s. At 20 m/s, ½ρV²S = 131.89 N.
 use glam::{DMat3, DQuat, DVec3, EulerRot};
-use std::f64::consts::PI;
-use triq_models::Motion;
+use std::f64::consts::{FRAC_PI_2, PI, TAU};
 use triq_models::fixed_wing::{self, Command, Settings, State, Trim};
+use triq_models::{Actuation, Motion};
 use triq_physics_rapier::world::{GRAVITY, Handle, Start, World};
 
 /// ½ρV²S at 20 m/s, in newtons.
@@ -64,6 +66,12 @@ fn angles(motion: &Motion) -> (f64, f64, f64) {
     motion.attitude.to_euler(EulerRot::ZYX)
 }
 
+/// How far its heading is from `yaw`, either way round.
+fn heading_from(motion: &Motion, yaw: f64) -> f64 {
+    let (heading, ..) = angles(motion);
+    (heading - yaw + PI).rem_euclid(TAU) - PI
+}
+
 /// What an accelerometer feels at rest or in flight that does not speed up or turn: only what
 /// holds it up, one g upward, along its own axes.
 fn held_up(motion: &Motion) -> DVec3 {
@@ -78,19 +86,18 @@ fn started_trimmed_and_told_its_trim_it_holds_its_height_speed_and_heading_for_1
     // turn it 2.1 · 10⁻⁷ rad; its spiral, which doubles in about 11 s, makes that at most twice as
     // much. At an equilibrium the order of the step does not matter: nothing changes to be stepped
     // wrongly. So 10⁻⁶ m, m/s, rad/s and m/s² and 10⁻⁵ rad hold, with room, whatever the trim can
-    // leave. A start with its surfaces centred, or a velocity not turned with it to its yaw, is
-    // far outside them within a second, and a trim against gravity of another number within the
-    // 10 s.
-    for rate in [400.0, 100.0] {
-        let mut flight = Flight::new(1.0 / rate, 0.7);
+    // leave, facing any way.
+    for (rate, yaw) in
+        [400.0, 100.0].into_iter().flat_map(|rate| [0.0, 0.7, FRAC_PI_2, -2.5, 4.0].map(|yaw| (rate, yaw)))
+    {
+        let mut flight = Flight::new(1.0 / rate, yaw);
         let command = flight.trim.command;
         for step in 1..=(10.0 * rate) as usize {
             let (moving, _) = flight.step(Some(&command));
-            let (yaw, ..) = angles(&moving);
-            let at = format!("step {step} at {rate} Hz");
+            let at = format!("step {step} at {rate} Hz, facing {yaw}");
             assert!((moving.position.z + 200.0).abs() < 1e-6, "{} m down, {at}", moving.position.z);
             assert!((moving.velocity.length() - 20.0).abs() < 1e-6, "{} m/s, {at}", moving.velocity.length());
-            assert!((yaw - 0.7).abs() < 1e-5, "heading {yaw}, {at}");
+            assert!(heading_from(&moving, yaw).abs() < 1e-5, "heading {}, {at}", angles(&moving).0);
             assert!(moving.rates.length() < 1e-6, "rates {}, {at}", moving.rates);
             assert!((moving.specific_force - held_up(&moving)).length() < 1e-6, "{}, {at}", moving.specific_force);
         }
@@ -246,4 +253,47 @@ fn hearing_nothing_it_glides_losing_energy_every_step_at_about_the_rate_a_steady
         let losing = (start - before) / 30.0;
         assert!((losing / glide - 1.0).abs() < 0.3, "{losing} W/kg at {rate} Hz");
     }
+}
+
+#[test]
+fn away_from_its_trim_the_worlds_step_is_first_order_halving_its_error_as_the_step_halves() {
+    // Kicked alike at each rate, by the angular impulse J (0, 0.1, 0) over its first step, from the
+    // trim at 20 m/s, and flown 10 s on its trim's command. A step of h is off by about C h of what
+    // smaller steps converge on, for a step of first order: so the gap between h and h / 2 is
+    // C h / 2, and halves as h does.
+    let speeds = |rate: f64| {
+        let mut flight = Flight::new(1.0 / rate, 0.0);
+        let (command, inertia) = (flight.trim.command, inertia());
+        let mut sampled = Vec::new();
+        for step in 1..=(10.0 * rate) as usize {
+            let before = flight.world.motion(flight.body).unwrap();
+            let dt = flight.world.dt();
+            let Actuation::Wrench(mut made) =
+                fixed_wing::step(&flight.settings, &mut flight.state, &before, Some(&command), dt)
+            else {
+                panic!("a fixed wing is pushed")
+            };
+            if step == 1 {
+                made.torque += inertia * DVec3::new(0.0, 0.1, 0.0) / dt;
+            }
+            flight.world.actuate(flight.body, &Actuation::Wrench(made));
+            flight.world.step();
+            // Every hundredth of a second, a time each rate steps to.
+            if step % (rate / 100.0) as usize == 0 {
+                sampled.push(flight.world.motion(flight.body).unwrap().velocity.length());
+            }
+        }
+        sampled
+    };
+    let runs: Vec<Vec<f64>> = [100.0, 200.0, 400.0, 800.0].map(speeds).into();
+    let gaps: Vec<f64> = runs
+        .windows(2)
+        .map(|pair| pair[0].iter().zip(&pair[1]).map(|(one, half)| (one - half).abs()).fold(0.0, f64::max))
+        .collect();
+    for pair in gaps.windows(2) {
+        let ratio = pair[0] / pair[1];
+        assert!((ratio - 2.0).abs() < 0.2, "gaps {gaps:?}");
+    }
+    // And they are the step's, not rounding's: 8 · 10⁻⁵ m/s between 100 and 200 Hz.
+    assert!(gaps[0] > 1e-6, "gaps {gaps:?}");
 }

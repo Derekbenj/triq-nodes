@@ -834,13 +834,53 @@ fn a_start_going_at_a_velocity_that_is_not_a_number_or_turned_by_no_turn_is_not_
         Start { velocity: DVec3::new(0.0, f64::INFINITY, 0.0), ..elsewhere },
         Start { attitude: DQuat::from_xyzw(0.0, 0.0, 0.0, 0.0), ..elsewhere },
         Start { attitude: DQuat::from_xyzw(f64::INFINITY, 0.0, 0.0, 1.0), ..elsewhere },
+        Start { attitude: DQuat::from_xyzw(0.0, f64::NAN, 0.0, 1.0), ..elsewhere },
     ] {
         world.place(body, start);
         assert_eq!(motion(&world, body).position, DVec3::new(0.0, 0.0, -10.0), "{start:?}");
     }
-    // A quaternion of any length but none is the turn it is a multiple of.
+    // A quaternion of any length between nothing and infinity is the turn it is a multiple of,
+    // though the square of its length is more or less than a number can hold.
     let turned = DQuat::from_rotation_z(0.5);
-    world.place(body, Start { attitude: turned * 2.0, ..elsewhere });
+    for scale in [2.0, 1e200, 1e300, 1e-200, 1e-300] {
+        world.place(body, Start { attitude: turned * scale, ..elsewhere });
+        let placed = motion(&world, body);
+        assert!(placed.attitude.abs_diff_eq(turned, 1e-12), "{scale}: {}", placed.attitude);
+        world.place(body, at(0.0, 0.0, -10.0));
+    }
+    // So too when it is put in the world: asked to start in the ground, it starts resting on it,
+    // and stays in the world.
+    let added = world.add(&quad(), Start { attitude: turned * 1e200, ..at(10.0, 0.0, 0.5) });
+    assert!(motion(&world, added).attitude.abs_diff_eq(turned, 1e-12), "{}", motion(&world, added).attitude);
+    assert_eq!(motion(&world, added).position, DVec3::new(10.0, 0.0, -0.1));
+    world.step();
+    assert!(world.motion(added).is_some());
+}
+
+#[test]
+fn a_body_held_to_the_ground_starts_on_it_level_facing_its_way_with_no_velocity_down_whatever_its_start() {
+    // A start may be pitched and climbing, as a fixed wing's is; a body held to the ground takes
+    // from it only the way it faces and its velocity along the ground.
+    let mut world = World::new(DT);
+    let blueprint = unicycle::blueprint(&unicycle::Settings::default()).unwrap();
+    let facing = DQuat::from_rotation_z(0.5);
+    let start = Start {
+        position: DVec3::new(3.0, 4.0, -2.0),
+        attitude: facing * DQuat::from_rotation_y(0.3),
+        velocity: DVec3::new(1.0, 0.0, 2.0),
+    };
+    let body = world.add(&blueprint, start);
     let placed = motion(&world, body);
-    assert!(placed.attitude.abs_diff_eq(turned, 1e-12), "{}", placed.attitude);
+    assert_eq!((placed.position, placed.velocity), (DVec3::new(3.0, 4.0, -0.15), DVec3::new(1.0, 0.0, 0.0)));
+    assert!(placed.attitude.abs_diff_eq(facing, 1e-12), "{}", placed.attitude);
+    for _ in 0..400 {
+        world.step();
+        let held = motion(&world, body);
+        assert_eq!(held.position.z, -0.15);
+        assert!((held.attitude * DVec3::Z - DVec3::Z).length() < 1e-12, "{}", held.attitude);
+    }
+    // Placed so again, the same.
+    world.place(body, start);
+    assert_eq!(motion(&world, body).velocity, DVec3::new(1.0, 0.0, 0.0));
+    assert!(motion(&world, body).attitude.abs_diff_eq(facing, 1e-12));
 }

@@ -420,3 +420,24 @@ fn a_speed_less_than_nothing_is_refused() -> triq::Result {
     assert!(why.contains("speed is -1"), "{why}");
     Ok(())
 }
+
+#[test]
+fn a_new_yaw_alone_is_a_new_start_going_the_new_way() -> triq::Result {
+    let runtime = Runtime::new(&unique("turned"))?;
+    let mut physics = offer(&runtime, WorldSettings::default())?;
+    let bench = Bench::new(&runtime)?;
+    let settings = json!({ "position": [0.0, 0.0, -10.0], "yaw": 0.5, "speed": 3.0 });
+    runtime.spawn_kind(DOUBLE_INTEGRATOR, "ball", Placement::Dedicated, settings)?;
+    listen(&runtime, "ball")?;
+    for _ in 0..20 {
+        next_state(&mut physics, &bench);
+    }
+    runtime.set_params("ball", json!({ "position": [0.0, 0.0, -10.0], "yaw": 2.0, "speed": 3.0 }))?;
+    let state = next_state(&mut physics, &bench);
+    // Put back where it started, going 3 m/s the new way.
+    let forward = DQuat::from_rotation_z(2.0) * DVec3::X;
+    assert!((DVec3::from_array(state.velocity) - 3.0 * forward).length() < 1e-12, "{state:?}");
+    let went = DVec3::new(0.0, 0.0, -10.0) + 3.0 * forward * DT;
+    assert!((DVec3::from_array(state.position) - went).length() < 1e-12, "{state:?}");
+    Ok(())
+}
