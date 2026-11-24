@@ -7268,6 +7268,7 @@ dependencies = [
  "serde",
  "serde_json",
  "triq",
+ "triq-algorithm-sensors",
  "triq-message-types",
  "triq-models",
 ]

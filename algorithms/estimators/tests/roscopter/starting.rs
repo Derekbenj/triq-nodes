@@ -2,6 +2,7 @@
 use crate::source::{Flight, Run, Sensors, Truth, attitude};
 use glam::{DQuat, DVec3};
 use triq_algorithm_estimators::{Roscopter, RoscopterSettings};
+use triq_message_types::Gnss;
 use triq_models::earth::{GRAVITY, Origin};
 
 /// 30 m north, 20 m west and 5 m above the origin, facing 0.7 rad east of north, still.
@@ -14,19 +15,47 @@ fn exact(truth: Truth, hz: u64) -> Run {
 }
 
 #[test]
-fn nothing_is_sent_until_it_has_a_fix_a_field_and_a_hundred_pressures() {
+fn a_status_goes_with_every_reading_and_an_estimate_once_it_has_a_fix_a_field_and_a_hundred_pressures() {
     // From 0 s the barometer reads every 0.01 s, so its hundredth reading is at 0.99 s. The fix
     // and the field came at 0 s. With the IMU reading of 0.99 s it has found itself, and from then
-    // on every IMU reading has an estimate and a status, with the reading's time.
+    // on every IMU reading has an estimate. Every one, from the first, has a status with its time:
+    // until then not located, with no bias and no variance it can name.
     let mut run = exact(standing(), 400);
     let flown = run.fly(2.0);
-    let first = flown.iter().position(|(_, estimate)| estimate.is_some()).unwrap();
+    let first = flown.iter().position(|(_, answer)| answer.estimate.is_some()).unwrap();
     assert_eq!(flown[first].0.time, 0.99);
-    for (truth, estimate) in &flown[first..] {
-        let estimate = estimate.expect("an estimate for every IMU reading once it has found itself");
-        assert_eq!((estimate.motion.time, estimate.status.time), (truth.time, truth.time));
-        assert!(estimate.status.located);
+    for (truth, answer) in &flown[..first] {
+        assert_eq!(answer.status.time, truth.time);
+        assert!(!answer.status.located);
+        assert_eq!(answer.status.gyro_bias, [0.0; 3]);
+        assert_eq!(answer.status.variance, [f64::INFINITY; 12]);
     }
+    for (truth, answer) in &flown[first..] {
+        let estimate = answer.estimate.expect("an estimate for every IMU reading once it has found itself");
+        assert_eq!((estimate.time, answer.status.time), (truth.time, truth.time));
+        assert!(answer.status.located);
+        assert!(answer.notes.is_empty(), "{:?}", answer.notes);
+    }
+}
+
+#[test]
+fn while_it_starts_its_status_counts_what_it_refuses() {
+    let mut run = exact(standing(), 400);
+    run.fly(0.5);
+    let fix = run.sensors.gnss(&Truth { time: 0.5, ..standing() });
+    run.estimator.gnss(&Gnss { latitude: f64::NAN, ..fix });
+    let answer = run.step();
+    assert_eq!((answer.status.rejected_gnss, answer.status.located), (1, false));
+}
+
+#[test]
+fn standing_pitched_past_80_degrees_it_cannot_find_itself_and_says_why() {
+    let steep = Truth::still(DVec3::new(3.0, 4.0, 0.0), attitude(0.0, 85f64.to_radians(), 0.0));
+    let mut run = exact(steep, 400);
+    let flown = run.fly(1.5);
+    assert!(flown.iter().all(|(_, answer)| answer.estimate.is_none()));
+    let (_, last) = flown.last().unwrap();
+    assert!(last.notes.iter().any(|note| note.contains("pitch") && note.contains("80")), "{:?}", last.notes);
 }
 
 #[test]
@@ -47,30 +76,28 @@ fn without_a_fix_or_a_field_it_does_not_find_itself_until_one_comes() {
             if missing != "field" && tick % 8 == 0 {
                 estimator.magnetometer(&sensors.magnetometer(&truth));
             }
-            assert_eq!(estimator.step(&sensors.imu(&truth)), Ok(None), "{missing} missing at {} s", truth.time);
+            let answer = estimator.step(&sensors.imu(&truth)).unwrap().unwrap();
+            assert!(answer.estimate.is_none(), "{missing} missing at {} s", truth.time);
         }
         truth.time = 2.0;
         match missing {
             "fix" => estimator.gnss(&sensors.gnss(&truth)),
             _ => estimator.magnetometer(&sensors.magnetometer(&truth)),
         }
-        assert!(estimator.step(&sensors.imu(&truth)).unwrap().is_some(), "{missing} came at 2 s");
+        assert!(estimator.step(&sensors.imu(&truth)).unwrap().unwrap().estimate.is_some(), "{missing} came at 2 s");
     }
 }
 
 #[test]
 fn still_and_level_with_exact_readings_the_estimate_is_the_truth_and_the_covariance_shrinks() {
     let mut run = exact(standing(), 400);
-    let flown = run.fly(30.0);
-    let estimates: Vec<_> = flown.iter().filter_map(|(truth, estimate)| estimate.map(|e| (truth, e))).collect();
-    for (truth, estimate) in &estimates {
-        let motion = estimate.motion;
+    let estimates = run.estimates(30.0);
+    for (truth, motion, status) in &estimates {
         assert!((DVec3::from_array(motion.position) - truth.position).abs().max_element() < 1e-9, "{motion:?}");
         assert!(DVec3::from_array(motion.velocity).abs().max_element() < 1e-12, "{motion:?}");
         assert!(DQuat::from_array(motion.attitude).angle_between(truth.attitude) < 1e-9, "{motion:?}");
         assert_eq!(motion.rates, [0.0; 3]);
         assert_eq!(motion.specific_force, [0.0, 0.0, -GRAVITY]);
-        let status = estimate.status;
         let Origin { latitude, longitude, altitude } = Origin::default();
         assert_eq!(status.origin, [latitude, longitude, altitude]);
         assert_eq!(status.gyro_bias, [0.0; 3]);
@@ -79,7 +106,7 @@ fn still_and_level_with_exact_readings_the_estimate_is_the_truth_and_the_covaria
     // Every variance but down's ends below where it started, and so does their sum. The
     // barometer reads to 10 Pa, about a metre, a hundred times a second, and holds down's within
     // a few centimetres against the process noise that grows it.
-    let (first, last) = (estimates[0].1.status.variance, estimates[estimates.len() - 1].1.status.variance);
+    let (first, last) = (estimates[0].2.variance, estimates[estimates.len() - 1].2.variance);
     assert!(last.iter().sum::<f64>() < first.iter().sum::<f64>(), "{first:?}\n{last:?}");
     for state in (0..12).filter(|state| *state != 2) {
         assert!(last[state] < first[state], "state {state}: {} then {}", first[state], last[state]);
@@ -94,9 +121,8 @@ fn standing_on_a_slope_it_starts_with_the_tilt_its_accelerometer_reads() {
     // turned into the body, which gives the tilt, and the compass is levelled with it.
     let sloped = Truth::still(DVec3::new(3.0, 4.0, 0.0), attitude(0.1, -0.15, -2.5));
     let mut run = exact(sloped, 400);
-    let flown = run.fly(1.0);
-    let (truth, estimate) = flown.iter().find(|(_, estimate)| estimate.is_some()).unwrap();
-    let estimated = DQuat::from_array(estimate.unwrap().motion.attitude);
+    let (truth, motion, _) = run.estimates(1.0)[0];
+    let estimated = DQuat::from_array(motion.attitude);
     assert!(estimated.angle_between(truth.attitude) < 1e-12, "{estimated} against {}", truth.attitude);
 }
 
@@ -107,11 +133,10 @@ fn a_constant_gyroscope_bias_is_its_mean_reading_while_it_starts() {
     let bias = DVec3::new(0.02, -0.03, 0.05);
     let mut run = exact(standing(), 400);
     run.sensors.gyroscope_bias = bias;
-    let flown = run.fly(10.0);
-    for (truth, estimate) in flown.iter().filter_map(|(truth, estimate)| estimate.map(|e| (truth, e))) {
-        assert!((DVec3::from_array(estimate.status.gyro_bias) - bias).abs().max_element() < 1e-15);
-        assert!(DVec3::from_array(estimate.motion.rates).abs().max_element() < 1e-15);
-        assert!(DQuat::from_array(estimate.motion.attitude).angle_between(truth.attitude) < 1e-12);
+    for (truth, motion, status) in run.estimates(10.0) {
+        assert!((DVec3::from_array(status.gyro_bias) - bias).abs().max_element() < 1e-15);
+        assert!(DVec3::from_array(motion.rates).abs().max_element() < 1e-15);
+        assert!(DQuat::from_array(motion.attitude).angle_between(truth.attitude) < 1e-12);
     }
 }
 
@@ -130,7 +155,7 @@ fn its_down_is_the_origins_altitude_less_the_fixes_mean_and_its_north_and_east_t
             let off = if tick % 80 == 0 { 1.0 } else { -1.0 };
             let place = Origin::default().place(truth.position + DVec3::new(0.2 * off, 0.0, -0.4 * off)).unwrap();
             let fix = sensors.gnss(&truth);
-            estimator.gnss(&triq_message_types::Gnss {
+            estimator.gnss(&Gnss {
                 latitude: place.latitude,
                 longitude: place.longitude,
                 altitude: place.altitude,
@@ -143,9 +168,9 @@ fn its_down_is_the_origins_altitude_less_the_fixes_mean_and_its_north_and_east_t
         if tick % 8 == 0 {
             estimator.magnetometer(&sensors.magnetometer(&truth));
         }
-        first = first.or(estimator.step(&sensors.imu(&truth)).unwrap());
+        first = first.or(estimator.step(&sensors.imu(&truth)).unwrap().unwrap().estimate);
     }
-    let position = first.unwrap().motion.position;
+    let position = first.unwrap().position;
     assert!((position[0] + 0.2).abs() < 1e-9 && position[1].abs() < 1e-9, "{position:?}");
     assert!((position[2] + 10.0).abs() < 1e-9, "{position:?}");
 }
@@ -179,17 +204,11 @@ fn with_the_weather_5_hpa_off_and_a_barometer_bias_down_stays_right_through_a_cl
     };
     let start = Truth::still(DVec3::new(0.0, 0.0, -10.0), attitude(0.0, 0.0, 1.0));
     let mut run = Run::new(settings, sensors, Flight::new(start, climb), 200);
-    let flown = run.fly(102.0);
-    let (first_truth, first) = flown.iter().find(|(_, estimate)| estimate.is_some()).unwrap();
-    assert!((first.unwrap().motion.position[2] - first_truth.position.z).abs() < 1e-9);
-    let (truth, last) = flown.last().unwrap();
+    let estimates = run.estimates(102.0);
+    let (first_truth, first, _) = estimates[0];
+    assert!((first.position[2] - first_truth.position.z).abs() < 1e-9);
+    let (truth, last, status) = estimates[estimates.len() - 1];
     assert!((truth.position.z + 50.0).abs() < 1e-6, "the climb: {}", truth.position.z);
-    let last = last.unwrap();
-    assert!(
-        (last.motion.position[2] - truth.position.z).abs() < 0.15,
-        "{} against {}",
-        last.motion.position[2],
-        truth.position.z
-    );
-    assert_eq!(last.status.rejected_barometer, 0);
+    assert!((last.position[2] - truth.position.z).abs() < 0.15, "{} against {}", last.position[2], truth.position.z);
+    assert_eq!(status.rejected_barometer, 0);
 }

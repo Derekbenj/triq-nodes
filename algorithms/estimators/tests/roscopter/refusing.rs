@@ -1,11 +1,11 @@
 //! What the estimator refuses rather than guesses: readings that are not numbers, an outlier,
 //! a pitch where its angles fail, and settings that make no estimator.
-use crate::source::{Flight, Run, Sensors, Truth, attitude};
+use crate::source::{Flight, Run, Sensors, Truth, answer, attitude};
 use glam::DVec3;
 use serde_json::json;
 use triq_algorithm_estimators::{Roscopter, RoscopterSettings};
 use triq_message_types::{Barometer, Gnss, Imu, Magnetometer, fixes};
-use triq_models::earth::Origin;
+use triq_models::earth::{self, Origin, Place};
 
 fn standing() -> Truth {
     Truth::still(DVec3::new(3.0, 2.0, -1.0), attitude(0.0, 0.0, 0.7))
@@ -37,8 +37,8 @@ fn readings_that_are_not_numbers_are_refused_counted_and_change_nothing() {
     run.estimator.barometer(&Barometer { time: 3.0 - 2e-6, temperature: f64::NAN, ..pressure });
     run.estimator.magnetometer(&Magnetometer { field: [field.field[0], f64::NAN, field.field[2]], ..field });
     let imu = run.sensors.imu(&truth);
-    let status = run.estimator.step(&imu).unwrap().unwrap().status;
-    without.step(&imu).unwrap();
+    let status = answer(&mut run.estimator, &imu).status;
+    answer(&mut without, &imu);
     assert_eq!((status.rejected_gnss, status.rejected_barometer, status.rejected_magnetometer), (2, 3, 1));
     assert!(same_filter(&run.estimator, &without));
 }
@@ -65,8 +65,8 @@ fn a_fix_500_m_away_is_refused_counted_and_changes_nothing() {
     let away = Truth { position: truth.position + DVec3::new(500.0, 0.0, 0.0), ..truth };
     run.estimator.gnss(&run.sensors.gnss(&away));
     let imu = run.sensors.imu(&truth);
-    assert_eq!(run.estimator.step(&imu).unwrap().unwrap().status.rejected_gnss, 1);
-    without.step(&imu).unwrap();
+    assert_eq!(answer(&mut run.estimator, &imu).status.rejected_gnss, 1);
+    answer(&mut without, &imu);
     assert!(same_filter(&run.estimator, &without));
 }
 
@@ -79,8 +79,8 @@ fn a_fix_without_a_height_is_passed_over_and_one_that_is_no_place_is_refused() {
     run.estimator.gnss(&Gnss { fix: fixes::FLAT, ..fix });
     run.estimator.gnss(&Gnss { time: 3.0 - 1e-6, latitude: 95.0, fix: fixes::FULL, ..fix });
     let imu = run.sensors.imu(&truth);
-    assert_eq!(run.estimator.step(&imu).unwrap().unwrap().status.rejected_gnss, 1);
-    without.step(&imu).unwrap();
+    assert_eq!(answer(&mut run.estimator, &imu).status.rejected_gnss, 1);
+    answer(&mut without, &imu);
     assert!(same_filter(&run.estimator, &without));
 }
 
@@ -100,20 +100,18 @@ fn pitching_past_80_degrees_starts_it_again_and_says_why() {
     let limit = 2.0 + 80f64.to_radians();
     loop {
         let time = run.time(run.tick);
-        match run.try_step() {
-            Ok(Some(estimate)) => {
-                assert!(time <= limit + 1e-9, "an estimate at {time} s");
-                assert!(estimate.motion.attitude.iter().all(|value| value.is_finite()));
-            }
-            Ok(None) => panic!("no estimate at {time} s, before the limit"),
-            Err(why) => {
-                assert!((time - limit).abs() < 2.0 / 400.0, "it started again at {time} s");
-                assert!(why.contains("pitch") && why.contains("80"), "{why}");
-                break;
-            }
+        let answer = run.step();
+        if let Some(estimate) = answer.estimate {
+            assert!(time <= limit + 1e-9, "an estimate at {time} s");
+            assert!(estimate.attitude.iter().all(|value| value.is_finite()));
+            continue;
         }
+        assert!((time - limit).abs() < 2.0 / 400.0, "it started again at {time} s");
+        let why = answer.notes.join("; ");
+        assert!(why.contains("pitch") && why.contains("80"), "{why}");
+        break;
     }
-    assert!(run.fly(0.5).iter().all(|(_, estimate)| estimate.is_none()));
+    assert!(run.fly(0.5).iter().all(|(_, answer)| answer.estimate.is_none()));
 }
 
 #[test]
@@ -121,14 +119,32 @@ fn new_settings_take_effect_but_a_new_origin_starts_it_again() {
     let (mut run, truth) = found();
     let tighter = RoscopterSettings { gate: 5.0, ..RoscopterSettings::default() };
     run.estimator.set_settings(tighter.clone()).unwrap();
-    assert!(run.estimator.step(&run.sensors.imu(&truth)).unwrap().is_some());
+    assert!(answer(&mut run.estimator, &run.sensors.imu(&truth)).estimate.is_some());
     let moved = RoscopterSettings { origin: Origin { latitude: 40.0, ..Origin::default() }, ..tighter };
     run.estimator.set_settings(moved).unwrap();
     let next = run.sensors.imu(&Truth { time: 3.0025, ..truth });
-    assert_eq!(run.estimator.step(&next), Ok(None));
+    assert_eq!(answer(&mut run.estimator, &next).estimate, None);
     assert!(run.estimator.filter().is_none());
     // Bad settings are refused, and the old ones stay.
     assert!(run.estimator.set_settings(RoscopterSettings { gate: -1.0, ..RoscopterSettings::default() }).is_err());
+}
+
+#[test]
+fn the_defaults_agree_with_the_sensors_and_with_roscopters_units() {
+    let settings = RoscopterSettings::default();
+    // The same origin as the receiver's, and the same date as the magnetometer's field.
+    assert_eq!(settings.origin, triq_algorithm_sensors::GnssSettings::default().origin);
+    let magnetometer = triq_algorithm_sensors::MagnetometerSettings::default();
+    assert_eq!((settings.origin, settings.date), (magnetometer.origin, magnetometer.date));
+    // ROScopter divides the field by its length before it gives it `sigma_mag`, 0.004: a
+    // fraction of the field, 50.6 µT at the origin on that date.
+    let field = earth::magnetic_field(Place::from(settings.origin), settings.date).unwrap().length();
+    assert!(
+        (settings.magnetometer_noise / (0.004 * field) - 1.0).abs() < 1e-3,
+        "{} against {}",
+        settings.magnetometer_noise,
+        0.004 * field
+    );
 }
 
 #[test]
@@ -153,6 +169,7 @@ fn settings_that_make_no_estimator_are_refused_by_name() {
         (starting, "starting_deviation[8]"),
         (velocity, "gnss_velocity_noise[2]"),
         (RoscopterSettings { date: 2031.0, ..Default::default() }, "2031"),
+        (RoscopterSettings { date: 2031.0, declination: Some(0.1), ..Default::default() }, "2031"),
         (RoscopterSettings { declination: Some(4.0), ..Default::default() }, "declination"),
         (RoscopterSettings { origin: Origin { latitude: 90.0, ..Origin::default() }, ..Default::default() }, "pole"),
     ];

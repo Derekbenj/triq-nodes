@@ -36,7 +36,7 @@ fn settings() -> Value {
 /// What a body at rest at the world's origin, level and facing north, reads at `time`.
 fn read(body: &Body, time: f64) -> triq::Result {
     let origin = Origin::default();
-    let field = earth::magnetic_field(Place::from(origin), 2027.5).map_err(Error::Other)?;
+    let field = earth::magnetic_field(Place::from(origin), 2025.0).map_err(Error::Other)?;
     let air = earth::air(origin.altitude).map_err(Error::Other)?;
     body.barometer.send(Barometer { time, pressure: air.pressure, temperature: air.temperature })?;
     body.gnss.send(Gnss {
@@ -65,7 +65,8 @@ fn started(name: &str, settings: Value) -> triq::Result<(Runtime, Body, Listener
     Ok((rt, body, listener))
 }
 
-/// The next estimate and status heard, within five seconds.
+/// The next estimate heard, and the status of its time, within five seconds. Statuses of the
+/// readings before it, which had no estimate, are passed over.
 fn next(listener: &Listener) -> triq::Result<(Motion, EstimatorStatus)> {
     let deadline = Instant::now() + Duration::from_secs(5);
     let estimate = loop {
@@ -76,8 +77,19 @@ fn next(listener: &Listener) -> triq::Result<(Motion, EstimatorStatus)> {
         std::thread::sleep(Duration::from_millis(1));
     };
     loop {
+        let status = next_status(listener)?;
+        if status.time == estimate.time {
+            return Ok((estimate, status));
+        }
+    }
+}
+
+/// The next status heard, within five seconds.
+fn next_status(listener: &Listener) -> triq::Result<EstimatorStatus> {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
         if let Some(sample) = listener.status.recv()? {
-            return Ok((estimate, *sample));
+            return Ok(*sample);
         }
         assert!(Instant::now() < deadline, "no status within five seconds");
         std::thread::sleep(Duration::from_millis(1));
@@ -107,14 +119,18 @@ fn wait_until_taken(rt: &Runtime, count: u64) {
 }
 
 #[test]
-fn it_sends_nothing_until_it_has_found_itself_and_then_an_estimate_and_a_status_for_each_imu_reading() -> triq::Result {
+fn it_sends_a_status_for_each_imu_reading_and_an_estimate_once_it_has_found_itself() -> triq::Result {
     let (rt, body, listener) = started("estimator", settings())?;
     assert!(rt.inventory().factories.iter().any(|factory| factory.kind == ROSCOPTER));
     for n in 0..3 {
         read(&body, at(n))?;
     }
+    for n in 0..3 {
+        let status = next_status(&listener)?;
+        assert_eq!((status.time, status.located), (at(n), false));
+    }
     wait_until_taken(&rt, 3);
-    assert!(listener.estimate.recv()?.is_none() && listener.status.recv()?.is_none());
+    assert!(listener.estimate.recv()?.is_none());
     // With its fourth pressure it has found itself: where the body is, still and level.
     for n in 3..8 {
         read(&body, at(n))?;

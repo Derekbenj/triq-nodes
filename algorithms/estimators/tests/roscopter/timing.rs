@@ -1,5 +1,5 @@
 //! When readings are put in: each at its own time, and what the time between IMU readings does.
-use crate::source::{Flight, Run, Sensors, Truth, attitude};
+use crate::source::{Flight, Run, Sensors, Truth, answer, attitude};
 use glam::DVec3;
 use std::f64::consts::PI;
 use triq_algorithm_estimators::{Roscopter, RoscopterSettings};
@@ -54,10 +54,10 @@ fn a_fix_between_imu_readings_is_put_in_at_its_time() {
         if tick % 8 == 0 {
             estimator.magnetometer(&sensors.magnetometer(&truth));
         }
-        let estimate = estimator.step(&sensors.imu(&truth)).unwrap();
+        let answer = answer(&mut estimator, &sensors.imu(&truth));
         if time >= 15.0 {
             assert!((truth.velocity.y - 20.0).abs() < 1e-9, "{truth:?}");
-            let position = DVec3::from_array(estimate.unwrap().motion.position);
+            let position = DVec3::from_array(answer.estimate.unwrap().position);
             assert!((position - truth.position).length() < 1e-4, "at {time} s: {position} against {}", truth.position);
         }
     }
@@ -73,11 +73,11 @@ fn a_reading_after_the_imu_reading_of_its_time_is_put_in_at_that_time() {
     let (fix, imu) = (moved(run.sensors.gnss(&truth)), run.sensors.imu(&truth));
     let next = run.sensors.imu(&Truth { time: 3.0025, ..truth });
     run.estimator.gnss(&fix);
-    run.estimator.step(&imu).unwrap();
-    run.estimator.step(&next).unwrap();
-    late.step(&imu).unwrap();
+    answer(&mut run.estimator, &imu);
+    answer(&mut run.estimator, &next);
+    answer(&mut late, &imu);
     late.gnss(&fix);
-    late.step(&next).unwrap();
+    answer(&mut late, &next);
     assert!(same_filter(&run.estimator, &late));
 }
 
@@ -94,8 +94,8 @@ fn time_going_back_starts_it_again() {
     let mut run = found();
     run.tick = 200;
     let flown = run.fly(2.0);
-    assert!(flown[0].1.is_none());
-    let first = flown.iter().position(|(_, estimate)| estimate.is_some()).unwrap();
+    assert!(flown[0].1.estimate.is_none());
+    let first = flown.iter().position(|(_, answer)| answer.estimate.is_some()).unwrap();
     assert!((flown[first].0.time - 1.49).abs() < 1e-12, "{}", flown[first].0.time);
 }
 
@@ -104,12 +104,12 @@ fn a_gap_of_more_than_a_tenth_of_a_second_starts_it_again_and_a_shorter_one_does
     // 1/16 s without IMU readings, and it goes on; then 1/8 s, and it starts again.
     let mut run = found();
     run.tick += 24;
-    assert!(run.step().is_some());
+    assert!(run.step().estimate.is_some());
     run.tick += 49;
     let after = run.time(run.tick);
     let flown = run.fly(2.0);
-    assert!(flown[0].1.is_none());
-    let first = flown.iter().position(|(_, estimate)| estimate.is_some()).unwrap();
+    assert!(flown[0].1.estimate.is_none());
+    let first = flown.iter().position(|(_, answer)| answer.estimate.is_some()).unwrap();
     assert!(flown[first].0.time > after + 0.9, "{} after the gap at {after}", flown[first].0.time);
 }
 
@@ -122,7 +122,7 @@ fn a_reading_from_inside_a_gap_is_refused_as_it_starts_again() {
     run.estimator.barometer(&run.sensors.barometer(&Truth { time: 3.1, ..standing() }));
     run.tick = 1280;
     let flown = run.fly(1.5);
-    let first = flown.iter().find_map(|(_, estimate)| *estimate).unwrap();
+    let first = flown.iter().find(|(_, answer)| answer.estimate.is_some()).unwrap().1.clone();
     assert_eq!(first.status.rejected_barometer, 1);
 }
 
@@ -137,8 +137,8 @@ fn readings_of_the_same_time_as_the_last_of_their_kind_are_passed_over() {
     run.estimator.gnss(&fix);
     twice.gnss(&fix);
     twice.gnss(&fix);
-    assert!(run.estimator.step(&imu).unwrap().is_some());
-    let estimate = twice.step(&imu).unwrap().unwrap();
+    assert!(answer(&mut run.estimator, &imu).estimate.is_some());
+    let estimate = answer(&mut twice, &imu);
     assert!(same_filter(&run.estimator, &twice));
     assert_eq!(twice.step(&imu), Ok(None));
     assert!(same_filter(&run.estimator, &twice));
@@ -153,8 +153,8 @@ fn a_reading_older_than_the_time_it_has_reached_is_refused_and_counted() {
     let late = moved(run.sensors.gnss(&Truth { time: 2.95, ..standing() }));
     let imu = run.sensors.imu(&Truth { time: 3.0, ..standing() });
     run.estimator.gnss(&late);
-    let estimate = run.estimator.step(&imu).unwrap().unwrap();
-    without.step(&imu).unwrap();
+    let estimate = answer(&mut run.estimator, &imu);
+    answer(&mut without, &imu);
     assert_eq!(estimate.status.rejected_gnss, 1);
     assert!(same_filter(&run.estimator, &without));
 }
@@ -170,7 +170,7 @@ fn a_reading_more_than_a_tenth_of_a_second_ahead_of_the_imu_is_refused_and_count
     run.estimator.barometer(&far);
     run.estimator.barometer(&near);
     let imu = run.sensors.imu(&truth);
-    assert_eq!(run.estimator.step(&imu).unwrap().unwrap().status.rejected_barometer, 1);
+    assert_eq!(answer(&mut run.estimator, &imu).status.rejected_barometer, 1);
     let imu = run.sensors.imu(&Truth { time: 3.0025, ..truth });
-    assert_eq!(run.estimator.step(&imu).unwrap().unwrap().status.rejected_barometer, 1);
+    assert_eq!(answer(&mut run.estimator, &imu).status.rejected_barometer, 1);
 }

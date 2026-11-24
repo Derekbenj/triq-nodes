@@ -4,6 +4,7 @@ use crate::source::{Flight, Noise, Run, Sensors, Truth, attitude};
 use glam::{DQuat, DVec3};
 use std::f64::consts::{PI, TAU};
 use triq_algorithm_estimators::RoscopterSettings;
+use triq_message_types::Motion;
 use triq_models::earth::Origin;
 
 fn standing() -> Truth {
@@ -28,6 +29,12 @@ fn wrapped(angle: f64) -> f64 {
     (angle + PI).rem_euclid(TAU) - PI
 }
 
+/// The yaw of an estimate.
+fn yaw(estimate: &Motion) -> f64 {
+    let (yaw, _, _) = DQuat::from_array(estimate.attitude).to_euler(glam::EulerRot::ZYX);
+    yaw
+}
+
 #[test]
 fn a_gyroscope_bias_that_comes_after_it_starts_is_found() {
     // 2 s in, a second after it has found itself, the gyroscope's bias steps to half the bias's
@@ -38,7 +45,7 @@ fn a_gyroscope_bias_that_comes_after_it_starts_is_found() {
     run.fly(2.0);
     run.sensors.gyroscope_bias = bias;
     let flown = run.fly(20.0);
-    let found = DVec3::from_array(flown.last().unwrap().1.unwrap().status.gyro_bias);
+    let found = DVec3::from_array(flown.last().unwrap().1.status.gyro_bias);
     assert!((found - bias).abs().max_element() < 2e-4, "{found} against {bias}");
 }
 
@@ -57,19 +64,15 @@ fn a_wrong_starting_heading_is_put_right_the_short_way() {
     );
     let field = run.sensors.field;
     run.sensors.field = DQuat::from_rotation_z(-1.0) * field;
-    let started = run.fly(1.0);
-    let first = started.last().unwrap().1.unwrap();
-    let yaw = |estimate: &triq_algorithm_estimators::Estimate| {
-        let (yaw, _, _) = DQuat::from_array(estimate.motion.attitude).to_euler(glam::EulerRot::ZYX);
-        yaw
-    };
+    let started = run.estimates(1.0);
+    let (_, first, _) = started[started.len() - 1];
     assert!((wrapped(yaw(&first) - 3.0) - 1.0).abs() < 1e-9, "{}", yaw(&first));
     run.sensors.field = field;
-    let flown = run.fly(1.0);
-    for (_, estimate) in &flown {
-        assert!(wrapped(yaw(&estimate.unwrap()) - 3.0).abs() <= 1.0 + 1e-9);
+    let flown = run.estimates(1.0);
+    for (_, estimate, _) in &flown {
+        assert!(wrapped(yaw(estimate) - 3.0).abs() <= 1.0 + 1e-9);
     }
-    let last = flown.last().unwrap().1.unwrap();
+    let (_, last, _) = flown[flown.len() - 1];
     assert!(wrapped(yaw(&last) - 3.0).abs() < 0.01, "{}", yaw(&last));
 }
 
@@ -90,15 +93,12 @@ fn a_heading_correction_that_goes_part_of_the_way_goes_the_short_way() {
     run.sensors.field = DQuat::from_rotation_z(-1.0) * field;
     run.fly(1.0);
     run.sensors.field = field;
-    let yaw = |estimate: &triq_algorithm_estimators::Estimate| {
-        let (yaw, _, _) = DQuat::from_array(estimate.motion.attitude).to_euler(glam::EulerRot::ZYX);
-        wrapped(yaw - 3.0)
-    };
-    let flown = run.fly(2.0);
-    for (_, estimate) in &flown {
-        assert!(yaw(&estimate.unwrap()).abs() <= 1.0 + 1e-9, "{}", yaw(&estimate.unwrap()));
+    let flown = run.estimates(2.0);
+    for (_, estimate, _) in &flown {
+        assert!(wrapped(yaw(estimate) - 3.0).abs() <= 1.0 + 1e-9, "{}", yaw(estimate));
     }
-    assert!(yaw(&flown.last().unwrap().1.unwrap()).abs() < 0.02, "{}", yaw(&flown.last().unwrap().1.unwrap()));
+    let (_, last, _) = flown[flown.len() - 1];
+    assert!(wrapped(yaw(&last) - 3.0).abs() < 0.02, "{}", yaw(&last));
 }
 
 #[test]
@@ -111,15 +111,15 @@ fn a_wrong_starting_position_is_put_right_when_its_starting_deviation_allows_it(
     settings.starting_deviation[1] = 30.0;
     let mut run = Run::new(settings, Sensors::exact(Origin::default()), Flight::still(standing()), 400);
     run.sensors.gnss_offset = DVec3::new(0.0, 20.0, 0.0);
-    let started = run.fly(1.0);
-    let first = started.last().unwrap().1.unwrap();
-    assert!((first.motion.position[1] - 22.0).abs() < 1e-9, "{:?}", first.motion.position);
+    let started = run.estimates(1.0);
+    let (_, first, _) = started[started.len() - 1];
+    assert!((first.position[1] - 22.0).abs() < 1e-9, "{:?}", first.position);
     run.sensors.gnss_offset = DVec3::ZERO;
-    let flown = run.fly(1.0);
-    let (truth, last) = flown.last().unwrap();
-    let error = DVec3::from_array(last.unwrap().motion.position) - truth.position;
+    let flown = run.estimates(1.0);
+    let (truth, last, status) = flown[flown.len() - 1];
+    let error = DVec3::from_array(last.position) - truth.position;
     assert!(error.length() < 0.05, "{error}");
-    assert_eq!(last.unwrap().status.rejected_gnss, 0);
+    assert_eq!(status.rejected_gnss, 0);
 }
 
 #[test]
@@ -129,13 +129,12 @@ fn in_flight_with_exact_readings_the_estimate_follows_the_truth_in_the_worlds_ax
     // world's axes, and its attitude a quaternion of the body's: either sent along the body's, or
     // the wrong way round, would be off by metres a second and tenths of a radian.
     let mut run = Run::new(RoscopterSettings::default(), Sensors::exact(Origin::default()), flight(standing()), 400);
-    for (truth, estimate) in run.fly(30.0).iter().filter_map(|(truth, estimate)| estimate.map(|e| (truth, e))) {
-        let motion = estimate.motion;
+    for (truth, motion, status) in run.estimates(30.0) {
         assert!((DVec3::from_array(motion.position) - truth.position).length() < 0.02, "{motion:?}\n{truth:?}");
         assert!((DVec3::from_array(motion.velocity) - truth.velocity).length() < 0.02, "{motion:?}\n{truth:?}");
         assert!(DQuat::from_array(motion.attitude).angle_between(truth.attitude) < 0.005, "{motion:?}\n{truth:?}");
         // The rates are the gyroscope's, which reads exactly, less the bias the filter has found.
-        let bias = DVec3::from_array(estimate.status.gyro_bias);
+        let bias = DVec3::from_array(status.gyro_bias);
         assert!((DVec3::from_array(motion.rates) - (truth.rates - bias)).length() < 1e-15, "{motion:?}\n{truth:?}");
     }
 }
@@ -228,7 +227,7 @@ fn how_sure_it_is_does_not_depend_on_the_imus_rate() {
     let variance = |hz: u64| {
         let mut run =
             Run::new(RoscopterSettings::default(), Sensors::exact(Origin::default()), Flight::still(standing()), hz);
-        run.fly(30.0).last().unwrap().1.unwrap().status.variance
+        run.fly(30.0).last().unwrap().1.status.variance
     };
     let (slow, fast) = (variance(200), variance(400));
     for state in 0..12 {

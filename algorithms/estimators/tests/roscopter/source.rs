@@ -3,12 +3,13 @@
 use glam::{DMat3, DQuat, DVec3};
 use nalgebra::SVector;
 use std::f64::consts::{PI, TAU};
-use triq_algorithm_estimators::{Estimate, Roscopter, RoscopterSettings};
-use triq_message_types::{Barometer, Gnss, Imu, Magnetometer, fixes};
+use triq_algorithm_estimators::{Answer, Roscopter, RoscopterSettings};
+use triq_message_types::{Barometer, EstimatorStatus, Gnss, Imu, Magnetometer, Motion, fixes};
 use triq_models::earth::{self, GRAVITY, Origin, Place};
 
-/// The date the sensors' magnetic field is taken on: the estimator's default.
-pub const DATE: f64 = 2027.5;
+/// The date the sensors' magnetic field is taken on: the estimator's default, and the
+/// magnetometer node's.
+pub const DATE: f64 = 2025.0;
 
 /// How a body is and moves at one moment.
 #[derive(Debug, Clone, Copy)]
@@ -246,6 +247,11 @@ impl Sensors {
     }
 }
 
+/// What `estimator` answers `imu` with: a reading that is a number, of a time the last was not.
+pub fn answer(estimator: &mut Roscopter, imu: &Imu) -> Answer {
+    estimator.step(imu).unwrap().unwrap()
+}
+
 /// An estimator flying with a body's sensors: the IMU at `hz`, and ROSflight's others on the
 /// IMU's ticks, the fix at 10 Hz, the barometer at 100 and the magnetometer at 50, each given
 /// to the estimator before the IMU reading of its time.
@@ -268,13 +274,14 @@ impl Run {
         tick as f64 / self.hz as f64
     }
 
-    /// One IMU reading, and the others due with it: the estimate, if there is one.
-    pub fn step(&mut self) -> Option<Estimate> {
-        self.try_step().unwrap()
+    /// One IMU reading, and the others due with it: the estimator's answer. Each reading of a run
+    /// is a number, of a time the last was not.
+    pub fn step(&mut self) -> Answer {
+        self.try_step().unwrap().unwrap()
     }
 
     /// One IMU reading, and the others due with it: what the estimator makes of it.
-    pub fn try_step(&mut self) -> Result<Option<Estimate>, String> {
+    pub fn try_step(&mut self) -> Result<Option<Answer>, String> {
         let (tick, hz) = (self.tick, self.hz);
         self.flight.to(self.time(tick));
         let truth = self.flight.truth;
@@ -295,14 +302,23 @@ impl Run {
         self.estimator.step(&reading)
     }
 
-    /// Fly on for `seconds`: the truth and the estimate at each IMU reading.
-    pub fn fly(&mut self, seconds: f64) -> Vec<(Truth, Option<Estimate>)> {
+    /// Fly on for `seconds`: the truth and the answer at each IMU reading.
+    pub fn fly(&mut self, seconds: f64) -> Vec<(Truth, Answer)> {
         let ticks = (seconds * self.hz as f64).round() as u64;
         (0..ticks)
             .map(|_| {
-                let estimate = self.step();
-                (self.flight.truth, estimate)
+                let answer = self.step();
+                (self.flight.truth, answer)
             })
+            .collect()
+    }
+
+    /// Fly on for `seconds`: the truth and the estimate at each IMU reading once it has found
+    /// itself, with the status that goes with it.
+    pub fn estimates(&mut self, seconds: f64) -> Vec<(Truth, Motion, EstimatorStatus)> {
+        self.fly(seconds)
+            .into_iter()
+            .filter_map(|(truth, answer)| answer.estimate.map(|motion| (truth, motion, answer.status)))
             .collect()
     }
 
