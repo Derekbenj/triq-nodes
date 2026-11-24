@@ -83,11 +83,14 @@ struct Body {
     /// How large its collider is, see [`size`]: how far it moves to start out of another.
     size: f64,
     paused: bool,
-    /// Its velocity and its turning, along and about the world's axes, when the last step ended
-    /// or it was last put somewhere: what the next step's change is from.
+    /// Its velocity, its attitude and its turning, along and about the world's axes, when the
+    /// last step ended or it was last put somewhere: what the next step's change is from.
     velocity: DVec3,
+    attitude: DQuat,
     turning: DVec3,
-    /// What the last step made of that change, along and about its own axes.
+    /// What the last step made of that change, along and about its own axes: its rates and what
+    /// it felt, as means over the step, and how fast its turning grew.
+    rates: DVec3,
     specific_force: DVec3,
     angular_acceleration: DVec3,
 }
@@ -145,7 +148,9 @@ impl World {
             size: size(&blueprint.shape),
             paused: false,
             velocity: DVec3::ZERO,
+            attitude: DQuat::IDENTITY,
             turning: DVec3::ZERO,
+            rates: DVec3::ZERO,
             specific_force: DVec3::ZERO,
             angular_acceleration: DVec3::ZERO,
         };
@@ -154,8 +159,9 @@ impl World {
         handle
     }
 
-    /// Put a body at `start`, moving as it says, with nothing pushing it: a new start. What it
-    /// feels next is what it feels from there, not the change from how it moved before.
+    /// Put a body at `start`, moving as it says, with nothing pushing it: a new start. How it
+    /// turns and what it feels over its next step are from there, not from how it moved before;
+    /// until then it has no step behind it, and says it turns at nothing and feels nothing.
     ///
     /// It starts as near `start` as it may. A body held to the ground starts on it, level and
     /// facing the start's way, with none of the start's velocity down; one that collides with the
@@ -193,8 +199,8 @@ impl World {
         rigid.set_angvel(DVec3::ZERO, true);
         rigid.reset_forces(true);
         rigid.reset_torques(true);
-        (kept.velocity, kept.turning) = (start.velocity, DVec3::ZERO);
-        (kept.specific_force, kept.angular_acceleration) = (DVec3::ZERO, DVec3::ZERO);
+        (kept.velocity, kept.attitude, kept.turning) = (start.velocity, pose.rotation, DVec3::ZERO);
+        (kept.rates, kept.specific_force, kept.angular_acceleration) = (DVec3::ZERO, DVec3::ZERO, DVec3::ZERO);
     }
 
     /// Make a body anew from `blueprint`, where it is and moving as it is. It is seated as a new
@@ -275,44 +281,51 @@ impl World {
                 continue;
             }
             let (velocity, turning, turn) = (rigid.linvel(), rigid.angvel(), *rigid.rotation());
-            // The change of its velocity over the step is its mean acceleration over it, whatever
-            // made it: a push, or the ground stopping it. An accelerometer feels that less
-            // gravity's, along its own axes, whether gravity pulls the body or not.
-            //
-            // Its rates are its turning along its own axes, R⁻¹ω. Its axes turn about ω itself,
-            // which leaves ω along them as it is, so its rates change only as ω does: R⁻¹ω̇.
-            let specific_force = turn.inverse() * ((velocity - kept.velocity) / self.dt - self.rapier.gravity);
+            // Its rates are the turn it made over the step, about its own axes, over the step's
+            // time: turning at them for the step takes it from where it faced to where it faces.
+            // rapier's turning at the step's end is not that (see the README).
+            let turned = rotation_vector(kept.attitude.inverse() * turn);
+            let rates = turned / self.dt;
+            // The change of its velocity over the step is its mean acceleration over it, along
+            // the world's axes, whatever made it: a push, or the ground stopping it. An
+            // accelerometer feels that less gravity's, whether gravity pulls the body or not.
+            // Along the axes the body had halfway through the step, that is the mean along the
+            // axes it turned through, to second order in the turn (see the README).
+            let halfway = kept.attitude * DQuat::from_scaled_axis(turned / 2.0);
+            let specific_force = halfway.inverse() * ((velocity - kept.velocity) / self.dt - self.rapier.gravity);
+            // Its turning along its own axes is R⁻¹ω. Its axes turn about ω itself, which leaves
+            // ω along them as it is, so that changes only as ω does: R⁻¹ω̇.
             let angular_acceleration = turn.inverse() * ((turning - kept.turning) / self.dt);
-            let numbers = [rigid.translation(), velocity, turning, specific_force, angular_acceleration];
+            let numbers = [rigid.translation(), velocity, turning, rates, specific_force, angular_acceleration];
             // rapier itself holds a body whose motion stopped being a number where it last was.
             if quarantined.contains(&kept.rapier) || !turn.is_finite() || !numbers.iter().all(|v| v.is_finite()) {
                 gone.push(*handle);
                 continue;
             }
-            (kept.velocity, kept.turning) = (velocity, turning);
-            (kept.specific_force, kept.angular_acceleration) = (specific_force, angular_acceleration);
+            (kept.velocity, kept.attitude, kept.turning) = (velocity, turn, turning);
+            (kept.rates, kept.specific_force, kept.angular_acceleration) =
+                (rates, specific_force, angular_acceleration);
         }
         for handle in gone {
             self.remove(handle);
         }
     }
 
-    /// How a body moves: as the last step left it, or where it was last put. `None` for a body
-    /// that is not in the world.
+    /// How a body moves: as the last step left it, or where it was last put, with its rates and
+    /// what it felt as means over that step. `None` for a body that is not in the world.
     pub fn motion(&self, body: Handle) -> Option<Motion> {
         let kept = self.bodies.get(&body)?;
         let rigid = self.rapier.bodies.get(kept.rapier)?;
-        let turn = *rigid.rotation();
         Some(Motion {
             position: rigid.translation(),
             velocity: rigid.linvel(),
-            attitude: turn,
-            rates: turn.inverse() * rigid.angvel(),
+            attitude: *rigid.rotation(),
+            rates: kept.rates,
             specific_force: kept.specific_force,
         })
     }
 
-    /// How fast a body's turning rates grew over the last step, about its own axes.
+    /// How fast a body's turning grew over the last step, about its own axes.
     pub fn angular_acceleration(&self, body: Handle) -> Option<DVec3> {
         self.bodies.get(&body).map(|kept| kept.angular_acceleration)
     }
@@ -352,7 +365,7 @@ impl World {
             .additional_mass_properties(mass(blueprint))
             .gravity_scale(gravity_scale(blueprint))
             .can_sleep(false)
-            // rapier would hold a body to a quarter turn a step, for the sake of collisions
+            // rapier would hold a body to an eighth of a turn a step, for the sake of collisions
             // between fast bodies: 314 rad/s at 400 Hz. A body here turns as it is pushed to.
             .allow_fast_rotation(true);
         let rapier = self.rapier.insert_body(body);
@@ -389,6 +402,17 @@ fn mass(blueprint: &Blueprint) -> MassProperties {
 
 fn gravity_scale(blueprint: &Blueprint) -> f64 {
     if blueprint.weightless { 0.0 } else { 1.0 }
+}
+
+/// The axis `turn` turns about times the angle it turns by, the shorter way round: at most half
+/// a turn. glam's `to_scaled_axis` goes the longer way round when w is negative, and takes a
+/// turn of under 2 · 10⁻⁸ rad for none.
+fn rotation_vector(turn: DQuat) -> DVec3 {
+    // q and −q are the same turn, and the one whose w is not negative goes the shorter way.
+    let turn = if turn.w < 0.0 { -turn } else { turn };
+    // Its x, y and z are the axis times the sine of half the angle, and w is the cosine.
+    let sine = turn.xyz().length();
+    if sine == 0.0 { DVec3::ZERO } else { turn.xyz() * (2.0 * sine.atan2(turn.w) / sine) }
 }
 
 /// What a body of `shape` collides as.
