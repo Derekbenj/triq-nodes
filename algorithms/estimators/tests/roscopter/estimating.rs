@@ -1,6 +1,6 @@
 //! What the estimator says at rest and in flight: a bias and wrong starts put right, its errors
 //! against what its covariance says they are, and how sure it is at two rates.
-use crate::source::{Flight, Noise, Run, Sensors, Truth, attitude};
+use crate::source::{Flight, Noise, Run, Sensors, Truth, answer, attitude};
 use glam::{DQuat, DVec3};
 use std::f64::consts::{PI, TAU};
 use triq_algorithm_estimators::RoscopterSettings;
@@ -128,6 +128,29 @@ fn a_receiver_that_steps_10_m_is_followed_again_when_every_fix_has_been_refused_
 }
 
 #[test]
+fn a_heading_corrects_the_yaw_and_the_bias_about_down_and_nothing_else() {
+    // A field turned 0.01 rad, read once at 3 s: the yaw and the bias about down move, and every
+    // other state is as it would have been without it, however their covariances go.
+    let mut run =
+        Run::new(RoscopterSettings::default(), Sensors::exact(Origin::default()), Flight::still(standing()), 400);
+    run.fly(3.0);
+    let mut without = run.estimator.clone();
+    let truth = Truth { time: 3.0, ..standing() };
+    let field = run.sensors.field;
+    run.sensors.field = DQuat::from_rotation_z(0.01) * field;
+    let turned = run.sensors.magnetometer(&truth);
+    run.estimator.magnetometer(&turned);
+    let imu = run.sensors.imu(&truth);
+    answer(&mut run.estimator, &imu);
+    answer(&mut without, &imu);
+    let (with, without) = (run.estimator.filter().unwrap().state(), without.filter().unwrap().state());
+    for state in 0..12 {
+        let moved = with[state] != without[state];
+        assert_eq!(moved, state == 8 || state == 11, "state {state}: {} against {}", with[state], without[state]);
+    }
+}
+
+#[test]
 fn a_heading_refused_for_lost_after_is_taken_from_the_compass() {
     // At rest, from 3 s the declination it is told is 0.3 rad more than the field's: every
     // heading is 0.3 rad from its yaw, past the gate. After 5 s of refusing them it takes the
@@ -175,7 +198,8 @@ fn in_flight_with_exact_readings_the_estimate_follows_the_truth_in_the_worlds_ax
 /// start finds:
 ///
 /// - roll and pitch, from the mean of 400 accelerometer readings of 0.0123 m/s² per √Hz, each
-///   0.245 m/s² at 400 Hz: 0.0123 m/s², or 1.25e-3 rad of g;
+///   0.245 m/s² at 400 Hz: 0.0123 m/s², or 1.25e-3 rad of g; against the change of velocity of
+///   two fixes of 0.007 m/s a second apart, √2·0.007 m/s², or 1.0e-3 rad of g: 1.6e-3 in all;
 /// - the heading's own error, from the mean of 50 fields of 2.0e-7 T on each axis, across the
 ///   level 21.2 µT of the field: 2.0e-7/(21.2e-6·√50) = 1.35e-3 rad. What the tilt makes of it
 ///   the start works out for itself;
@@ -185,7 +209,7 @@ fn in_flight_with_exact_readings_the_estimate_follows_the_truth_in_the_worlds_ax
 /// The process noise is none, since the truth has none.
 fn as_its_start_finds() -> RoscopterSettings {
     RoscopterSettings {
-        tilt_deviation: 1.25e-3,
+        tilt_deviation: 1.6e-3,
         heading_deviation: 1.35e-3,
         bias_deviation: 0.005,
         gnss_altitude_noise: 0.5,
@@ -200,7 +224,8 @@ fn as_its_start_finds() -> RoscopterSettings {
 /// Every sensor is noisy as the settings say, but, unless `noisy_start`, the barometer and the
 /// fixes' altitudes while it starts: then its anchor is exact, and only what comes after it is
 /// tested.
-fn mean_nees(flight: fn(Truth) -> Flight, times: &[f64], noisy_start: bool) -> Vec<f64> {
+/// The receiver stops at `fixes_stop`, if it is given.
+fn mean_nees(flight: fn(Truth) -> Flight, times: &[f64], noisy_start: bool, fixes_stop: Option<f64>) -> Vec<f64> {
     let runs = 16;
     let each: Vec<Vec<f64>> = std::thread::scope(|scope| {
         let threads: Vec<_> = (0..runs)
@@ -222,6 +247,10 @@ fn mean_nees(flight: fn(Truth) -> Flight, times: &[f64], noisy_start: bool) -> V
                     times
                         .iter()
                         .map(|time| {
+                            if let Some(stop) = fixes_stop.filter(|stop| now < *stop && *stop < *time) {
+                                run.fly(stop - now);
+                                (run.fixes, now) = (false, stop);
+                            }
                             run.fly(time - now);
                             now = *time;
                             run.nees()
@@ -244,7 +273,7 @@ const BAND: (f64, f64) = (8.374, 16.443);
 #[test]
 fn at_rest_with_noise_the_errors_are_what_the_covariance_says() {
     let times = [5.0, 10.0, 20.0, 30.0];
-    for (time, nees) in times.iter().zip(mean_nees(Flight::still, &times, true)) {
+    for (time, nees) in times.iter().zip(mean_nees(Flight::still, &times, true, None)) {
         assert!(BAND.0 < nees && nees < BAND.1, "at {time} s the mean NEES is {nees}");
     }
 }
@@ -252,7 +281,18 @@ fn at_rest_with_noise_the_errors_are_what_the_covariance_says() {
 #[test]
 fn in_flight_with_noise_the_errors_are_what_the_covariance_says() {
     let times = [5.0, 10.0, 20.0, 30.0];
-    for (time, nees) in times.iter().zip(mean_nees(flight, &times, false)) {
+    for (time, nees) in times.iter().zip(mean_nees(flight, &times, true, None)) {
+        assert!(BAND.0 < nees && nees < BAND.1, "at {time} s the mean NEES is {nees}");
+    }
+}
+
+#[test]
+fn at_rest_when_the_fixes_stop_the_errors_are_still_what_the_covariance_says() {
+    // No fix from 10 s on: position, velocity and tilt are held by nothing but the IMU, and
+    // their covariance grows as theirs do; the heading holds the yaw. Five, twenty and thirty
+    // seconds on, the mean NEES is in the band, as before the fixes stopped.
+    let times = [15.0, 30.0, 40.0];
+    for (time, nees) in times.iter().zip(mean_nees(Flight::still, &times, true, Some(10.0))) {
         assert!(BAND.0 < nees && nees < BAND.1, "at {time} s the mean NEES is {nees}");
     }
 }

@@ -80,10 +80,17 @@ fn without_a_fix_or_a_field_it_does_not_find_itself_until_one_comes() {
             let answer = estimator.step(&sensors.imu(&truth)).unwrap().unwrap();
             assert!(answer.estimate.is_none(), "{missing} missing at {} s", truth.time);
         }
-        truth.time = 2.0;
-        estimator.gnss(&sensors.gnss(&truth));
-        estimator.magnetometer(&sensors.magnetometer(&truth));
-        assert!(estimator.step(&sensors.imu(&truth)).unwrap().unwrap().estimate.is_some(), "{missing} came at 2 s");
+        // The missing one comes, and with the next fix it finds itself: the first fix and that
+        // one give the specific force in the world.
+        for time in [2.0, 2.0025, 2.005, 2.0075, 2.01] {
+            truth.time = time;
+            if time == 2.0 || time == 2.01 {
+                estimator.gnss(&sensors.gnss(&truth));
+                estimator.magnetometer(&sensors.magnetometer(&truth));
+            }
+            let found = estimator.step(&sensors.imu(&truth)).unwrap().unwrap().estimate.is_some();
+            assert_eq!(found, missing == "field" || time == 2.01, "{missing} came at 2 s, at {time} s");
+        }
     }
 }
 
@@ -153,6 +160,39 @@ fn it_starts_with_no_bias_and_finds_a_constant_one() {
     assert_eq!(estimates[0].2.gyro_bias, [0.0; 3]);
     let found = DVec3::from_array(estimates[estimates.len() - 1].2.gyro_bias);
     assert!((found - bias).abs().max_element() < 8e-5, "{found} against {bias}");
+}
+
+#[test]
+fn starting_in_a_turn_banked_27_degrees_it_is_right_from_the_first_and_refuses_no_fix() {
+    // At 10 m/s turning at 0.5 rad/s, a coordinated turn banks atan(5/9.81) = 27°, and the
+    // accelerometer reads level: its specific force is along the body's down. The fixes' change
+    // of velocity says how the world sees that force, and the start takes its attitude from the
+    // two, as means over the second since the first fix. The mean of a vector that turns at r for
+    // T is the middle one's, short by (rT)²/24 across the turn, and so is the attitude: 0.25/24 =
+    // 0.010 rad. Read exactly, it starts within that and a millimetre of where the fix puts it,
+    // every fix is taken, and from 3 s on the corrections have it within 3 mrad of what the
+    // filter's Euler steps leave of a turn of 0.5 rad/s.
+    let (speed, rate) = (10.0f64, 0.5f64);
+    let bank = (speed * rate / GRAVITY).atan();
+    let start = Truth { velocity: DVec3::new(speed, 0.0, 0.0), ..Truth::still(DVec3::ZERO, attitude(bank, 0.0, 0.0)) };
+    let turning = Flight::new(start, move |t| {
+        let heading = rate * t;
+        let toward = DVec3::new(-heading.sin(), heading.cos(), 0.0) * speed * rate;
+        (toward, DVec3::new(0.0, bank.sin() * rate, bank.cos() * rate))
+    });
+    let mut run = Run::new(RoscopterSettings::default(), Sensors::exact(Origin::default()), turning, 400);
+    let estimates = run.estimates(11.0);
+    let (truth, first, _) = estimates[0];
+    let bound = (rate * 1.0f64).powi(2) / 24.0;
+    assert!((DVec3::from_array(first.position) - truth.position).length() < 1e-3, "{first:?}\n{truth:?}");
+    assert!(DQuat::from_array(first.attitude).angle_between(truth.attitude) < bound, "{first:?}\n{truth:?}");
+    for (truth, motion, status) in &estimates {
+        assert!((DVec3::from_array(motion.position) - truth.position).length() < 0.02, "{motion:?}\n{truth:?}");
+        if truth.time >= 3.0 {
+            assert!(DQuat::from_array(motion.attitude).angle_between(truth.attitude) < 3e-3, "{motion:?}\n{truth:?}");
+        }
+        assert_eq!(status.rejected_gnss, 0);
+    }
 }
 
 #[test]

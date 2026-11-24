@@ -73,6 +73,22 @@ fn a_correction_is_the_kalman_update_worked_by_hand() {
 }
 
 #[test]
+fn a_correction_kept_to_some_states_moves_only_them_and_its_covariance_is_josephs() {
+    // The same reading of north, kept to north. The gain on north is still 4/5, from the whole
+    // S, and on the velocity none: north moves 4 m and the velocity not at all. With A = I − K·H,
+    // which is the identity but 1 − 0.8 = 0.2 for north, A·P·Aᵀ + K·R·Kᵀ is north's
+    // 0.2²·4 + 0.8²·1 = 0.8, both's 0.2·2 = 0.4, and the velocity's 3, as before.
+    let mut filter = Filter::new(State::zeros(), correlated()).unwrap();
+    let mut only_north = [false; 12];
+    only_north[0] = true;
+    filter.correct_only(&one(5.0), &north(), &variance(1.0), 10.0, &only_north).unwrap();
+    assert!((filter.state()[0] - 4.0).abs() < 1e-14 && filter.state()[3] == 0.0, "{}", filter.state());
+    let after = filter.covariance();
+    assert!((after[(0, 0)] - 0.8).abs() < 1e-14 && (after[(0, 3)] - 0.4).abs() < 1e-14, "{after}");
+    assert_eq!(after[(3, 3)], 3.0);
+}
+
+#[test]
 fn a_correction_further_than_the_gate_is_refused_and_changes_nothing() {
     // 5 m off with S = 5 is √5 = 2.24 standard deviations of the innovation.
     let mut filter = Filter::new(State::zeros(), correlated()).unwrap();

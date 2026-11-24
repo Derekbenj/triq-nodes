@@ -262,11 +262,13 @@ pub struct Run {
     pub hz: u64,
     /// The next IMU reading's number, from 0 at the flight's start.
     pub tick: u64,
+    /// Whether the receiver gives fixes.
+    pub fixes: bool,
 }
 
 impl Run {
     pub fn new(settings: RoscopterSettings, sensors: Sensors, flight: Flight, hz: u64) -> Self {
-        Self { estimator: Roscopter::new(settings).unwrap(), sensors, flight, hz, tick: 0 }
+        Self { estimator: Roscopter::new(settings).unwrap(), sensors, flight, hz, tick: 0, fixes: true }
     }
 
     /// The time of IMU reading `tick`.
@@ -293,7 +295,7 @@ impl Run {
             let reading = self.sensors.barometer(&truth);
             self.estimator.barometer(&reading);
         }
-        if tick % (hz / 10) == 0 {
+        if self.fixes && tick % (hz / 10) == 0 {
             let reading = self.sensors.gnss(&truth);
             self.estimator.gnss(&reading);
         }

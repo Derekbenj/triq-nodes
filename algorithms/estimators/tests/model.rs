@@ -82,6 +82,16 @@ fn yaw_pitch_and_roll_turn_the_body_as_their_names_say() {
 }
 
 #[test]
+fn the_angles_of_a_turn_are_the_angles_it_was_made_of() {
+    let mut random = Uniform(5);
+    for _ in 0..500 {
+        let made = Vector3::from([random.next(-3.1, 3.1), random.next(-1.5, 1.5), random.next(-3.1, 3.1)]);
+        let found = model::angles(&rotation(&made));
+        assert!((found - made).amax() < 1e-12, "{found} against {made}");
+    }
+}
+
+#[test]
 fn rates_about_the_body_change_the_angles_so_that_the_body_turns_at_those_rates() {
     // A body turning at ω about its own axes turns as Ṙ = R·[ω]×. Moving the angles at S(Θ)·ω for
     // a moment must turn R that way, whatever the angles short of ±90° of pitch.
