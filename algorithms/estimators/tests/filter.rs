@@ -3,7 +3,7 @@
 use nalgebra::{SMatrix, SVector, Vector3};
 use std::f64::consts::PI;
 use triq_algorithm_estimators::filter::{Filter, ProcessNoise, Refusal};
-use triq_algorithm_estimators::model::{Covariance, ImuReading, PITCH, PITCH_LIMIT, State, YAW};
+use triq_algorithm_estimators::model::{Covariance, ImuReading, PITCH, PITCH_LIMIT, ROLL, State, YAW};
 
 const G: f64 = 9.81;
 
@@ -154,14 +154,16 @@ fn a_correction_that_would_pitch_the_state_past_its_limit_is_refused() {
 
 #[test]
 fn a_correction_wraps_roll_and_yaw_the_short_way() {
-    let mut state = State::zeros();
-    state[YAW] = 3.0;
-    let mut filter = Filter::new(state, Covariance::identity()).unwrap();
-    let mut yaw = SMatrix::<f64, 1, 12>::zeros();
-    yaw[(0, YAW)] = 1.0;
-    // Read 0.4 rad further on, exactly: yaw 3.4 is −2π + 3.4.
-    filter.correct(&one(0.4), &yaw, &variance(1e-12), 10.0).unwrap();
-    assert!((filter.state()[YAW] - (3.4 - 2.0 * PI)).abs() < 1e-9, "{}", filter.state()[YAW]);
+    for angle in [ROLL, YAW] {
+        let mut state = State::zeros();
+        state[angle] = 3.0;
+        let mut filter = Filter::new(state, Covariance::identity()).unwrap();
+        let mut reading = SMatrix::<f64, 1, 12>::zeros();
+        reading[(0, angle)] = 1.0;
+        // Read 0.4 rad further on, exactly: 3.4 is −2π + 3.4.
+        filter.correct(&one(0.4), &reading, &variance(1e-12), 10.0).unwrap();
+        assert!((filter.state()[angle] - (3.4 - 2.0 * PI)).abs() < 1e-9, "{angle}: {}", filter.state()[angle]);
+    }
 }
 
 #[test]
@@ -181,6 +183,62 @@ fn a_prediction_moves_the_state_at_its_rate_for_dt() {
     assert!((after[0] - north).abs() < 1e-15 && (after[1] - east).abs() < 1e-15, "{after}");
     assert!((after[3] - 2.0).abs() < 1e-15, "{after}");
     assert!((after[YAW] - (3.15 - 2.0 * PI)).abs() < 1e-14, "{}", after[YAW]);
+}
+
+#[test]
+fn a_prediction_wraps_roll_the_short_way() {
+    // Rolled 3.1 rad, upside down, and rolling at 1 rad/s for 0.1 s: 3.2 is −2π + 3.2.
+    let mut state = State::zeros();
+    state[ROLL] = 3.1;
+    let mut filter = Filter::new(state, Covariance::identity()).unwrap();
+    let rolling = ImuReading { specific_force: Vector3::new(0.0, 0.0, G), rates: Vector3::new(1.0, 0.0, 0.0) };
+    filter.predict(&rolling, 0.1, &quiet()).unwrap();
+    assert!((filter.state()[ROLL] - (3.2 - 2.0 * PI)).abs() < 1e-14, "{}", filter.state()[ROLL]);
+}
+
+/// A covariance of one state alone, with a variance of 1, and of 1e-12 for the rest: as little as
+/// leaves it positive definite after a step, as rounding has it.
+fn only(state: usize) -> Covariance {
+    let mut covariance = Covariance::identity() * 1e-12;
+    covariance[(state, state)] = 1.0;
+    covariance
+}
+
+#[test]
+fn a_predictions_covariance_carries_a_tilt_into_where_it_is_to_the_second_order() {
+    // Level and still, unsure only of the pitch, by 1 rad². A pitch error θ tilts gravity into
+    // the body's front by −g·θ, so after dt the front velocity is off by −g·θ·dt and north by
+    // −g·θ·dt²/2: that is A²·dt²/2, for nothing else moves north with the pitch at once. With
+    // dt = 0.1 s, north's variance is (g·dt²/2)², the velocity's (g·dt)² and theirs together the
+    // product, exactly, for A³ carries nothing more from the pitch.
+    let mut filter = Filter::new(State::zeros(), only(PITCH)).unwrap();
+    let dt = 0.1;
+    filter.predict(&still(), dt, &quiet()).unwrap();
+    let (north, front) = (-G * dt * dt / 2.0, -G * dt);
+    let covariance = filter.covariance();
+    assert!((covariance[(0, 0)] - north * north).abs() < 1e-10, "{covariance}");
+    assert!((covariance[(3, 3)] - front * front).abs() < 1e-10, "{covariance}");
+    assert!((covariance[(0, 3)] - north * front).abs() < 1e-10, "{covariance}");
+    assert!((covariance[(0, PITCH)] - north).abs() < 1e-10, "{covariance}");
+}
+
+#[test]
+fn a_predictions_covariance_is_carried_by_the_motion_where_the_step_starts() {
+    // Flying north at 2 m/s with a yaw of 0, turning at 0.2 rad/s, unsure only of the yaw. Where
+    // the step starts, a yaw error moves the vehicle east at 2 m/s and north not at all, and
+    // nothing else moves with the yaw: after 0.25 s east's variance is (2·0.25)² and north's
+    // none. Taken where the step ends, at a yaw of 0.05, north would move with the yaw too, by
+    // −2·sin 0.05·0.25 = −0.025 m a radian.
+    let mut state = State::zeros();
+    state[3] = 2.0;
+    let mut filter = Filter::new(state, only(YAW)).unwrap();
+    let turning = ImuReading { specific_force: Vector3::new(0.0, 0.4, -G), rates: Vector3::new(0.0, 0.0, 0.2) };
+    filter.predict(&turning, 0.25, &quiet()).unwrap();
+    let covariance = filter.covariance();
+    assert!(covariance[(0, 0)].abs() < 1e-10, "{covariance}");
+    assert!((covariance[(1, 1)] - 0.25).abs() < 1e-10, "{covariance}");
+    assert!((covariance[(1, YAW)] - 0.5).abs() < 1e-10, "{covariance}");
+    assert!((covariance[(YAW, YAW)] - 1.0).abs() < 1e-10, "{covariance}");
 }
 
 #[test]

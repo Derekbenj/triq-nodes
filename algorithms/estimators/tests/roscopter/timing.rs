@@ -1,7 +1,10 @@
 //! When readings are put in: each at its own time, and what the time between IMU readings does.
 use crate::source::{Flight, Noise, Run, Sensors, Truth, answer, attitude};
 use glam::DVec3;
+use nalgebra::Vector3;
 use std::f64::consts::PI;
+use triq_algorithm_estimators::corrections;
+use triq_algorithm_estimators::model::ImuReading;
 use triq_algorithm_estimators::{Roscopter, RoscopterSettings};
 use triq_message_types::Gnss;
 use triq_models::earth::Origin;
@@ -88,6 +91,38 @@ fn moved(fix: Gnss) -> Gnss {
 }
 
 #[test]
+fn readings_of_one_time_are_put_in_the_field_first_and_the_fix_after() {
+    // At 3 s a field read facing 0.01 rad further east and a fix 1.1 cm north come together. As
+    // ROScopter has it, the magnetometer goes before the receiver: the estimator's filter is its
+    // own predicted to 3 s, corrected by the heading, then by the fix. Each correction moves the
+    // state the other is worked out at, so the other order is another filter.
+    let mut run = found();
+    let settings = RoscopterSettings::default();
+    let mut twin = run.estimator.filter().unwrap().clone();
+    let truth = Truth { time: 3.0, ..standing() };
+    let fix = moved(run.sensors.gnss(&truth));
+    let field = run.sensors.magnetometer(&Truth { attitude: attitude(0.0, 0.0, 0.71), ..truth });
+    let imu = run.sensors.imu(&truth);
+    run.estimator.gnss(&fix);
+    run.estimator.magnetometer(&field);
+    answer(&mut run.estimator, &imu);
+    let reading =
+        ImuReading { specific_force: Vector3::from(imu.acceleration), rates: Vector3::from(imu.angular_rate) };
+    twin.predict(&reading, 3.0 - run.time(1199), &settings.process()).unwrap();
+    let (noise, declination) = (settings.sensors(), settings.declination().unwrap());
+    let mut other = twin.clone();
+    corrections::heading(&mut twin, &field, declination, &noise).unwrap();
+    corrections::gnss(&mut twin, &fix, &settings.origin, &noise).unwrap();
+    corrections::gnss(&mut other, &fix, &settings.origin, &noise).unwrap();
+    corrections::heading(&mut other, &field, declination, &noise).unwrap();
+    let filter = run.estimator.filter().unwrap();
+    assert_eq!((filter.state(), filter.covariance()), (twin.state(), twin.covariance()));
+    // Apart by 6e-5 in the state: far more than rounding.
+    let apart = (other.state() - twin.state()).amax();
+    assert!(apart > 1e-6, "{apart}");
+}
+
+#[test]
 fn time_going_back_starts_it_again_as_a_new_estimator() {
     // At 3 s the world starts again from 0.5 s. That IMU reading starts the estimator again as a
     // new one: what it had refused is forgotten, and a pressure it held from the old world, of
@@ -108,19 +143,23 @@ fn time_going_back_starts_it_again_as_a_new_estimator() {
 
 #[test]
 fn a_gap_up_to_the_longest_is_predicted_through_and_a_longer_one_starts_it_again() {
-    // 1/8 s without IMU readings, or anything else, and it goes on at once. Then 1.25 s, more
-    // than the longest gap of 1 s, and it starts again, says why, and finds itself again a second
-    // or more on.
-    let mut run = found();
-    run.tick += 49;
-    assert!(run.step().estimate.is_some());
-    run.tick += 499;
+    // At 256 Hz, whose times are exact in binary. A gap of the longest, 1 s exactly, without IMU
+    // readings or anything else, and it goes on at once. Then one of 1 + 1/256 s, and it starts
+    // again, says why, and finds itself again once it has a hundred pressures from then, which at
+    // 128 Hz take 99/128 s.
+    let mut run =
+        Run::new(RoscopterSettings::default(), Sensors::exact(Origin::default()), Flight::still(standing()), 256);
+    run.fly(3.0);
+    run.tick += 255;
+    let answer = run.step();
+    assert!(answer.estimate.is_some() && answer.notes.is_empty(), "{:?}", answer.notes);
+    run.tick += 256;
     let after = run.time(run.tick);
     let flown = run.fly(2.0);
     assert!(flown[0].1.estimate.is_none());
     assert!(flown[0].1.notes.iter().any(|note| note.contains("longest gap")), "{:?}", flown[0].1.notes);
     let first = flown.iter().position(|(_, answer)| answer.estimate.is_some()).unwrap();
-    assert!(flown[first].0.time > after + 0.99, "{} after the gap at {after}", flown[first].0.time);
+    assert!(flown[first].0.time >= after + 99.0 / 128.0, "{} after the gap at {after}", flown[first].0.time);
 }
 
 #[test]
@@ -231,11 +270,11 @@ fn a_reading_ahead_of_the_imu_reading_stepped_to_but_not_of_the_newest_heard_is_
 
 #[test]
 fn a_reading_more_than_a_tenth_of_a_second_ahead_of_the_imu_is_refused_and_counted() {
-    // A pressure of 3.5 s with the IMU reading of 3 s: no IMU reading this side of a gap reaches
-    // it. One of 3.1 s waits for its IMU reading.
+    // A pressure of 3.125 s with the IMU reading of 3 s, an eighth of a second ahead: it is from
+    // a world that started again, not this one. One of 3.1 s waits for its IMU reading.
     let mut run = found();
     let truth = Truth { time: 3.0, ..standing() };
-    let (far, near) = (Truth { time: 3.5, ..truth }, Truth { time: 3.1, ..truth });
+    let (far, near) = (Truth { time: 3.125, ..truth }, Truth { time: 3.1, ..truth });
     let (far, near) = (run.sensors.barometer(&far), run.sensors.barometer(&near));
     run.estimator.barometer(&far);
     run.estimator.barometer(&near);

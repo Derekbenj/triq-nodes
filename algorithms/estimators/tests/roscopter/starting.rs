@@ -149,6 +149,25 @@ fn standing_on_a_slope_it_starts_with_the_tilt_its_accelerometer_reads() {
 }
 
 #[test]
+fn it_starts_from_the_mean_of_the_fields_it_has_read() {
+    // The field it reads while it starts is turned 0.1 rad about down one way and the other in
+    // turn, as near a motor whose current comes and goes: their mean is along the earth's, and
+    // the heading it starts with is the truth's to within the one turn of fifty that a count of
+    // them that is odd leaves over, 2 mrad. From the last of them it would be 0.1 rad off.
+    let mut run = exact(standing(), 400);
+    let earths = run.sensors.field;
+    let first = loop {
+        let turned = if (run.tick / 8).is_multiple_of(2) { 0.1 } else { -0.1 };
+        run.sensors.field = DQuat::from_rotation_z(turned) * earths;
+        if let Some(estimate) = run.step().estimate {
+            break estimate;
+        }
+    };
+    let off = DQuat::from_array(first.attitude).angle_between(run.flight.truth.attitude);
+    assert!(off < 2.1e-3, "{off}");
+}
+
+#[test]
 fn it_starts_with_no_bias_and_finds_a_constant_one() {
     // The vehicle may be turning as it starts, so the gyroscope's mean reading is not taken for
     // its bias: the bias starts at zero. A constant one, 0.4 of the bias's starting deviation
@@ -254,7 +273,8 @@ fn its_down_is_the_origins_altitude_less_the_fixes_mean_and_its_north_and_east_t
 fn with_the_weather_5_hpa_off_and_a_barometer_bias_down_stays_right_through_a_climb() {
     // The air's pressure at every height is the standard's times w = 1 + 500/101 325, as for a
     // sea-level pressure 5 hPa high, and the barometer reads 300 Pa low besides. Its pressures
-    // are taken for changes of height from where it starts, 10 m above the origin.
+    // are taken for changes of height from where it starts, 300 m above the origin, with the
+    // air's slope there: the origin's is 3% steeper, and would put it 1.2 m low at the hold.
     //
     // It climbs 40 m in 40 s, from 2 s, and holds there for a minute. The fix's vertical velocity
     // is set to say nothing, so that down is the barometer's and the IMU's. At the hold the
@@ -277,13 +297,13 @@ fn with_the_weather_5_hpa_off_and_a_barometer_bias_down_stays_right_through_a_cl
         };
         (DVec3::new(0.0, 0.0, -up), DVec3::ZERO)
     };
-    let start = Truth::still(DVec3::new(0.0, 0.0, -10.0), attitude(0.0, 0.0, 1.0));
+    let start = Truth::still(DVec3::new(0.0, 0.0, -300.0), attitude(0.0, 0.0, 1.0));
     let mut run = Run::new(settings, sensors, Flight::new(start, climb), 200);
     let estimates = run.estimates(102.0);
     let (first_truth, first, _) = estimates[0];
     assert!((first.position[2] - first_truth.position.z).abs() < 1e-9);
     let (truth, last, status) = estimates[estimates.len() - 1];
-    assert!((truth.position.z + 50.0).abs() < 1e-6, "the climb: {}", truth.position.z);
+    assert!((truth.position.z + 340.0).abs() < 1e-6, "the climb: {}", truth.position.z);
     assert!((last.position[2] - truth.position.z).abs() < 0.15, "{} against {}", last.position[2], truth.position.z);
     assert_eq!(status.rejected_barometer, 0);
 }

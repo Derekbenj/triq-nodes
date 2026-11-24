@@ -2,7 +2,9 @@
 //! a pitch where its angles fail, and settings that make no estimator.
 use crate::source::{Flight, Run, Sensors, Truth, answer, attitude};
 use glam::DVec3;
+use nalgebra::SMatrix;
 use serde_json::json;
+use triq_algorithm_estimators::measurements;
 use triq_algorithm_estimators::{Roscopter, RoscopterSettings};
 use triq_message_types::{Barometer, Gnss, Imu, Magnetometer, fixes};
 use triq_models::earth::{self, Origin, Place};
@@ -68,6 +70,27 @@ fn a_fix_500_m_away_is_refused_counted_and_changes_nothing() {
     assert_eq!(answer(&mut run.estimator, &imu).status.rejected_gnss, 1);
     answer(&mut without, &imu);
     assert!(same_filter(&run.estimator, &without));
+}
+
+#[test]
+fn by_default_a_fix_5_deviations_off_is_taken_and_one_11_off_is_refused() {
+    // The gate is 10 deviations of the innovation: √(νᵀ·S⁻¹·ν), with S = H·P·Hᵀ + R. A fix that
+    // is only d north of the truth is d·√((S⁻¹)₀₀) deviations off.
+    let (run, truth) = found();
+    let filter = run.estimator.filter().unwrap();
+    let settings = RoscopterSettings::default();
+    let jacobian = measurements::gnss(filter.state()).jacobian;
+    let (p, [n, e, d]) = (settings.gnss_position_noise, settings.gnss_velocity_noise);
+    let noise = SMatrix::<f64, 5, 5>::from_diagonal(&nalgebra::vector![p * p, p * p, n * n, e * e, d * d]);
+    let innovation = jacobian * filter.covariance() * jacobian.transpose() + noise;
+    let deviation = 1.0 / innovation.try_inverse().unwrap()[(0, 0)].sqrt();
+    for (deviations, refused) in [(5.0, 0), (11.0, 1)] {
+        let mut run = found().0;
+        let away = Truth { position: truth.position + DVec3::new(deviations * deviation, 0.0, 0.0), ..truth };
+        run.estimator.gnss(&run.sensors.gnss(&away));
+        let imu = run.sensors.imu(&truth);
+        assert_eq!(answer(&mut run.estimator, &imu).status.rejected_gnss, refused, "{deviations} deviations");
+    }
 }
 
 #[test]
@@ -145,6 +168,18 @@ fn the_defaults_agree_with_the_sensors_and_with_roscopters_units() {
         settings.magnetometer_noise,
         0.004 * field
     );
+}
+
+#[test]
+fn each_states_process_noise_is_its_own() {
+    // Twelve different deviations become twelve variances, each the square of its own: vertical
+    // velocity's is not horizontal velocity's, as ROScopter's is (`estimator_ekf.cpp:783`).
+    let process_noise = std::array::from_fn(|state| (state + 1) as f64);
+    let settings = RoscopterSettings { process_noise, ..RoscopterSettings::default() };
+    let states = settings.process().states;
+    for (state, deviation) in process_noise.into_iter().enumerate() {
+        assert_eq!(states[state], deviation * deviation, "state {state}");
+    }
 }
 
 #[test]

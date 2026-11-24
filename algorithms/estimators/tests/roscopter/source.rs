@@ -306,8 +306,8 @@ pub fn answer(estimator: &mut Roscopter, imu: &Imu) -> Answer {
 }
 
 /// An estimator flying with a body's sensors: the IMU at `hz`, each reading the mean over its
-/// interval, and ROSflight's others on the IMU's ticks, the fix at 10 Hz, the barometer at 100 and the magnetometer at 50, each given
-/// to the estimator before the IMU reading of its time.
+/// interval, and ROSflight's others on the IMU's ticks, the fix at 10 Hz, the barometer at 100
+/// and the magnetometer at 50, each given to the estimator before the IMU reading of its time.
 pub struct Run {
     pub estimator: Roscopter,
     pub sensors: Sensors,
