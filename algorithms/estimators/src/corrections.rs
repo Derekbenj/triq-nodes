@@ -2,10 +2,9 @@
 //! noise, and the filter corrected by it.
 use crate::filter::{Filter, Refusal};
 use crate::measurements::{self, PressureAnchor};
-use crate::model::YAW;
-use crate::model::wrapped;
+use crate::model::{ANGLES, POSITION, ROLL, VELOCITY, YAW, rotation, rotation_derivatives, wrapped};
 use crate::readings::Reading;
-use nalgebra::{SMatrix, SVector, Vector3};
+use nalgebra::{Matrix3, SMatrix, SVector, Vector2, Vector3};
 use triq_message_types::{Barometer, Gnss, Magnetometer};
 use triq_models::earth::{Origin, Place};
 
@@ -87,4 +86,49 @@ pub fn heading(
     let field = noise.magnetometer * heading.field_sensitivity;
     let covariance = SMatrix::<f64, 1, 1>::new(field * field + noise.heading.powi(2));
     filter.correct(&innovation, &heading.jacobian, &covariance, noise.gate)
+}
+
+/// Take a fix for where the vehicle is and how it moves: north, east and the velocity become the
+/// fix's, with the variances a start gives them, and what the filter held of how they go with the
+/// rest is let go. For when every fix has been refused for long enough that the filter, not the
+/// receiver, is the one that is wrong.
+///
+/// The velocity's covariance is the fix's turned into the body, and what the attitude's
+/// uncertainty makes of turning it: Rᵀ·Σ·R + D·P_Θ·Dᵀ, with D the slope of Rᵀ·v in the angles.
+pub fn take_fix(filter: &mut Filter, fix: &Gnss, origin: &Origin, noise: &SensorNoise) -> Result<(), String> {
+    let place = Place { latitude: fix.latitude, longitude: fix.longitude, altitude: fix.altitude };
+    let position = origin.position(place)?;
+    let state = filter.state();
+    let angles = state.fixed_rows::<3>(ANGLES).into_owned();
+    let turn = rotation(&angles);
+    let velocity = Vector3::from(fix.velocity);
+    let [roll_slope, pitch_slope, yaw_slope] = rotation_derivatives(&angles);
+    let turning = Matrix3::from_columns(&[
+        roll_slope.transpose() * velocity,
+        pitch_slope.transpose() * velocity,
+        yaw_slope.transpose() * velocity,
+    ]);
+    let attitude = filter.covariance().fixed_view::<3, 3>(ANGLES, ANGLES).into_owned();
+    let [north, east, down] = noise.gnss_velocity;
+    let fix_velocity = Matrix3::from_diagonal(&Vector3::new(north * north, east * east, down * down));
+    let velocity_covariance = turn.transpose() * fix_velocity * turn + turning * attitude * turning.transpose();
+    let horizontal = SMatrix::<f64, 2, 2>::identity() * noise.gnss_position.powi(2);
+    filter.replace(POSITION, &Vector2::new(position.x, position.y), &horizontal)?;
+    filter.replace(VELOCITY, &(turn.transpose() * velocity), &velocity_covariance)
+}
+
+/// Take the compass's heading for the yaw, with the variance a start gives it: `deviation`
+/// squared, and what the tilt's uncertainty makes of the compass. What the filter held of how the
+/// yaw goes with the rest is let go. For when every field has been refused for long enough.
+pub fn take_heading(
+    filter: &mut Filter,
+    magnetometer: &Magnetometer,
+    declination: f64,
+    deviation: f64,
+) -> Result<(), String> {
+    let heading = measurements::heading(filter.state(), &Vector3::from(magnetometer.field), declination)?;
+    let slope = heading.jacobian.fixed_columns::<2>(ROLL).into_owned();
+    let tilt = filter.covariance().fixed_view::<2, 2>(ROLL, ROLL).into_owned();
+    let variance = deviation * deviation + (slope * tilt * slope.transpose())[0];
+    filter.replace(YAW, &SVector::<f64, 1>::new(heading.heading), &SMatrix::<f64, 1, 1>::new(variance))
 }

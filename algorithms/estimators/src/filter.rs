@@ -130,6 +130,28 @@ impl Filter {
         (self.state, self.covariance) = (state, covariance);
         Ok(())
     }
+
+    /// Take `values` for the `N` states from `first` on, with `covariance` for them, and let go of
+    /// what the filter held of how they go with the rest: their covariances with every other
+    /// state are zero after. The covariance stays positive definite, as two blocks of a positive
+    /// definite one are. What it cannot take, it does not, and says why.
+    pub fn replace<const N: usize>(
+        &mut self,
+        first: usize,
+        values: &SVector<f64, N>,
+        covariance: &SMatrix<f64, N, N>,
+    ) -> Result<(), String> {
+        let mut state = self.state;
+        state.fixed_rows_mut::<N>(first).copy_from(values);
+        wrap(&mut state);
+        let mut whole = self.covariance;
+        whole.fixed_rows_mut::<N>(first).fill(0.0);
+        whole.fixed_columns_mut::<N>(first).fill(0.0);
+        whole.fixed_view_mut::<N, N>(first, first).copy_from(&symmetric(*covariance));
+        check(&state, &whole)?;
+        (self.state, self.covariance) = (state, whole);
+        Ok(())
+    }
 }
 
 /// Roll and yaw, from −π up to π. Pitch is held short of ±90° and is not wrapped.
