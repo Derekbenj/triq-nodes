@@ -274,7 +274,8 @@ refuses every mode with angles.)
 **No pilot.** A controller that says it is not connected (the xbox node sends one all-zero state
 when its controller is unplugged), one never heard, and one not heard for `timeout` seconds of the
 estimates' time, counted from the first estimate after it, is taken as one whose sticks are let go:
-it sends no velocity and no turn, and the height the vehicle is at. A vehicle in the air must not
+it sends no velocity and no turn, and the height it held, or, if the triggers were moving that,
+where the vehicle is. A vehicle in the air must not
 fall because a controller's battery died, and one that heard nothing would: the cascade lets go
 after its timeout, and the body stops its rotors. A controller let go of for its age stays let go
 of, as everything followed here is, until a new state is heard.
@@ -288,8 +289,9 @@ the controller is listened to afresh.
 
 **Getting into the air, and back.** Taking off and landing are not this node's: it flies a vehicle
 that is in the air. Today a vehicle gets there on the first track, from a path manager's mission:
-heard on the ground, the path manager takes off first, and its `action` setting holds where it is.
-Then the follower's `command` is disconnected from the cascade, and this node's connected. A cascade
+one that begins below the path manager's `takeoff_height` climbs there first, and
+`"action": "hold"` holds it where it is. Then the follower's `command` is disconnected from the
+cascade, and this node's connected; to land, the other way round, and `"action": "land"`. A cascade
 wired to both hears both, and does not follow the newer: each time it runs it takes the last of
 the commands waiting (`Input::latest`), and triq's input hands it those in turn, one from each
 sender, starting after the sender it last took from. Which sender's is last changes from one run to
