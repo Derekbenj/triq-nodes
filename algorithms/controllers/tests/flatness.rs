@@ -529,3 +529,41 @@ fn the_rotors_drag_is_a_setting_of_none_by_default_and_refused_if_less() {
         assert!(reason.contains("induced_drag"), "{reason}");
     }
 }
+
+#[test]
+fn with_no_drag_the_reference_is_the_trajectorys_own_to_the_last_bit() {
+    // Flown as told, a follower with no drag sends as its reference the trajectory's own,
+    // attitude_reference's, to the last bit: a sign of nothing as well. Trajectories of
+    // nothing of either sign and of numbers either way, on every derivative, 4,000 of them.
+    let numbers = [0.0, -0.0, 1.3, -0.7, 2.5];
+    let pick = |n: usize, k: usize| numbers[(n / 5usize.pow(k as u32 % 6) + k * 7) % 5];
+    let bits = |reference: &AttitudeReference| {
+        let AttitudeReference { attitude, rates, angular_acceleration, thrust } = *reference;
+        attitude
+            .into_iter()
+            .chain(rates)
+            .chain(angular_acceleration)
+            .chain([thrust])
+            .map(f64::to_bits)
+            .collect::<Vec<_>>()
+    };
+    let mut compared = 0;
+    for n in 0..4000 {
+        let three = |first: usize| [pick(n, first), pick(n, first + 1), pick(n, first + 2)];
+        let trajectory = Trajectory {
+            velocity: three(0),
+            acceleration: [pick(n, 3), pick(n, 4), pick(n, 5) - 1.0],
+            jerk: three(6),
+            snap: three(9),
+            yaw: pick(n, 12),
+            yaw_rate: pick(n, 13),
+            yaw_acceleration: pick(n, 14),
+            ..Trajectory::default()
+        };
+        let Ok(alone) = attitude_reference(&trajectory, 2.0, 10.0) else { continue };
+        let command = FlatnessFollower::new(settings()).unwrap().step(&Motion::ORIGIN, &trajectory, DT).unwrap();
+        assert_eq!(bits(&command.reference), bits(&alone), "{trajectory:?}");
+        compared += 1;
+    }
+    assert!(compared > 3000, "only {compared} compared");
+}
