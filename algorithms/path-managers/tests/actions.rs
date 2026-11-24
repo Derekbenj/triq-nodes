@@ -1,13 +1,16 @@
 //! Each action, told from each phase, does what the README's table says.
 //!
 //! The vehicle starts on the ground at the origin and then follows exactly what it is sent, an
-//! estimate every sixteenth of a second. With 1 m/s and 10 m/s², a quintic leg of L metres takes
-//! 1.875 L s (see `tests/route.rs`), so the mission's timetable is: taking off 0 to 3.75 s,
+//! estimate every sixteenth of a second. With 1 m/s and 10 m/s², and taking off and landing at
+//! 1 m/s, a quintic leg of L metres takes 1.875 L s (see `tests/route.rs`), so the mission's
+//! timetable is: taking off 2 m from the ground, 0 to 3.75 s,
 //! holding there to 4.75 s, flying 4 m to the first waypoint to 12.25 s, holding there 2 s to
 //! 14.25 s, flying 4 m to the second to 21.75 s, and holding there until told to go on.
 //!
 //! At 8 s it is 1.506 m along the first leg at 0.965 m/s: a brake from there takes 0.145 s and
-//! stops 1.576 m along.
+//! stops 1.576 m along. It lands to 0.5 m below the ground, and has landed once the vehicle has
+//! moved slower than 0.1 m/s for a second, with its reference on or below the ground. Below the
+//! height it takes off to, told to fly again, it takes off again.
 use triq_algorithm_path_managers::{Action, Limits, Route, RouteSettings};
 use triq_message_types::{Mission, Motion, Navigation, Trajectory, Waypoint, phases};
 
@@ -16,6 +19,8 @@ const DT: f64 = 1.0 / 16.0;
 fn settings() -> RouteSettings {
     RouteSettings {
         limits: Limits { max_speed: 1.0, max_acceleration: 10.0, max_yaw_rate: 10.0, max_yaw_acceleration: 100.0 },
+        takeoff_speed: 1.0,
+        landing_speed: 1.0,
         ..RouteSettings::default()
     }
 }
@@ -178,12 +183,12 @@ fn stays(flight: Flight, from: f64, until: f64) -> [f64; 3] {
     here.position
 }
 
-/// It lands, says so once, and then sends nothing.
+/// It lands, on or below the ground, says so once, and then sends nothing.
 fn lands(flight: Flight, until: f64) {
     let flight = flight.run_to(until);
     let landed = flight.log.iter().position(|sent| sent.is_some_and(|(_, n)| n.phase == phases::LANDED));
     let landed = landed.expect("it landed");
-    assert_eq!(flight.log[landed].unwrap().0.position[2], 0.0);
+    assert!(flight.log[landed].unwrap().0.position[2] >= 0.0);
     assert!(flight.log[landed + 1..].iter().all(Option::is_none));
 }
 
@@ -194,8 +199,15 @@ fn while_taking_off() {
     // Held a little above where it was, braked: and it does not go on when the takeoff would have.
     let hold = taking_off().tell(Action::Hold).next();
     assert_eq!(hold.now(), HOLDING);
-    let here = stays(hold, 3.0, 10.0);
+    let here = stays(hold.clone(), 3.0, 10.0);
     assert!(here[2] < -1.12 && here[2] > -1.25, "{here:?}");
+    // Told to fly again from there at 10 s, below the height it takes off to, it climbs the rest
+    // of the way first, 0.80 m in 1.50 s, and holds there a second, before it flies.
+    let again = hold.run_to(10.0).tell(Action::Fly).next();
+    assert_eq!(again.now(), TAKING_OFF);
+    let again = again.run_to(12.0);
+    assert_eq!((again.now(), again.position()), (Some((phases::TAKEOFF_HOLDING, -1)), [0.0, 0.0, -2.0]));
+    assert_eq!(again.run_to(13.0).now(), flying_to(0));
     // Returning to above where it started, which is where it is: it holds once braked.
     let back = taking_off().tell(Action::Return).next();
     assert_eq!(back.now(), RETURNING);
@@ -343,11 +355,11 @@ fn while_holding_above_where_it_started() {
 #[test]
 fn while_landing() {
     changes_nothing(landing, Action::Land, 30.0);
-    // In the air, it brakes and flies on to its waypoint.
-    // Braked 1.82 m up, 2.43 m from the waypoint: there at 13.6 s, and on at 15.6 s.
+    // Coming down from the height it takes off to, it is below it: it brakes, 1.82 m up, climbs
+    // back to it, holds there, and flies on to its waypoint, there at 14.96 s and on at 16.96 s.
     let on = landing().tell(Action::Fly).next();
-    assert_eq!(on.now(), flying_to(0));
-    assert_eq!(on.run_to(15.0).now(), holding_at(0));
+    assert_eq!(on.now(), TAKING_OFF);
+    assert_eq!(on.run_to(16.0).now(), holding_at(0));
     same_as(landing, Action::GoOn, Action::Fly, 30.0);
     let hold = landing().tell(Action::Hold).next();
     assert_eq!(hold.now(), HOLDING);
@@ -356,10 +368,10 @@ fn while_landing() {
     let back = landing().tell(Action::Return).next();
     assert_eq!(back.now(), RETURNING);
     assert_eq!(back.run_to(14.0).now(), HOLDING);
-    // On the ground, not yet landed, it takes off again first.
+    // Past the ground, not yet landed, it takes off again as well.
     let touching = flying().tell(Action::Land).run_to(11.75);
     assert_eq!(touching.now(), LANDING);
-    assert!(touching.position()[2] > -0.2);
+    assert!(touching.position()[2] > 0.0);
     let again = touching.tell(Action::Fly).next();
     assert_eq!(again.now(), TAKING_OFF);
 }
@@ -371,12 +383,13 @@ fn once_landed() {
         let told = landed().tell(action).run_to(30.0);
         assert!(told.log[landed().log.len()..].iter().all(Option::is_none), "{action:?}");
     }
-    // Told to fly, it takes off from where it landed, and then flies on to its waypoint: 3.75 s
-    // up from 14.0625 s and a second held.
+    // Told to fly, it takes off from where it landed, near 0.5 m below the ground, and then flies
+    // on to its waypoint: 2.5 m up in 4.69 s from 14.0625 s, and a second held.
     let on = landed().tell(Action::Fly).next();
     assert_eq!(on.now(), TAKING_OFF);
     assert_eq!(on.position(), landed().vehicle.position);
-    assert_eq!(on.run_to(19.0).now(), flying_to(0));
+    assert_eq!(on.clone().run_to(19.0).now(), Some((phases::TAKEOFF_HOLDING, -1)));
+    assert_eq!(on.run_to(21.0).now(), flying_to(0));
     same_as(landed, Action::GoOn, Action::Fly, 30.0);
 }
 
@@ -404,6 +417,33 @@ fn a_new_mission_while_taking_off_is_flown_once_it_has_taken_off() {
     let flight = flight.run_to(5.0);
     assert_eq!(flight.now(), flying_to(0));
     assert_eq!(flight.run_to(13.0).position(), [0.0, -4.0, -2.0]);
+}
+
+#[test]
+fn a_new_mission_while_holding_at_the_height_it_took_off_to_is_flown_once_that_hold_ends() {
+    let other =
+        [Waypoint { position: [0.0, -4.0, -2.0], yaw: 0.0, speed: 1.0, hold_seconds: 0.0, hold_forever: false }];
+    let mut flight = takeoff_holding();
+    flight.route.hear(&other, Mission { revision: 2, repeat: false }).unwrap();
+    let flight = flight.run_to(4.6875);
+    assert_eq!(flight.now(), Some((phases::TAKEOFF_HOLDING, -1)));
+    let flight = flight.run_to(4.75);
+    assert_eq!(flight.now(), flying_to(0));
+    assert_eq!(flight.run_to(13.0).position(), [0.0, -4.0, -2.0]);
+}
+
+#[test]
+fn a_new_mission_heard_while_held_flies_from_its_first_waypoint() {
+    // Held on its way to the second waypoint, at 15 s; a new mission of two; told to fly, it flies
+    // to the new one's first, not its second.
+    let held = holding_at_a_waypoint().tell(Action::GoOn).run_to(15.0).tell(Action::Hold).run_to(16.0);
+    assert_eq!(held.now(), HOLDING);
+    let waypoint = |position| Waypoint { position, yaw: 0.0, speed: 1.0, hold_seconds: 0.0, hold_forever: false };
+    let mut flight = held;
+    let two = [waypoint([0.0, -4.0, -2.0]), waypoint([0.0, -8.0, -2.0])];
+    flight.route.hear(&two, Mission { revision: 2, repeat: false }).unwrap();
+    let flight = flight.tell(Action::Fly).next();
+    assert_eq!(flight.now(), flying_to(0));
 }
 
 #[test]

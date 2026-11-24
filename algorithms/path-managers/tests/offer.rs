@@ -123,6 +123,48 @@ fn it_answers_each_estimate_with_its_time_once_it_has_a_mission_and_not_before()
     Ok(())
 }
 
+/// How many times the node has been run.
+fn runs(rt: &Runtime) -> u64 {
+    rt.inventory().nodes.into_iter().find(|node| node.name == "manager").map_or(0, |node| node.runs)
+}
+
+#[test]
+fn of_what_waits_it_takes_the_newest_mission_first_and_answers_every_estimate_in_one_run() -> triq::Result {
+    // Paused, the node hears nothing until all of this waits for it at once: a mission north, then
+    // one east, then five estimates of a vehicle 3 m up, above the height it takes off to.
+    let (rt, vehicle, listener) = started("manager-waiting", Value::Null)?;
+    rt.pause("manager")?;
+    let to = |position| [Waypoint { position, yaw: 0.0, speed: 1.0, hold_seconds: 0.0, hold_forever: false }];
+    vehicle.mission.send_slice_with(&to([50.0, 0.0, -3.0]), Mission { revision: 1, repeat: false })?;
+    vehicle.mission.send_slice_with(&to([0.0, 50.0, -3.0]), Mission { revision: 2, repeat: false })?;
+    for n in 0..5 {
+        vehicle.estimate.send(Motion { position: [0.0, 0.0, -3.0], ..at(n) })?;
+    }
+    let before = runs(&rt);
+    rt.resume("manager")?;
+    for n in 0..5 {
+        let (trajectory, navigation) = next(&listener)?;
+        assert_eq!((navigation.time, navigation.phase, navigation.waypoint), (at(n).time, phases::FLYING, 0));
+        assert!(n == 0 || (trajectory.velocity[1] > 0.0 && trajectory.velocity[0] == 0.0), "{trajectory:?}");
+    }
+    // Woken once for all of it, or twice, were it woken again with nothing.
+    assert!(runs(&rt) - before <= 2, "{} runs", runs(&rt) - before);
+    Ok(())
+}
+
+#[test]
+fn an_estimate_of_the_last_time_or_less_than_a_second_before_it_is_passed_over() -> triq::Result {
+    let (rt, vehicle, listener) = started("manager-passed", Value::Null)?;
+    vehicle.mission.send_slice_with(&mission(), Mission { revision: 0, repeat: false })?;
+    wait_until_taken(&rt, "mission", 1);
+    for motion in [at(4), at(4), at(3), at(5)] {
+        vehicle.estimate.send(motion)?;
+    }
+    assert_eq!(next(&listener)?.0.time, at(4).time);
+    assert_eq!(next(&listener)?.0.time, at(5).time);
+    Ok(())
+}
+
 #[test]
 fn its_action_is_a_setting_and_is_done_from_what_it_last_sent() -> triq::Result {
     let (rt, vehicle, listener) = started("manager-told", Value::Null)?;

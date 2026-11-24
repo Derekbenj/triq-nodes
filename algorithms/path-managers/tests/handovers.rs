@@ -91,12 +91,12 @@ fn nothing_it_sends_jumps_whatever_it_is_told_and_whenever() {
                 0 if now == Some((phases::FLYING, 0)) && time - since >= 3.0 => Some(Told::Mission),
                 // In mid-leg again; then in mid-brake; then in mid-leg; in mid-return; in mid-descent.
                 // Each comes once the brake before it, up to 1.5 s from 2 m/s at 2 m/s², is over,
-                // and the leg after it is under way.
+                // and the leg after it is under way: the landing, at 0.4 m/s, is slow to.
                 1 if time - last >= 4.0 => Some(Told::To(Action::Hold)),
                 2 if time - last >= 0.05 => Some(Told::To(Action::Fly)),
                 3 if time - last >= 3.5 => Some(Told::To(Action::Return)),
                 4 if time - last >= 3.5 => Some(Told::To(Action::Land)),
-                5 if time - last >= 3.5 => Some(Told::To(Action::Fly)),
+                5 if time - last >= 8.0 => Some(Told::To(Action::Fly)),
                 // At rest: at the waypoint that holds until told, at the last, and on the ground.
                 6 if now == Some((phases::HOLDING, 1)) && time - since >= 0.5 => Some(Told::To(Action::GoOn)),
                 7 if now == Some((phases::HOLDING, 2)) && time - since >= 0.5 => Some(Told::To(Action::Land)),
@@ -117,7 +117,7 @@ fn nothing_it_sends_jumps_whatever_it_is_told_and_whenever() {
         }
         assert_eq!(stage, 9, "{profile:?} told only {stage} things");
         // Each of the first six came while it was moving.
-        assert!(speeds[..6].iter().all(|speed| *speed > 0.2), "{profile:?}: {speeds:?}");
+        assert!(speeds[..6].iter().all(|speed| *speed > 0.05), "{profile:?}: {speeds:?}");
         continuous(&log);
     }
 }

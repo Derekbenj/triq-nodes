@@ -50,9 +50,11 @@ fn it_sends_its_mission_every_second_and_counts_the_changes_to_its_settings() ->
     let first = Instant::now();
     let both = vec![waypoint([1.0, 0.0, -2.0], 0.0), waypoint([1.0, 1.0, -2.0], 1.5)];
     assert_eq!(heard, (both.clone(), Mission { revision: 0, repeat: true }));
-    // Again a second later, the same mission.
+    // Again a second later, the same mission: no sooner than half a second, and no later than two
+    // and a half, which a machine busy with other builds may take.
     assert_eq!(next(&manager.mission)?, (both, Mission { revision: 0, repeat: true }));
-    assert!(first.elapsed() >= Duration::from_millis(500), "again after {:?}", first.elapsed());
+    let again = first.elapsed();
+    assert!(again >= Duration::from_millis(500) && again <= Duration::from_millis(2500), "again after {again:?}");
     // New settings are a new revision; what was sent before them may still be on its way.
     let mut three = two();
     three["waypoints"].as_array_mut().unwrap().push(json!({ "position": [0.0, 1.0, -2.0] }));
@@ -140,17 +142,21 @@ fn wired_to_a_path_manager_it_is_flown_through_its_mission() -> triq::Result {
     rt.connect("manager/trajectory", "listener/trajectory")?;
     rt.connect("manager/navigation", "listener/navigation")?;
 
-    // Silent until it hears the planner, which sends within a second of starting.
+    // Silent until it hears the planner, which sends within a second of starting. An estimate of
+    // the same time as the last is passed over, so each one waited with is a moment later.
     let deadline = Instant::now() + Duration::from_secs(5);
+    let mut n = 0;
     let mut sent = loop {
-        vehicle.estimate.send(Motion::ORIGIN)?;
-        if let Some(sent) = answer(&listener, 0.0)? {
+        let time = f64::from(n) / 16.0;
+        vehicle.estimate.send(Motion { time, ..Motion::ORIGIN })?;
+        if let Some(sent) = answer(&listener, time)? {
             break sent;
         }
+        n += 1;
         assert!(Instant::now() < deadline, "the manager sent nothing within five seconds");
     };
     let mut done = vec![(sent.1.phase, sent.1.waypoint)];
-    for n in 1..2000 {
+    for n in n + 1..n + 2000 {
         let time = f64::from(n) / 16.0;
         let at = Motion { time, position: sent.0.position, velocity: sent.0.velocity, ..Motion::ORIGIN };
         vehicle.estimate.send(at)?;

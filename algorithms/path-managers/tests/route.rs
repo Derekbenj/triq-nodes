@@ -2,17 +2,20 @@
 //! silent, what it sends at each moment by a timetable worked out from its legs, and what it
 //! refuses.
 //!
-//! The limits are 1 m/s, 10 m/s², 10 rad/s and 100 rad/s². A quintic leg of L metres at v m/s
-//! then takes 1.875 L / v whenever L is more than a fifth of a metre and it turns less than a
-//! few radians: its speed binds before its acceleration, as √(10/√3 × L / 10) < 1.875 L / v
-//! for those, and before its yaw limits (see `QuinticLeg`). Halfway through, it is halfway
-//! along, at 1.875 L / T.
-use triq_algorithm_path_managers::{Action, Error, Limits, ON_THE_GROUND, Profile, Refusal, Route, RouteSettings};
+//! The limits are 1 m/s, 10 m/s², 10 rad/s and 100 rad/s², and it takes off and lands at 1 m/s
+//! too. A quintic leg of L metres at v m/s then takes 1.875 L / v whenever L is more than a fifth
+//! of a metre and it turns less than a few radians: its speed binds before its acceleration, as
+//! √(10/√3 × L / 10) < 1.875 L / v for those, and before its yaw limits (see `QuinticLeg`).
+//! Halfway through, it is halfway along, at 1.875 L / T. It takes off to 2 m above the ground,
+//! whose down is 0, and lands to 0.5 m below it.
+use triq_algorithm_path_managers::{Action, Error, Limits, Profile, Refusal, Route, RouteSettings};
 use triq_message_types::{Mission, Motion, Navigation, Trajectory, Waypoint, phases};
 
 fn settings() -> RouteSettings {
     RouteSettings {
         limits: Limits { max_speed: 1.0, max_acceleration: 10.0, max_yaw_rate: 10.0, max_yaw_acceleration: 100.0 },
+        takeoff_speed: 1.0,
+        landing_speed: 1.0,
         ..RouteSettings::default()
     }
 }
@@ -132,38 +135,52 @@ fn on_its_way_it_is_where_its_legs_put_it() {
 }
 
 #[test]
-fn it_takes_off_from_where_it_stands_and_only_from_the_ground() {
-    // 0.15 m above the ground is on it, and it climbs 2 m from there; 0.25 m is in the air, and
-    // it flies straight to the first waypoint. The ground may be anywhere.
-    assert_eq!(ON_THE_GROUND, 0.2);
+fn a_mission_that_begins_below_the_takeoff_height_climbs_to_it_straight_up_and_one_above_flies() {
+    // It takes off to 2 m above the ground, a down of -2. From below the ground, as an estimate
+    // that reads low may be, from on it, from 0.19 m up and from 0.21 m up alike, it climbs there,
+    // 1.875 s a metre, and holds; from that height or above, it flies.
     let first = waypoint([2.0, 0.0, -5.0], 1.0, 0.0);
-    let mut low = route();
-    low.hear(&[first], mission(0)).unwrap();
-    assert_eq!(sent(&mut low, 0.0, [0.0, 0.0, -0.15]).1.phase, phases::TAKING_OFF);
-    close(sent(&mut low, 4.0, [0.0, 0.0, -0.15]).0.position, [0.0, 0.0, -2.15]);
-    let mut high = route();
-    high.hear(&[first], mission(0)).unwrap();
-    assert_eq!(sent(&mut high, 0.0, [0.0, 0.0, -0.25]).1, Navigation { time: 0.0, phase: phases::FLYING, waypoint: 0 });
-    let mut raised = Route::new(RouteSettings { ground: -1.0, ..settings() }).unwrap();
-    raised.hear(&[first], mission(0)).unwrap();
-    assert_eq!(sent(&mut raised, 0.0, [0.0, 0.0, -1.1]).1.phase, phases::TAKING_OFF);
-    let mut beside = Route::new(RouteSettings { ground: -1.0, ..settings() }).unwrap();
-    beside.hear(&[first], mission(0)).unwrap();
-    assert_eq!(sent(&mut beside, 0.0, GROUND).1.phase, phases::TAKING_OFF);
+    let heard = |settings: RouteSettings| {
+        let mut route = Route::new(settings).unwrap();
+        route.hear(&[first], mission(0)).unwrap();
+        route
+    };
+    for down in [0.3, 0.0, -0.19, -0.21, -1.5] {
+        let mut route = heard(settings());
+        assert_eq!(sent(&mut route, 0.0, [1.0, 2.0, down]).1.phase, phases::TAKING_OFF, "from {down}");
+        let (up, holding) = sent(&mut route, 1.875 * (2.0 + down) + 0.5, [1.0, 2.0, down]);
+        assert_eq!((up.position, holding.phase), ([1.0, 2.0, -2.0], phases::TAKEOFF_HOLDING), "from {down}");
+    }
+    for down in [-2.0, -5.0] {
+        let mut route = heard(settings());
+        assert_eq!(
+            sent(&mut route, 0.0, [1.0, 2.0, down]).1,
+            Navigation { time: 0.0, phase: phases::FLYING, waypoint: 0 }
+        );
+    }
+    // A raised ground raises it: 2 m above a ground at 1 m up is a down of -3.
+    let mut raised = heard(RouteSettings { ground: -1.0, ..settings() });
+    assert_eq!(sent(&mut raised, 0.0, [0.0, 0.0, -2.5]).1.phase, phases::TAKING_OFF);
+    assert_eq!(sent(&mut raised, 1.5, [0.0, 0.0, -2.5]).0.position, [0.0, 0.0, -3.0]);
 }
 
 #[test]
 fn its_takeoff_climbs_and_holds_as_its_settings_say() {
-    // 4 m up at 1 m/s is 1.875 × 4 = 7.5 s; then 0.5 s held.
-    let mut route = Route::new(RouteSettings { takeoff_height: 4.0, takeoff_hold_seconds: 0.5, ..settings() }).unwrap();
+    // 4 m up at its takeoff speed of 0.5 m/s, less than the limits' 1, is 1.875 × 4 / 0.5 = 15 s,
+    // halfway at 1.875 × 4 / 15 = 0.5 m/s; then 0.5 s held.
+    let quick = RouteSettings { takeoff_height: 4.0, takeoff_speed: 0.5, takeoff_hold_seconds: 0.5, ..settings() };
+    let mut route = Route::new(quick).unwrap();
     route.hear(&[waypoint([0.0, 0.0, -4.0], 1.0, 0.0)], mission(0)).unwrap();
     assert_eq!(sent(&mut route, 0.0, GROUND).1.phase, phases::TAKING_OFF);
-    assert_eq!(sent(&mut route, 7.4, GROUND).1.phase, phases::TAKING_OFF);
-    let (up, holding) = sent(&mut route, 7.5, GROUND);
+    let (halfway, _) = sent(&mut route, 7.5, GROUND);
+    close(halfway.position, [0.0, 0.0, -2.0]);
+    close(halfway.velocity, [0.0, 0.0, -0.5]);
+    assert_eq!(sent(&mut route, 14.9, GROUND).1.phase, phases::TAKING_OFF);
+    let (up, holding) = sent(&mut route, 15.0, GROUND);
     assert_eq!((up.position, holding.phase), ([0.0, 0.0, -4.0], phases::TAKEOFF_HOLDING));
-    assert_eq!(sent(&mut route, 7.9, GROUND).1.phase, phases::TAKEOFF_HOLDING);
+    assert_eq!(sent(&mut route, 15.4, GROUND).1.phase, phases::TAKEOFF_HOLDING);
     // The first waypoint is where it took off to: its leg takes no time, and it holds there.
-    assert_eq!(sent(&mut route, 8.0, GROUND).1, Navigation { time: 8.0, phase: phases::HOLDING, waypoint: 0 });
+    assert_eq!(sent(&mut route, 15.5, GROUND).1, Navigation { time: 15.5, phase: phases::HOLDING, waypoint: 0 });
 }
 
 #[test]
@@ -259,36 +276,34 @@ fn repeat_goes_to_the_first_again_after_the_last() {
 }
 
 #[test]
-fn a_repeating_mission_of_one_waypoint_stays_there() {
-    for hold in [0.0, 2.0] {
-        let mut route = route();
-        route.hear(&[waypoint([2.0, 0.0, -2.0], 1.0, hold)], Mission { revision: 0, repeat: true }).unwrap();
-        sent(&mut route, 0.0, [0.0, 0.0, -2.0]);
-        for time in [3.75, 5.0, 6.0, 7.0, 7.75, 100.0] {
-            let (trajectory, navigation) = sent(&mut route, time, [0.0, 0.0, -2.0]);
-            assert_eq!(
-                navigation,
-                Navigation { time, phase: phases::HOLDING, waypoint: 0 },
-                "holding {hold} s, at {time}"
-            );
-            assert_eq!(trajectory.position, [2.0, 0.0, -2.0]);
-        }
+fn a_repeating_mission_of_one_waypoint_that_holds_stays_there() {
+    let mut route = route();
+    route.hear(&[waypoint([2.0, 0.0, -2.0], 1.0, 2.0)], Mission { revision: 0, repeat: true }).unwrap();
+    sent(&mut route, 0.0, [0.0, 0.0, -2.0]);
+    for time in [3.75, 5.0, 6.0, 7.0, 7.75, 100.0] {
+        let (trajectory, navigation) = sent(&mut route, time, [0.0, 0.0, -2.0]);
+        assert_eq!(navigation, Navigation { time, phase: phases::HOLDING, waypoint: 0 }, "at {time}");
+        assert_eq!(trajectory.position, [2.0, 0.0, -2.0]);
     }
 }
 
 #[test]
-fn a_repeating_mission_that_goes_round_in_no_time_holds_at_its_last_waypoint() {
-    // Two waypoints in one place with no holds: once there, a lap takes no time at all, and
-    // going round again would never end. The first lap took 3.75 s getting there.
-    let mut route = route();
-    let both = [waypoint([2.0, 0.0, -2.0], 1.0, 0.0); 2];
-    route.hear(&both, Mission { revision: 0, repeat: true }).unwrap();
-    sent(&mut route, 0.0, [0.0, 0.0, -2.0]);
-    for time in [5.0, 6.0, 1e9] {
-        assert_eq!(
-            sent(&mut route, time, [0.0, 0.0, -2.0]).1,
-            Navigation { time, phase: phases::HOLDING, waypoint: 1 }
-        );
+fn a_repeating_mission_that_goes_round_in_no_time_is_refused() {
+    // Its waypoints all one place, facing one way, a whole turn being none, with no holds: going
+    // round it would never end.
+    let here = waypoint([2.0, 0.0, -2.0], 1.0, 0.0);
+    let repeating = Mission { revision: 0, repeat: true };
+    let turned = Waypoint { yaw: std::f64::consts::TAU, ..here };
+    for waypoints in [vec![here], vec![here, here], vec![here, turned]] {
+        assert_eq!(route().hear(&waypoints, repeating), Err(Refusal::NoTime), "{waypoints:?}");
+    }
+    // Once round, or round with a hold, a hold until told, or a leg, takes time.
+    let held = Waypoint { hold_seconds: 0.5, ..here };
+    let until_told = Waypoint { hold_forever: true, ..here };
+    let elsewhere = waypoint([2.0, 0.0, -3.0], 1.0, 0.0);
+    assert_eq!(route().hear(&[here, here], mission(0)), Ok(()));
+    for waypoints in [[here, held], [here, until_told], [here, elsewhere]] {
+        assert_eq!(route().hear(&waypoints, repeating), Ok(()), "{waypoints:?}");
     }
 }
 
@@ -318,40 +333,55 @@ fn a_waypoint_that_holds_for_ever_holds_until_told_to_go_on_each_time() {
 }
 
 #[test]
-fn landing_ends_on_the_ground_landed_and_then_nothing_is_sent() {
-    // Held 2 m up, told to land at 1 s: 2 m down takes 3.75 s, to 4.75 s. The vehicle is still
-    // up there then, and the route goes on sending where the ground is until it is on it.
-    let mut route = route();
-    route.hear(&[waypoint([0.0, 0.0, -2.0], 1.0, 0.0)], mission(0)).unwrap();
-    let up = [0.0, 0.0, -2.0];
-    sent(&mut route, 0.0, up);
-    sent(&mut route, 1.0, up);
-    route.set(RouteSettings { action: Action::Land, ..settings() }).unwrap();
-    let (halfway, landing) = sent(&mut route, 1.0 + 1.875, up);
-    close(halfway.position, [0.0, 0.0, -1.0]);
-    assert_eq!(landing, Navigation { time: 2.875, phase: phases::LANDING, waypoint: -1 });
-    // On the ground before the reference is: it is not landed until both are.
-    assert_eq!(sent(&mut route, 3.0, [0.0, 0.0, -0.1]).1.phase, phases::LANDING);
-    for time in [4.75, 6.0, 60.0] {
-        let (trajectory, navigation) = sent(&mut route, time, [0.0, 0.0, -1.0]);
-        assert_eq!((trajectory.position, navigation.phase), ([0.0, 0.0, 0.0], phases::LANDING));
+fn landing_comes_down_below_the_ground_and_has_landed_once_the_vehicle_has_stopped() {
+    // Held 2 m up, told to land at 1 s, it aims 0.5 m below the ground: 2.5 m down in 4.6875 s,
+    // halfway at 3.34375 s. It reaches the ground at 0.8 of the way, between 4.125 s and 4.1875 s,
+    // where s = 0.790 and 0.809. The vehicle is still from the start, so it has landed a second
+    // after that, at 5.1875 s, whatever its height: landing is not decided by a height.
+    let landing = || {
+        let mut route = route();
+        route.hear(&[waypoint([0.0, 0.0, -2.0], 1.0, 0.0)], mission(0)).unwrap();
+        sent(&mut route, 0.0, [0.0, 0.0, -2.0]);
+        sent(&mut route, 1.0, [0.0, 0.0, -2.0]);
+        route.set(RouteSettings { action: Action::Land, ..settings() }).unwrap();
+        route
+    };
+    let mut route = landing();
+    let (halfway, navigation) = sent(&mut route, 3.34375, [0.0, 0.0, -1.0]);
+    close(halfway.position, [0.0, 0.0, -0.75]);
+    assert_eq!(navigation, Navigation { time: 3.34375, phase: phases::LANDING, waypoint: -1 });
+    for n in 54..83 {
+        let time = f64::from(n) / 16.0;
+        assert_eq!(sent(&mut route, time, [0.0, 0.0, -1.0]).1.phase, phases::LANDING, "at {time}");
     }
-    let (down, landed) = sent(&mut route, 61.0, [0.0, 0.0, -0.1]);
-    assert_eq!(down, Trajectory { time: 61.0, ..Trajectory::default() });
-    assert_eq!(landed, Navigation { time: 61.0, phase: phases::LANDED, waypoint: -1 });
-    for time in [61.5, 62.0, 100.0] {
-        assert_eq!(route.step(&still(time, [0.0, 0.0, -0.1])), Ok(None));
+    let (down, landed) = sent(&mut route, 5.1875, [0.0, 0.0, -1.0]);
+    assert_eq!(landed, Navigation { time: 5.1875, phase: phases::LANDED, waypoint: -1 });
+    assert!(down.position[2] > 0.0 && down.position[2] < 0.5, "{down:?}");
+    for time in [5.25, 6.0, 100.0] {
+        assert_eq!(route.step(&still(time, [0.0, 0.0, -1.0])), Ok(None));
     }
     // The same mission again changes nothing.
     route.hear(&[waypoint([0.0, 0.0, -2.0], 1.0, 0.0)], mission(0)).unwrap();
-    assert_eq!(route.step(&still(101.0, [0.0, 0.0, -0.1])), Ok(None));
+    assert_eq!(route.step(&still(101.0, [0.0, 0.0, -1.0])), Ok(None));
+
+    // A vehicle that goes on moving faster than 0.1 m/s, here 0.2 m/s, has not landed, however
+    // long after its reference reached the ground; once it stops, a second later it has.
+    let mut moving = landing();
+    for n in 17..=128 {
+        let time = f64::from(n) / 16.0;
+        let estimate = Motion { time, velocity: [0.2, 0.0, 0.0], ..still(time, GROUND) };
+        assert_eq!(moving.step(&estimate).unwrap().unwrap().1.phase, phases::LANDING, "at {time}");
+    }
+    assert_eq!(sent(&mut moving, 8.0625, GROUND).1.phase, phases::LANDING);
+    assert_eq!(sent(&mut moving, 9.0, GROUND).1.phase, phases::LANDING);
+    assert_eq!(sent(&mut moving, 9.0625, GROUND).1.phase, phases::LANDED);
 }
 
 #[test]
 fn landed_past_a_half_turn_it_takes_off_again_facing_as_it_landed() {
     // Its second waypoint faces -3 rad, which from 3 rad is 2π - 3 the short way: there it lands,
-    // 3.75 s each way. An estimate says the vehicle faces -3 rad, as a heading is; the takeoff
-    // goes on from the yaw it landed with.
+    // 3.75 s each way, and then 2.5 m down from 8 s, past the ground by 12 s. An estimate says the
+    // vehicle faces -3 rad, as a heading is; the takeoff goes on from the yaw it landed with.
     let facing = |position, yaw| Waypoint { yaw, ..waypoint(position, 1.0, 0.0) };
     let mut route = route();
     route.hear(&[facing([2.0, 0.0, -2.0], 3.0), facing([4.0, 0.0, -2.0], -3.0)], mission(0)).unwrap();
@@ -360,13 +390,14 @@ fn landed_past_a_half_turn_it_takes_off_again_facing_as_it_landed() {
     let landed_yaw = std::f64::consts::TAU - 3.0;
     near(held.yaw, landed_yaw);
     route.set(RouteSettings { action: Action::Land, ..settings() }).unwrap();
-    let (down, landed) = sent(&mut route, 12.0, [4.0, 0.0, -0.1]);
-    assert_eq!((landed.phase, down.position), (phases::LANDED, [4.0, 0.0, 0.0]));
+    assert_eq!(sent(&mut route, 12.0, [4.0, 0.0, -0.1]).1.phase, phases::LANDING);
+    let (down, landed) = sent(&mut route, 13.0, [4.0, 0.0, -0.1]);
+    assert_eq!(landed.phase, phases::LANDED);
     near(down.yaw, landed_yaw);
     route.set(settings()).unwrap();
     let half = -1.5f64;
     let turned = Motion {
-        time: 13.0,
+        time: 14.0,
         position: [4.0, 0.0, -0.1],
         attitude: [0.0, 0.0, half.sin(), half.cos()],
         ..Motion::ORIGIN
@@ -393,11 +424,29 @@ fn flown(mut route: Route, times: &[f64]) -> Vec<Option<(Trajectory, Navigation)
 const LATER: [f64; 6] = [2.0, 3.0, 5.0, 9.0, 20.0, 40.0];
 
 #[test]
-fn the_same_revision_is_the_same_mission_and_changes_nothing() {
+fn the_same_revision_repeat_and_waypoints_are_the_same_mission_and_change_nothing() {
     let mut heard = mid_leg();
-    let other = [waypoint([-5.0, 0.0, -2.0], 1.0, 0.0)];
-    heard.hear(&other, mission(1)).unwrap();
+    heard.hear(&three(), mission(1)).unwrap();
     assert_eq!(flown(heard, &LATER), flown(mid_leg(), &LATER));
+}
+
+#[test]
+fn other_waypoints_another_revision_or_another_repeat_is_a_new_mission() {
+    // Each is flown from its first waypoint, braking from what was sent: halfway along at 1 m/s,
+    // the brake takes 0.15 s and stops 0.075 m on. Other waypoints under the same revision are
+    // what a planner that started again sends; the same waypoints under another revision, or
+    // another repeat, are flown again from the first, from where the brake stopped.
+    let (elsewhere, three) = ([waypoint([-5.0, 0.0, -2.0], 1.0, 0.0)], three());
+    let cases: [(&[Waypoint], Mission); 3] =
+        [(&elsewhere, mission(1)), (&three, mission(2)), (&three, Mission { revision: 1, repeat: true })];
+    for (waypoints, heard) in cases {
+        let mut route = mid_leg();
+        route.hear(waypoints, heard).unwrap();
+        let (braked, navigation) = sent(&mut route, 1.875 + 0.15, [0.0, 0.0, -2.0]);
+        close(braked.position, [1.075, 0.0, -2.0]);
+        assert_eq!((navigation.phase, navigation.waypoint), (phases::FLYING, 0), "{heard:?}");
+        assert_ne!(flown(route, &LATER), flown(mid_leg(), &LATER), "{heard:?}");
+    }
 }
 
 #[test]
@@ -420,26 +469,36 @@ fn another_revision_higher_or_lower_is_a_new_mission() {
 #[test]
 fn a_mission_it_cannot_fly_is_refused_by_name_and_changes_nothing() {
     let good = waypoint([3.0, 0.0, -2.0], 1.0, 0.0);
-    let cases: [(Vec<Waypoint>, Refusal); 9] = [
-        (vec![], Refusal::Empty),
-        (vec![good, Waypoint { position: [0.0, f64::NAN, 0.0], ..good }], Refusal::NotFinite { waypoint: 1 }),
-        (vec![Waypoint { yaw: f64::INFINITY, ..good }], Refusal::NotFinite { waypoint: 0 }),
-        (vec![Waypoint { speed: f64::NAN, ..good }], Refusal::NotFinite { waypoint: 0 }),
-        (vec![Waypoint { hold_seconds: f64::INFINITY, ..good }], Refusal::NotFinite { waypoint: 0 }),
-        (vec![good, good, Waypoint { speed: 0.0, ..good }], Refusal::Speed { waypoint: 2, speed: 0.0 }),
-        (vec![Waypoint { speed: -1.0, ..good }], Refusal::Speed { waypoint: 0, speed: -1.0 }),
-        (vec![Waypoint { hold_seconds: -0.5, ..good }], Refusal::Hold { waypoint: 0, seconds: -0.5 }),
+    // 10 km at 1e-305 m/s would take longer than any time there is.
+    let far = Waypoint { position: [10_000.0, 0.0, -2.0], speed: 1e-305, ..good };
+    let cases: [(Vec<Waypoint>, bool, Refusal); 12] = [
+        (vec![], false, Refusal::Empty),
+        (vec![good, Waypoint { position: [0.0, f64::NAN, 0.0], ..good }], false, Refusal::NotFinite { waypoint: 1 }),
+        (vec![Waypoint { yaw: f64::INFINITY, ..good }], false, Refusal::NotFinite { waypoint: 0 }),
+        (vec![Waypoint { speed: f64::NAN, ..good }], false, Refusal::NotFinite { waypoint: 0 }),
+        (vec![Waypoint { hold_seconds: f64::INFINITY, ..good }], false, Refusal::NotFinite { waypoint: 0 }),
+        (vec![good, good, Waypoint { speed: 0.0, ..good }], false, Refusal::Speed { waypoint: 2, speed: 0.0 }),
+        (vec![Waypoint { speed: -1.0, ..good }], false, Refusal::Speed { waypoint: 0, speed: -1.0 }),
+        (vec![Waypoint { hold_seconds: -0.5, ..good }], false, Refusal::Hold { waypoint: 0, seconds: -0.5 }),
         // The first waypoint that cannot be flown is the one named.
         (
             vec![good, Waypoint { speed: 0.0, ..good }, Waypoint { yaw: f64::NAN, ..good }],
+            false,
             Refusal::Speed { waypoint: 1, speed: 0.0 },
         ),
+        // Each leg from one waypoint to the next is tried, and refused by the waypoint it goes to:
+        // after the last, round to the first again if it repeats.
+        (vec![good, far], false, Refusal::Leg { waypoint: 1, error: Error::NotFinite }),
+        (vec![far, good], true, Refusal::Leg { waypoint: 0, error: Error::NotFinite }),
+        (vec![good, good], true, Refusal::NoTime),
     ];
-    for (waypoints, refusal) in cases {
+    for (waypoints, repeat, refusal) in cases {
         let mut route = mid_leg();
-        assert_eq!(route.hear(&waypoints, mission(7)), Err(refusal));
+        assert_eq!(route.hear(&waypoints, Mission { revision: 7, repeat }), Err(refusal));
         assert_eq!(flown(route, &LATER), flown(mid_leg(), &LATER), "{refusal:?}");
     }
+    // Not repeating, the way back to the first is never flown, and not tried.
+    assert_eq!(route().hear(&[far, good], mission(0)), Ok(()));
     // Before any mission, it stays silent.
     let mut silent = route();
     assert_eq!(silent.hear(&[], mission(0)), Err(Refusal::Empty));
@@ -459,23 +518,35 @@ fn a_refusal_says_what_is_wrong() {
         "waypoint 0 holds for -2 s: it must be 0 or more"
     );
     assert_eq!(
-        Refusal::Leg(Error::NotFinite).to_string(),
-        "its first leg cannot be made: a position, heading, turn or time is not a finite number, or is too large"
+        Refusal::Leg { waypoint: 2, error: Error::NotFinite }.to_string(),
+        "the leg to waypoint 2 cannot be made: a position, heading, turn or time is not a finite number, or is too large"
+    );
+    assert_eq!(
+        Refusal::NoTime.to_string(),
+        "it repeats, and goes round in no time: its waypoints are all one place, facing one way, with no holds"
     );
 }
 
 #[test]
-fn time_that_goes_back_starts_it_again_as_a_new_one() {
-    // The world started again: it forgets its mission and is silent until it hears one, and the
-    // revision it last flew is a new mission now.
+fn an_estimate_of_the_last_time_or_less_than_a_second_before_it_is_passed_over() {
+    // Nothing is sent for it, and nothing changes: as if it had not come.
     let mut route = mid_leg();
-    assert_eq!(route.step(&still(0.5, [0.0, 0.0, -2.0])), Ok(None));
+    for time in [1.875, 1.874, 1.0, 0.876] {
+        assert_eq!(route.step(&still(time, [0.0, 0.0, -2.0])), Ok(None), "at {time}");
+    }
+    assert_eq!(flown(route, &LATER), flown(mid_leg(), &LATER));
+}
+
+#[test]
+fn an_estimate_a_second_or_more_before_the_last_is_another_world_and_starts_it_again() {
+    // The world started again: it forgets its mission and is silent until it hears one, and the
+    // mission it last flew is a new one now.
+    let mut route = mid_leg();
+    assert_eq!(route.step(&still(0.875, [0.0, 0.0, -2.0])), Ok(None));
     assert_eq!(route.step(&still(1.0, [0.0, 0.0, -2.0])), Ok(None));
     route.hear(&three(), mission(1)).unwrap();
     let (start, navigation) = sent(&mut route, 1.5, [0.0, 0.0, -2.0]);
     assert_eq!((start.position, navigation.phase, navigation.waypoint), ([0.0, 0.0, -2.0], phases::FLYING, 0));
-    // An estimate of the same moment as the last is answered as that moment again.
-    assert_eq!(sent(&mut route, 1.5, [0.0, 0.0, -2.0]).0, start);
 }
 
 #[test]
@@ -582,6 +653,7 @@ fn it_keeps_its_limits_and_each_waypoints_speed_over_a_whole_mission() {
             let speed = length(trajectory.velocity);
             let limit = match navigation.phase {
                 phases::FLYING => limits.max_speed.min(waypoints[navigation.waypoint as usize].speed),
+                phases::TAKING_OFF => limits.max_speed.min(RouteSettings::default().takeoff_speed),
                 _ => limits.max_speed,
             };
             assert!(within(speed, limit), "{profile:?} at {time}: {speed} over {limit}");
@@ -615,7 +687,12 @@ fn its_settings_read_as_json_with_any_of_them_and_refuse_what_they_do_not_know()
             action: Action::Fly,
             ground: 0.0,
             takeoff_height: 2.0,
+            takeoff_speed: 0.5,
             takeoff_hold_seconds: 1.0,
+            landing_speed: 0.4,
+            landing_depth: 0.5,
+            settle_speed: 0.1,
+            settle_seconds: 1.0,
         }
     );
     assert_eq!(read("{}").unwrap(), defaults);
@@ -646,18 +723,16 @@ fn its_settings_read_as_json_with_any_of_them_and_refuse_what_they_do_not_know()
 #[test]
 fn bad_settings_are_refused_by_name_and_the_old_ones_stay() {
     let problem = |settings: RouteSettings| Route::new(settings).unwrap_err();
-    assert_eq!(
-        problem(RouteSettings { takeoff_height: 0.0, ..settings() }),
-        "takeoff_height is 0: it must be a number more than zero"
-    );
-    assert_eq!(
-        problem(RouteSettings { takeoff_height: f64::NAN, ..settings() }),
-        "takeoff_height is NaN: it must be a number more than zero"
-    );
-    assert_eq!(
-        problem(RouteSettings { takeoff_hold_seconds: -1.0, ..settings() }),
-        "takeoff_hold_seconds is -1: it must be 0 or more"
-    );
+    let more = |name: &str, value: &str| format!("{name} is {value}: it must be a number more than zero");
+    let some = |name: &str, value: &str| format!("{name} is {value}: it must be 0 or more");
+    assert_eq!(problem(RouteSettings { takeoff_height: 0.0, ..settings() }), more("takeoff_height", "0"));
+    assert_eq!(problem(RouteSettings { takeoff_height: f64::NAN, ..settings() }), more("takeoff_height", "NaN"));
+    assert_eq!(problem(RouteSettings { takeoff_speed: -1.0, ..settings() }), more("takeoff_speed", "-1"));
+    assert_eq!(problem(RouteSettings { takeoff_hold_seconds: -1.0, ..settings() }), some("takeoff_hold_seconds", "-1"));
+    assert_eq!(problem(RouteSettings { landing_speed: 0.0, ..settings() }), more("landing_speed", "0"));
+    assert_eq!(problem(RouteSettings { landing_depth: -0.5, ..settings() }), some("landing_depth", "-0.5"));
+    assert_eq!(problem(RouteSettings { settle_speed: f64::INFINITY, ..settings() }), more("settle_speed", "inf"));
+    assert_eq!(problem(RouteSettings { settle_seconds: -1.0, ..settings() }), some("settle_seconds", "-1"));
     assert_eq!(
         problem(RouteSettings { ground: f64::INFINITY, ..settings() }),
         "ground is inf: it must be a finite number"
@@ -676,6 +751,101 @@ fn bad_settings_are_refused_by_name_and_the_old_ones_stay() {
     let refused = RouteSettings { action: Action::Land, takeoff_height: -1.0, ..settings() };
     assert!(route.set(refused).is_err());
     assert_eq!(flown(route, &LATER), flown(mid_leg(), &LATER));
+}
+
+#[test]
+fn it_takes_off_and_lands_at_speeds_of_its_own() {
+    // By default, 2 m up at 0.5 m/s, 1.875 × 2 / 0.5 = 7.5 s, and 2.5 m down at 0.4 m/s,
+    // 1.875 × 2.5 / 0.4 = 11.72 s: neither so short that its acceleration binds, √(10/√3 × 2.5 /
+    // 2.5) = 2.4 s. Each is at its speed halfway, and passes 0.1 m above the ground, 0.76 of the
+    // way down, at 0.33 m/s.
+    let mut route = Route::new(RouteSettings::default()).unwrap();
+    route.hear(&[waypoint([0.0, 0.0, -2.0], 3.0, 0.0)], mission(0)).unwrap();
+    let speed =
+        |trajectory: &Trajectory| trajectory.velocity[0].hypot(trajectory.velocity[1]).hypot(trajectory.velocity[2]);
+    let mut fastest = 0.0f64;
+    for n in 0..7500 {
+        let (trajectory, navigation) = sent(&mut route, f64::from(n) / 1000.0, GROUND);
+        assert_eq!(navigation.phase, phases::TAKING_OFF);
+        fastest = fastest.max(speed(&trajectory));
+    }
+    near(fastest, 0.5);
+    sent(&mut route, 10.0, GROUND);
+    route.set(RouteSettings { action: Action::Land, ..RouteSettings::default() }).unwrap();
+    // A vehicle that does not stop, so that it has not landed by the end.
+    let (mut fastest, mut passing) = (0.0f64, None);
+    for n in 10_001..=21_718 {
+        let time = f64::from(n) / 1000.0;
+        let moving = Motion { time, velocity: [0.5, 0.0, 0.0], ..Motion::ORIGIN };
+        let (trajectory, navigation) = route.step(&moving).unwrap().unwrap();
+        assert_eq!(navigation.phase, phases::LANDING);
+        fastest = fastest.max(speed(&trajectory));
+        if trajectory.position[2] >= -0.1 && passing.is_none() {
+            passing = Some(speed(&trajectory));
+        }
+    }
+    assert!((fastest - 0.4).abs() < 1e-6, "{fastest}");
+    let passing = passing.unwrap();
+    assert!((passing - 0.334).abs() < 0.001, "{passing}");
+}
+
+#[test]
+fn after_a_gap_in_the_estimates_it_is_where_its_timetable_says() {
+    // A lap there and back is 9.5 s, four steps; 10 000 s on is over a thousand laps.
+    let mut stepped = there_and_back(true);
+    let mut leapt = there_and_back(true);
+    let mut last = None;
+    for n in 0..=20_000 {
+        last = Some(sent(&mut stepped, f64::from(n) / 2.0, [0.0, 0.0, -2.0]));
+    }
+    sent(&mut leapt, 0.0, [0.0, 0.0, -2.0]);
+    assert_eq!(Some(sent(&mut leapt, 10_000.0, [0.0, 0.0, -2.0])), last);
+}
+
+#[test]
+fn when_the_way_on_cannot_be_made_it_holds_says_why_and_tries_again_when_told_to_fly() {
+    // A yaw rate limit of 1e-308 rad/s takes off, straight up, but cannot turn 3 rad to the
+    // waypoint above it: that leg would take longer than any time there is. At the end of the
+    // takeoff's hold, 4.75 s, it holds where it is, and the estimate is answered.
+    let stiff = RouteSettings { limits: Limits { max_yaw_rate: 1e-308, ..settings().limits }, ..settings() };
+    let mut route = Route::new(stiff).unwrap();
+    route.hear(&[Waypoint { yaw: 3.0, ..waypoint([0.0, 0.0, -2.0], 1.0, 0.0) }], mission(0)).unwrap();
+    sent(&mut route, 0.0, GROUND);
+    assert_eq!(route.stuck(), None);
+    let (held, navigation) = sent(&mut route, 5.0, GROUND);
+    assert_eq!(
+        (held.position, held.velocity, navigation.phase, navigation.waypoint),
+        ([0.0, 0.0, -2.0], [0.0; 3], phases::HOLDING, -1)
+    );
+    assert_eq!(route.stuck(), Some(Error::NotFinite));
+    assert_eq!(sent(&mut route, 6.0, GROUND).1.phase, phases::HOLDING);
+    // Told to fly again as it is, it tries, and cannot: the settings are refused, and it holds.
+    assert!(route.set(stiff).is_err());
+    assert_eq!(route.stuck(), Some(Error::NotFinite));
+    // Told to fly with limits that can turn, it flies on, from 6 s.
+    route.set(settings()).unwrap();
+    assert_eq!(route.stuck(), None);
+    let (turning, navigation) = sent(&mut route, 6.5, GROUND);
+    assert_eq!((navigation.phase, navigation.waypoint), (phases::FLYING, 0));
+    assert!(turning.yaw > 0.0 && turning.yaw < 3.0);
+}
+
+#[test]
+fn returned_it_faces_the_way_it_started() {
+    // Facing east when it starts, 2 m up; north at its waypoint, 4 m north; back above where it
+    // started, east again, turning the short way.
+    let quarter = std::f64::consts::FRAC_PI_4;
+    let east =
+        Motion { position: [0.0, 0.0, -2.0], attitude: [0.0, 0.0, quarter.sin(), quarter.cos()], ..Motion::ORIGIN };
+    let mut route = route();
+    route.hear(&[Waypoint { hold_forever: true, ..waypoint([4.0, 0.0, -2.0], 1.0, 0.0) }], mission(0)).unwrap();
+    route.step(&east).unwrap();
+    let (there, _) = sent(&mut route, 10.0, [4.0, 0.0, -2.0]);
+    near(there.yaw, 0.0);
+    route.set(RouteSettings { action: Action::Return, ..settings() }).unwrap();
+    let (back, navigation) = sent(&mut route, 20.0, [0.0, 0.0, -2.0]);
+    assert_eq!((back.position, navigation.phase, navigation.waypoint), ([0.0, 0.0, -2.0], phases::HOLDING, -1));
+    near(back.yaw, std::f64::consts::FRAC_PI_2);
 }
 
 #[test]
