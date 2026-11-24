@@ -11,6 +11,11 @@
 //! their depths are off by the ratio of the new to the old. That lasts a few frames, and the
 //! maps after them are right. A rig keeps its baseline as it moves and turns, so only a change
 //! of spacing does it, which is made by hand and seldom.
+//!
+//! Mounts that stop coming are kept: cameras that ride nothing stay where they were, so the
+//! mounts they last heard still say how far apart they are. triq does not tell a node that an
+//! input is no longer wired, so a node whose mounts are unwired on purpose is given its settings
+//! again, which forget the mounts, and goes by `baseline_m` until it hears more.
 use crate::grey::Grey;
 use crate::pairing::{Pair, Pairing, Side};
 use crate::post::clean;
@@ -48,8 +53,8 @@ pub struct StereoPorts {
     /// and the one on `right_mount`.
     pub left: Input<[u8], Frame>,
     pub right: Input<[u8], Frame>,
-    /// The mounts the two cameras ride, as they hear them. While mounts are heard, the distance
-    /// between the two cameras' mounts is the baseline.
+    /// The mounts the two cameras ride, as they hear them. Once mounts are heard, the distance
+    /// between the two cameras' mounts is the baseline, until new settings forget them.
     pub mounts: Input<Mounts>,
     /// Maps are large: each listener keeps only the newest two.
     #[port(queue = 2)]
@@ -165,9 +170,10 @@ impl<M: Matcher + Default> Node for Stereo<M> {
         if let Some(mounts) = ports.mounts.latest()? {
             self.mounts = Some(*mounts);
         }
-        let mut refused = None;
+        let (mut refused, mut pictures) = (None, 0);
         for (side, input) in [(Side::Left, &ports.left), (Side::Right, &ports.right)] {
             while let Some(sample) = input.recv()? {
+                pictures += 1;
                 let frame = *sample.header();
                 // The header is another program's word for what the bytes are. Check it before trusting it.
                 self.heard[side as usize] = Some(Instant::now());
@@ -179,6 +185,11 @@ impl<M: Matcher + Default> Node for Stereo<M> {
                     }
                 }
             }
+        }
+        // Mounts come several times for every picture: a run that brought only them has nothing
+        // new to pair, and nothing new to say of the cameras.
+        if pictures == 0 {
+            return Ok(());
         }
         match self.pairing.take() {
             Some(pair) => {
@@ -221,10 +232,12 @@ impl<M: Matcher + Default> Node for Stereo<M> {
         refused.map_or(Ok(()), |problem| Err(Error::Other(problem)))
     }
 
+    /// New settings forget the mounts heard: see the top of this file.
     fn set_params(&mut self, params: StereoParams) -> triq::Result {
         params.check().map_err(Error::Mismatch)?;
         self.pairing.set_within(within(&params));
         self.params = params;
+        (self.mounts, self.mounted_m) = (None, None);
         Ok(())
     }
 }

@@ -69,10 +69,17 @@ camera's mount and the right one's is its baseline. Which two they are is `left_
 `right_mount`, 0 and 1: the cameras' own `mount` settings, typed once more. The baseline is taken
 from the newest mounts heard when a pair is matched, and `Depth::baseline_m` says what it was.
 
-Until it has heard any mounts, and always when nothing is wired to `mounts`, it uses `baseline_m`,
-as it always has: everything wired as before works as before, and two real cameras that ride
-nothing that sends mounts have their baseline typed. Mounts it has heard are kept: a rig that is
-paused, removed or unwired leaves the node with the baseline it last said.
+Until it hears mounts it uses `baseline_m`, as it always has: everything wired as before works as
+before, and two real cameras that ride nothing that sends mounts have their baseline typed. Mounts
+that stop coming are kept, when their rig is paused, removed or unwired: cameras that ride nothing
+stay where they were, so the mounts they last heard still say how far apart they are. New settings
+forget them, and the node goes by `baseline_m` until it hears mounts again. So a node whose mounts
+are unwired on purpose is given its settings again.
+
+This is not quite what was asked of it, which was to use `baseline_m` whenever nothing is wired to
+`mounts`. triq does not tell a node that an input is no longer wired, and a node cannot tell a rig
+that is gone from one that is paused or sends less often, so the node keeps what it last heard
+until it is told otherwise, by new settings.
 
 | The mounts heard | The node |
 | --- | --- |
@@ -84,10 +91,28 @@ The matching takes the right camera to be beside the left one, along the left on
 facing the same way: it searches along rows, and only to the left. Cameras one above the other, one
 ahead of the other, the wrong way round or turned apart see pictures whose depths mean nothing, so
 the node checks the mounts, which say where each is and which way it faces, and sends nothing for
-them rather than depths that are wrong. It allows a thousandth of the distance off the row and a
-thousandth of a radian turned apart: at 320 x 240 and sixty degrees that moves a point at most
-0.06 pixels off its row, or about 0.2 pixels along it. A rig keeps its mounts in a row to a few
-millionths.
+them rather than depths that are wrong. It allows what moves a point of the picture half a pixel at
+the default camera, 320 x 240 and sixty degrees, whose focal length is 207.8 pixels:
+
+| Off side by side | Allowed | Half a pixel, because |
+| --- | --- | --- |
+| below, above or ahead of the row | 8e-3 of the distance between the mounts | a point moves off its row by that share of its disparity, at most 63 pixels: 8e-3 x 63 = 0.50 |
+| turned, pitched or rolled apart | 2.4e-3 rad | a point moves by about the focal length times the turn: 2.4e-3 x 207.8 = 0.50 |
+
+A millimetre off the row at 0.24 m is 0.26 pixels, and a tenth of a degree 0.36: both are matched.
+Larger pictures have a longer focal length, and what is allowed moves their points further.
+
+Of these, one moves depths all one way: two cameras turned inward or outward, about their own
+down. Every disparity is then off by the same amount, the focal length times the turn, and every
+depth by what that is worth: at the limit, half a pixel, about 6% at 6.3 m with the cameras 0.24 m
+apart, where a point is 7.9 pixels apart; a fifth of a pixel, about 2.6%. It is more the further
+off a point is. The others move points off their rows, or some nearer and some further, which
+makes a pair harder to match but does not push its depths all one way.
+
+A rig far from the world's origin places its mounts in `f32`, which takes steps of a millimetre at
+10 km and of a centimetre at 100 km: its mounts are off their row, and off their spacing, by what
+those numbers cannot say. Four such steps at the mounts' distance from the origin are allowed off
+the row as well, and the baseline is only as exact as the mounts' numbers.
 
 Mounts arrive sooner than pictures, which a renderer hands back a frame or more after it drew them.
 So when the cameras are moved apart, the few pairs in flight, drawn with the old spacing, are
@@ -177,7 +202,7 @@ cargo test -p triq-algorithm-stereo-depth
 | `post.rs` | the clean-ups |
 | `scenes.rs` | whole scenes scored against the truth |
 | `node.rs` | the node in a runtime, with a matcher that is told its answers |
-| `mounts.rs` | the same, hearing mounts: the baseline they say, `baseline_m` without them, and mounts it cannot use |
+| `mounts.rs` | the same, hearing mounts: the baseline they say, `baseline_m` without them, mounts that stop coming and new settings, mounts it cannot use, and runs that bring only mounts |
 | `offer.rs` | the node as the crate offers it, on a runtime that offers other kinds too, fed rendered pictures |
 | `views.rs` | both kinds of view as the crate adds them to a window, each drawing what it is wired to |
 
@@ -185,8 +210,8 @@ cargo test -p triq-algorithm-stereo-depth
 
 | File | Lines | What it holds |
 | --- | ---: | --- |
-| `lib.rs` | 251 | `offer` and `views`; `MatchParams`, `StereoParams`; `baseline_m`, the baseline from the mounts |
-| `node.rs` | 230 | the node, written over a `Matcher` |
+| `lib.rs` | 244 | `offer` and `views`; `MatchParams`, `StereoParams`; `baseline_m`, the baseline from the mounts |
+| `node.rs` | 243 | the node, written over a `Matcher` |
 | `pairing.rs` | 88 | which left picture goes with which right one |
 | `matcher.rs`, `matcher/{census,cost,sgm,select}.rs` | 400 | the CPU matcher and its four stages |
 | `post.rs` | 132 | median, open flat regions, small islands |
@@ -202,7 +227,7 @@ All of them can change while the node runs:
 | Setting | Default | Meaning |
 | --- | --- | --- |
 | `fov_degrees` | 60 | the cameras' vertical field of view |
-| `baseline_m` | 0.24 | how far apart the cameras are while no mounts are heard |
+| `baseline_m` | 0.24 | how far apart the cameras are until mounts are heard, and after new settings, which forget them |
 | `left_mount`, `right_mount` | 0, 1 | the mounts the cameras ride, two different ones of the eight a body may have |
 | `pair_within_ms` | 4 | two pictures pair when sent at most this far apart |
 | `disparities` | 64 | searched from 0 to one less; a multiple of 4 up to 256. 64 sees as near as 0.8 m at 320 x 240 |
