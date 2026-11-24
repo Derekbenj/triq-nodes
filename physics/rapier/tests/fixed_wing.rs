@@ -302,6 +302,27 @@ fn a_new_model_in_flight_is_made_again_where_it_is_with_no_trim_but_a_new_start_
 }
 
 #[test]
+fn a_start_it_cannot_be_trimmed_for_changes_nothing_given_with_it() -> triq::Result {
+    // Asked to start at 8 m/s, below its stall, with twice its mass: refused whole, it flies on
+    // as it was, its 4.5 kg held up by its trim.
+    let runtime = Runtime::new(&unique("whole"))?;
+    let mut physics = offer(&runtime, WorldSettings::default())?;
+    let bench = plane(&runtime, json!({ "position": [0.0, 0.0, -100.0], "speed": 20.0 }))?;
+    let trim = trimmed(20.0);
+    for _ in 0..10 {
+        tell(&mut physics, &bench, surfaces(&trim))?;
+    }
+    runtime.set_params("plane", json!({ "position": [0.0, 0.0, -100.0], "speed": 8.0, "model": { "mass": 9.0 } }))?;
+    for _ in 0..10 {
+        let flown = tell(&mut physics, &bench, surfaces(&trim))?;
+        assert!((vector(flown.specific_force) - held_up(&flown)).length() < 1e-9, "{flown:?}");
+    }
+    let why = problem(&runtime, "plane").unwrap_or_default();
+    assert!(why.contains("stalled") && why.contains("the settings before are kept"), "{why}");
+    Ok(())
+}
+
+#[test]
 fn a_new_speed_is_a_new_start_trimmed_for_it() -> triq::Result {
     let runtime = Runtime::new(&unique("slower"))?;
     let mut physics = offer(&runtime, WorldSettings::default())?;
