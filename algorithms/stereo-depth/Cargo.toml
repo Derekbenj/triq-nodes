@@ -18,6 +18,8 @@ serde.workspace = true
 serde_json.workspace = true
 # Every stage of the matching, and the clean-ups after it, on all cores.
 rayon.workspace = true
+# Where two mounts are, and which way they face, to tell how far apart the cameras on them are.
+glam.workspace = true
 triq-views = { workspace = true, optional = true, features = ["window"] }
 
 [dev-dependencies]

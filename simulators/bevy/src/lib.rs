@@ -5,7 +5,8 @@
 //! - [`app`] builds the scene, with `rig` and `camera` nodes offered on the
 //!   program's runtime, and a node of its own, `bodies`, that draws the
 //!   bodies of every physics world wired to it. It needs the `engine`
-//!   feature, which is Bevy.
+//!   feature, which is Bevy. [`runtime`] hands back the runtime it keeps, for
+//!   a group of its kinds.
 //! - [`views`] adds the views of the messages the scene sends to the
 //!   program's window of views: `frame_view` and `pose_view`. It needs the
 //!   `views` feature.
@@ -26,7 +27,7 @@ mod scene;
 
 pub use rig::RigState;
 #[cfg(feature = "engine")]
-pub use scene::{BODIES, CAMERA, Drawn, RIG, app, overview};
+pub use scene::{BODIES, CAMERA, Drawn, RIG, app, overview, runtime};
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
