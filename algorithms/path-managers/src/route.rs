@@ -302,8 +302,8 @@ impl Route {
     /// flown now. One with the revision, the waypoints and the repeat it already has is that
     /// mission again, and changes nothing either. A new one is flown from its first waypoint: at
     /// once, braking from the last trajectory sent, while it is told to fly; once it has taken
-    /// off, while it is taking off; and when it is told to fly, while it holds, returns, lands or
-    /// is silent.
+    /// off, while it is taking off or holding at the height it took off to; and when it is told to
+    /// fly, while it holds, returns, lands or is silent.
     pub fn hear(&mut self, waypoints: &[Waypoint], mission: Mission) -> Result<(), Refusal> {
         check(waypoints)?;
         let heard = Heard { waypoints: waypoints.to_vec(), repeat: mission.repeat, revision: Some(mission.revision) };
