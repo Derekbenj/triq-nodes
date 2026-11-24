@@ -82,7 +82,7 @@ fn the_gnss_jacobian_is_the_derivative_of_what_a_fix_reads() {
 #[test]
 fn the_barometer_reads_the_calibrated_pressure_where_it_was_calibrated_and_less_going_up() {
     // Calibrated at 85 000 Pa 2 m below the origin, where pressure falls 10 Pa for each metre up.
-    let anchor = PressureAnchor { pressure: 85_000.0, down: 2.0, slope: -10.0 };
+    let anchor = PressureAnchor { pressure: 85_000.0, down: 2.0, slope: -10.0, down_variance: 0.01 };
     let at = |down: f64| measurements::pressure(&state([0.0, 0.0, down], [0.0; 3], [0.0; 3]), &anchor).reading[0];
     assert_eq!(at(2.0), 85_000.0);
     assert_eq!(at(-8.0), 84_900.0);
@@ -91,7 +91,7 @@ fn the_barometer_reads_the_calibrated_pressure_where_it_was_calibrated_and_less_
 
 #[test]
 fn the_pressure_jacobian_is_the_derivative_of_what_the_barometer_reads() {
-    let anchor = PressureAnchor { pressure: 85_000.0, down: -3.0, slope: -10.4 };
+    let anchor = PressureAnchor { pressure: 85_000.0, down: -3.0, slope: -10.4, down_variance: 0.01 };
     let mut random = Uniform(2);
     for _ in 0..100 {
         let x = random.state();

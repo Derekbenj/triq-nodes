@@ -179,16 +179,16 @@ fn in_flight_with_exact_readings_the_estimate_follows_the_truth_in_the_worlds_ax
 /// - the heading's own error, from the mean of 50 fields of 2.0e-7 T on each axis, across the
 ///   level 21.2 µT of the field: 2.0e-7/(21.2e-6·√50) = 1.35e-3 rad. What the tilt makes of it
 ///   the start works out for itself;
-/// - the gyroscope's bias: what it is drawn from, 0.005 rad/s, a calibrated gyroscope's;
-/// - the fix's altitude, exact here: held to a millimetre.
+/// - the gyroscope's bias: what it is drawn from, 0.005 rad/s, a calibrated gyroscope's.
 ///
+/// A fix's altitude is off by 0.5 m, so that the anchor's own error is half the start's down's.
 /// The process noise is none, since the truth has none.
 fn as_its_start_finds() -> RoscopterSettings {
     RoscopterSettings {
         tilt_deviation: 1.25e-3,
         heading_deviation: 1.35e-3,
         bias_deviation: 0.005,
-        gnss_altitude_noise: 1e-3,
+        gnss_altitude_noise: 0.5,
         process_noise: [0.0; 12],
         ..RoscopterSettings::default()
     }
@@ -197,19 +197,22 @@ fn as_its_start_finds() -> RoscopterSettings {
 /// The mean of the normalised estimation error squared over sixteen runs with different noise,
 /// at each of `times`, for the estimator flying `flight` at 400 Hz.
 ///
-/// The barometer reads exactly while the estimator starts, so that its calibration is exact.
-/// What it is off by otherwise, the mean of its noise, stays in down for good, and the filter
-/// does not carry it: the README says so, and it is not what is tested here.
-fn mean_nees(flight: fn(Truth) -> Flight, times: &[f64]) -> Vec<f64> {
+/// Every sensor is noisy as the settings say, but, unless `noisy_start`, the barometer and the
+/// fixes' altitudes while it starts: then its anchor is exact, and only what comes after it is
+/// tested.
+fn mean_nees(flight: fn(Truth) -> Flight, times: &[f64], noisy_start: bool) -> Vec<f64> {
     let runs = 16;
     let each: Vec<Vec<f64>> = std::thread::scope(|scope| {
         let threads: Vec<_> = (0..runs)
             .map(|seed| {
                 scope.spawn(move || {
                     let settings = as_its_start_finds();
-                    let mut noise = Noise::as_settings_say(&settings, 400.0, 0.0, seed + 1);
+                    let altitude = settings.gnss_altitude_noise;
+                    let mut noise = Noise::as_settings_say(&settings, 400.0, altitude, seed + 1);
                     let barometer = noise.barometer;
-                    noise.barometer = 0.0;
+                    if !noisy_start {
+                        (noise.barometer, noise.gnss_altitude) = (0.0, 0.0);
+                    }
                     let bias = noise.normal.three() * settings.bias_deviation;
                     let mut run = Run::new(settings, Sensors::noisy(Origin::default(), noise), flight(standing()), 400);
                     run.sensors.gyroscope_bias = bias;
@@ -241,7 +244,7 @@ const BAND: (f64, f64) = (8.374, 16.443);
 #[test]
 fn at_rest_with_noise_the_errors_are_what_the_covariance_says() {
     let times = [5.0, 10.0, 20.0, 30.0];
-    for (time, nees) in times.iter().zip(mean_nees(Flight::still, &times)) {
+    for (time, nees) in times.iter().zip(mean_nees(Flight::still, &times, true)) {
         assert!(BAND.0 < nees && nees < BAND.1, "at {time} s the mean NEES is {nees}");
     }
 }
@@ -249,7 +252,7 @@ fn at_rest_with_noise_the_errors_are_what_the_covariance_says() {
 #[test]
 fn in_flight_with_noise_the_errors_are_what_the_covariance_says() {
     let times = [5.0, 10.0, 20.0, 30.0];
-    for (time, nees) in times.iter().zip(mean_nees(flight, &times)) {
+    for (time, nees) in times.iter().zip(mean_nees(flight, &times, false)) {
         assert!(BAND.0 < nees && nees < BAND.1, "at {time} s the mean NEES is {nees}");
     }
 }

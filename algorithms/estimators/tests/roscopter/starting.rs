@@ -3,7 +3,7 @@ use crate::source::{Flight, Run, Sensors, Truth, attitude};
 use glam::{DQuat, DVec3};
 use triq_algorithm_estimators::{Roscopter, RoscopterSettings};
 use triq_message_types::Gnss;
-use triq_models::earth::{GRAVITY, Origin};
+use triq_models::earth::{self, GRAVITY, Origin};
 
 /// 30 m north, 20 m west and 5 m above the origin, facing 0.7 rad east of north, still.
 fn standing() -> Truth {
@@ -102,16 +102,31 @@ fn still_and_level_with_exact_readings_the_estimate_is_the_truth_and_the_covaria
         assert_eq!(status.gyro_bias, [0.0; 3]);
         assert_eq!((status.rejected_gnss, status.rejected_barometer, status.rejected_magnetometer), (0, 0, 0));
     }
-    // Every variance but down's ends below where it started, and so does their sum. The
-    // barometer reads to 10 Pa, about a metre, a hundred times a second, and holds down's within
-    // a few centimetres against the process noise that grows it.
+    // Every variance but down's ends below where it started. Down's is held where the barometer
+    // was calibrated, as the next test says.
     let (first, last) = (estimates[0].2.variance, estimates[estimates.len() - 1].2.variance);
-    assert!(last.iter().sum::<f64>() < first.iter().sum::<f64>(), "{first:?}\n{last:?}");
     for state in (0..12).filter(|state| *state != 2) {
         assert!(last[state] < first[state], "state {state}: {} then {}", first[state], last[state]);
     }
-    assert!(last[2] < 1e-3, "{}", last[2]);
     assert_eq!(last.as_slice(), run.estimator.filter().unwrap().covariance().diagonal().as_slice());
+}
+
+#[test]
+fn pressures_do_not_make_down_surer_than_where_the_barometer_was_calibrated() {
+    // The barometer's anchor is the mean of the pressures of 10 Pa each from 0 s to the start at
+    // 1 s, 101 of them, at the start's down: 10/√101 Pa off at one deviation, 1/|slope| m a
+    // pascal, where the standard air's slope 5 m above the origin is −10.49 Pa/m. Pressures
+    // cannot tell down better than that and the start's own deviation together, however many
+    // come: a minute on, down's variance is that after a pressure, at 60.99 s, where no fix
+    // follows it.
+    let mut run = exact(standing(), 400);
+    let estimates = run.estimates(61.0);
+    let starting = estimates[0].2.variance[2];
+    let slope = earth::air(Origin::default().altitude + 5.0).unwrap().pressure_slope;
+    let anchor = (10.0 / (101f64.sqrt() * slope.abs())).powi(2) + starting;
+    let (truth, _, status) = estimates[estimates.len() - 4];
+    assert!((truth.time - 60.99).abs() < 1e-9, "{}", truth.time);
+    assert!((status.variance[2] / anchor - 1.0).abs() < 1e-9, "{} against {anchor}", status.variance[2]);
 }
 
 #[test]
