@@ -230,6 +230,7 @@ impl RoscopterSettings {
             gnss_position: self.gnss_position_noise,
             gnss_altitude: self.gnss_altitude_noise,
             gnss_velocity: self.gnss_velocity_noise,
+            barometer: self.barometer_noise,
             tilt: self.tilt_deviation,
             heading: self.heading_deviation,
             bias: self.bias_deviation,

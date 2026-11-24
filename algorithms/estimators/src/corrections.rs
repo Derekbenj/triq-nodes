@@ -59,6 +59,12 @@ pub fn gnss(filter: &mut Filter, fix: &Gnss, origin: &Origin, noise: &SensorNois
 }
 
 /// A pressure, from where the barometer was calibrated.
+///
+/// Pressures say how far the vehicle is from where the barometer was calibrated, so they cannot
+/// make down surer than the anchor's own down is: down's variance is held at no less than the
+/// anchor's after. It is a floor, where a state for the anchor's error would carry it fully, and
+/// would know that pressures tell changes of height as well as they do; that is a filter with
+/// more states than this one.
 pub fn pressure(
     filter: &mut Filter,
     barometer: &Barometer,
@@ -68,7 +74,9 @@ pub fn pressure(
     let expected = measurements::pressure(filter.state(), anchor);
     let innovation = SVector::<f64, 1>::new(barometer.pressure - expected.reading[0]);
     let covariance = SMatrix::<f64, 1, 1>::new(noise.barometer.powi(2));
-    filter.correct(&innovation, &expected.jacobian, &covariance, noise.gate)
+    filter.correct(&innovation, &expected.jacobian, &covariance, noise.gate)?;
+    filter.hold_at_least(POSITION + 2, anchor.down_variance);
+    Ok(())
 }
 
 /// A field, as the heading it gives with the filter's roll and pitch, less the declination, the

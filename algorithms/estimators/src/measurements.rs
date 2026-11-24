@@ -51,6 +51,10 @@ pub struct PressureAnchor {
     /// Pascals per metre: how pressure changes with height there, negative because it falls
     /// going up. The standard air's, `earth::Air::pressure_slope`.
     pub slope: f64,
+    /// Square metres: how far `down` may be from where the barometer truly was, as a variance.
+    /// The pressure it read is a mean of noisy readings, and the down an estimate: pressures
+    /// tell changes of height from there, and nothing better of the height itself.
+    pub down_variance: f64,
 }
 
 /// The barometer: p = p₀ − s·(d − d₀), and ∂p/∂d = −s.

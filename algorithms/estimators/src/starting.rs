@@ -27,6 +27,8 @@ pub struct StartSettings<'a> {
     pub gnss_altitude: f64,
     /// The deviation of a fix's velocity north, east and down, in m/s.
     pub gnss_velocity: [f64; 3],
+    /// The deviation of a pressure, in pascals.
+    pub barometer: f64,
     /// The deviation of the roll and of the pitch the accelerometer gives, in radians.
     pub tilt: f64,
     /// The deviation of the heading the field gives besides what the tilt's makes of it, in radians.
@@ -166,8 +168,12 @@ impl Starting {
             .chain([0.0; 3]),
         );
         let covariance = self.covariance(&state, &field, time - fixes_time, settings)?;
+        // The anchor's down is the start's, and its pressure the mean of so many noisy ones.
+        let pressures = f64::from(self.pressures);
+        let pressure_down = settings.barometer / (pressures.sqrt() * slope.abs());
+        let down_variance = covariance[(2, 2)] + pressure_down * pressure_down;
         let filter = Filter::new(state, covariance)?;
-        let anchor = PressureAnchor { pressure: self.pressure / f64::from(self.pressures), down: anchored, slope };
+        let anchor = PressureAnchor { pressure: self.pressure / pressures, down: anchored, slope, down_variance };
         Ok(Some(Start { filter, anchor }))
     }
 
