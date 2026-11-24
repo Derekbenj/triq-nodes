@@ -1,7 +1,9 @@
 //! The depth node takes its baseline from the mounts its cameras ride. The test plays both
 //! cameras and the body they ride on, and listens for depth; the matcher is a fake that says
 //! every pixel is ten pixels apart, so that what is around the matching is all that is tested.
+use serde_json::json;
 use std::time::{Duration, Instant};
+use triq::NodeInfo;
 use triq::prelude::*;
 use triq_algorithm_stereo_depth::grey::Grey;
 use triq_algorithm_stereo_depth::{MatchParams, Matched, Matcher, SUBPIXEL, Stereo, StereoParams};
@@ -80,12 +82,32 @@ fn pair(rig: &Rig, listener: &Listener, number: u64) -> triq::Result<(Depth, Vec
     }
 }
 
+/// The depth node, as its runtime shows it.
+fn stereo(rt: &Runtime) -> NodeInfo {
+    rt.inventory().nodes.into_iter().find(|node| node.name == "stereo").expect("the node")
+}
+
+/// How many samples the depth node has taken from its input `port`.
+fn taken(rt: &Runtime, port: &str) -> u64 {
+    let node = stereo(rt);
+    let input = node.inputs.iter().find(|input| input.port.name == port).expect("the input");
+    input.sources.iter().map(|source| source.received).sum()
+}
+
+/// Wait until the node has taken `count` samples from its input `port`.
+fn taken_all(rt: &Runtime, port: &str, count: u64) {
+    let deadline = Instant::now() + PATIENCE;
+    while taken(rt, port) < count {
+        assert!(Instant::now() < deadline, "the node took {} of {count} from {port}", taken(rt, port));
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
 /// Wait until the node says `problem`.
 fn says(rt: &Runtime, problem: &str) -> String {
     let deadline = Instant::now() + PATIENCE;
     loop {
-        let node = rt.inventory().nodes.into_iter().find(|node| node.name == "stereo").expect("the node");
-        let said = node.last_error.unwrap_or_default();
+        let said = stereo(rt).last_error.unwrap_or_default();
         if said.contains(problem) {
             return said;
         }
@@ -171,5 +193,89 @@ fn mounts_that_are_not_side_by_side_make_no_map_and_the_node_says_why() -> triq:
     // Side by side again, and the maps come back.
     rig.mounts.send(row(0.24))?;
     assert!(close(pair(&rig, &listener, 2)?.0.baseline_m, 0.24));
+    Ok(())
+}
+
+#[test]
+fn mounts_that_stop_coming_are_kept_and_new_settings_forget_them() -> triq::Result {
+    let (rt, rig, listener) = wired("depth-forgets", StereoParams { baseline_m: 0.37, ..Default::default() }, true)?;
+    rig.mounts.send(row(0.5))?;
+    assert!(close(pair(&rig, &listener, 1)?.0.baseline_m, 0.5));
+    // The mounts stop coming, as they do when their wire is cut or their rig is removed. Cameras
+    // that ride nothing stay where they were, and so the mounts they last heard still say how
+    // far apart they are.
+    rt.disconnect("rig/mounts", "stereo/mounts")?;
+    assert!(close(pair(&rig, &listener, 2)?.0.baseline_m, 0.5), "the last mounts heard are kept");
+    // Given its settings again, the node forgets them, and goes by baseline_m until it hears more.
+    rt.set_params("stereo", json!({ "baseline_m": 0.37 }))?;
+    assert_eq!(pair(&rig, &listener, 3)?.0.baseline_m, 0.37, "new settings forget the mounts");
+    rt.connect("rig/mounts", "stereo/mounts")?;
+    rig.mounts.send(row(0.1))?;
+    assert!(close(pair(&rig, &listener, 4)?.0.baseline_m, 0.1), "mounts heard again are the baseline again");
+    Ok(())
+}
+
+#[test]
+fn of_several_mounts_waiting_at_once_the_newest_is_the_one_that_counts() -> triq::Result {
+    let (rt, rig, listener) = wired("depth-newest", StereoParams::default(), true)?;
+    // A paused node's inputs keep queueing, and on resuming it is run once for all of it.
+    rt.pause("stereo")?;
+    rig.mounts.send(row(0.1))?;
+    rig.mounts.send(row(0.5))?;
+    send_pair(&rig, 1)?;
+    rt.resume("stereo")?;
+    let deadline = Instant::now() + PATIENCE;
+    let depth = loop {
+        if let Some(sample) = listener.depth.recv()? {
+            break *sample.header();
+        }
+        assert!(Instant::now() < deadline, "no depth map");
+        std::thread::sleep(Duration::from_millis(1));
+    };
+    assert!(close(depth.baseline_m, 0.5), "{depth:?}");
+    Ok(())
+}
+
+#[test]
+fn mount_settings_that_name_no_two_mounts_are_refused_over_triq() -> triq::Result {
+    let (rt, rig, listener) = wired("depth-mount-settings", StereoParams::default(), true)?;
+    let one_mount_twice = StereoParams { left_mount: 1, right_mount: 1, ..Default::default() };
+    assert!(rt.spawn::<Stereo<TenPixels>>("twice", Placement::Dedicated, one_mount_twice).is_err());
+    assert!(rt.set_params("stereo", json!({ "right_mount": 9 })).is_err());
+    assert!(rt.set_params("stereo", json!({ "left_mount": 1 })).is_err());
+    // The node keeps the settings it had: mounts 0 and 1 of what it hears.
+    rig.mounts.send(row(0.5))?;
+    assert!(close(pair(&rig, &listener, 1)?.0.baseline_m, 0.5));
+    Ok(())
+}
+
+#[test]
+fn a_run_that_brings_only_mounts_takes_them_and_does_nothing_else() -> triq::Result {
+    let (rt, rig, listener) = wired("depth-mounts-only", StereoParams::default(), true)?;
+    // Pictures from the left camera alone, until the node has waited for the right one long
+    // enough to say so.
+    let deadline = Instant::now() + PATIENCE;
+    let mut number = 0;
+    while !stereo(&rt).last_error.unwrap_or_default().contains("from the left camera only") {
+        number += 1;
+        rig.left.send_slice_with(&picture(), Frame { width: 32, height: 24, number })?;
+        assert!(Instant::now() < deadline, "the node did not say it hears one camera");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    // Settings are given between runs: once they are, the run that took the last picture is
+    // over, and what it said is counted.
+    taken_all(&rt, "left", number);
+    rt.set_params("stereo", json!({}))?;
+    let said = stereo(&rt).errors;
+    // The pictures stop, and mounts come instead, as often as a rig sends them. The node takes
+    // them, and has nothing new to say of its cameras.
+    for _ in 0..20 {
+        rig.mounts.send(row(0.24))?;
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    taken_all(&rt, "mounts", 20);
+    rt.set_params("stereo", json!({}))?;
+    assert_eq!(stereo(&rt).errors, said, "runs that brought only mounts said {:?}", stereo(&rt).last_error);
+    assert!(listener.depth.recv()?.is_none(), "a map of mounts alone");
     Ok(())
 }
