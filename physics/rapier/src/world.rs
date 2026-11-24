@@ -11,6 +11,7 @@ use rapier3d_f64::prelude::{
     RigidBodyBuilder, RigidBodyHandle, RigidBodyType, SharedShape, SpringCoefficients,
 };
 use std::collections::BTreeMap;
+use triq_models::mount::{self, Mount};
 use triq_models::{Actuation, Blueprint, Freedom, Motion, Shape, Wrench};
 
 /// How hard gravity pulls, in metres per second squared, along down: the earth's of every world
@@ -328,6 +329,13 @@ impl World {
     /// How fast a body's turning grew over the last step, about its own axes.
     pub fn angular_acceleration(&self, body: Handle) -> Option<DVec3> {
         self.bodies.get(&body).map(|kept| kept.angular_acceleration)
+    }
+
+    /// How a place fixed to a body moves: `mount::at` of the body's motion and its angular
+    /// acceleration. `None` for a body that is not in the world.
+    pub fn mount(&self, body: Handle, place: &Mount) -> Option<Motion> {
+        let kept = self.bodies.get(&body)?;
+        Some(mount::at(place, &self.motion(body)?, kept.angular_acceleration))
     }
 
     /// Whether `body`, put at `pose`, would be inside another body.
