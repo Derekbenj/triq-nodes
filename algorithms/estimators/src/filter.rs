@@ -52,9 +52,13 @@ impl Filter {
         &self.covariance
     }
 
-    /// Move on `dt` seconds, with `reading` held over them.
+    /// Move on `dt` seconds, with `reading` held over them: the reading is the mean of what the
+    /// IMU felt over the interval before it.
     ///
-    /// The state takes one Euler step, x + f(x, u)·dt. Its covariance is carried by the
+    /// The state takes a step of Heun's method, x + (f(x, u) + f(x + f(x, u)·dt, u))·dt/2, which
+    /// is right to the second order in dt for an input held over the step, where Euler's
+    /// x + f(x, u)·dt is right to the first: halving dt quarters what it leaves out, where
+    /// Euler's halves it. Its covariance is carried by the
     /// linearised motion's transition to second order, Ad = I + A·dt + A²·dt²/2, with A at the
     /// state the step starts from, and gains (Q + G·N·Gᵀ)·dt, for Q the states' densities and N
     /// the IMU's. The IMU's error over a step is that of its reading, held: white noise read at
@@ -68,7 +72,9 @@ impl Filter {
         }
         let motion = state_jacobian(&self.state, reading);
         let input = input_jacobian(&self.state);
-        let mut state = self.state + rate_of_change(&self.state, reading) * dt;
+        let rate = rate_of_change(&self.state, reading);
+        let ahead = self.state + rate * dt;
+        let mut state = self.state + (rate + rate_of_change(&ahead, reading)) * (dt / 2.0);
         wrap(&mut state);
         let transition = Covariance::identity() + motion * dt + motion * motion * (dt * dt / 2.0);
         let imu = SVector::<f64, 6>::from_iterator([noise.accelerometer; 3].into_iter().chain([noise.gyroscope; 3]));
