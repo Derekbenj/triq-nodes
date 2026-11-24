@@ -11,6 +11,7 @@
 //! | `double_integrator` | `acceleration` | `triq_models::double_integrator::Settings` |
 //! | `unicycle` | `drive` | `triq_models::unicycle::Settings` |
 //! | `multirotor` | `wrench`, `rotors` | `triq_models::multirotor::Settings` |
+//! | `fixed_wing` | `surfaces` | `triq_models::fixed_wing::Settings` |
 //!
 //! ```no_run
 //! # fn main() -> triq::Result {
@@ -38,6 +39,7 @@ pub const SINGLE_INTEGRATOR: &str = "single_integrator";
 pub const DOUBLE_INTEGRATOR: &str = "double_integrator";
 pub const UNICYCLE: &str = "unicycle";
 pub const MULTIROTOR: &str = "multirotor";
+pub const FIXED_WING: &str = "fixed_wing";
 
 /// The world's own node, which sends the list of its bodies.
 pub const WORLD: &str = "world";
@@ -83,14 +85,15 @@ impl WorldSettings {
     }
 }
 
-/// A body's settings: where it starts, how long it acts on what it heard, where its mounts are,
-/// and its model's own settings, `M`. They may change while it runs, and new ones replace them
-/// whole: what new settings leave out is its default again, so a change carries `position`, `yaw`
-/// and `model` as they are.
+/// A body's settings: where it starts and how fast, how long it acts on what it heard, where its
+/// mounts are, and its model's own settings, `M`. They may change while it runs, and new ones
+/// replace them whole: what new settings leave out is its default again, so a change carries
+/// `position`, `yaw`, `speed` and `model` as they are.
 ///
-/// A new start puts it there, at rest, with what its model remembers as at the start. New
-/// settings for its model make it again where it is, moving as it is, with what its model
-/// remembered that still fits: a multirotor keeps its rotors turning if it has as many.
+/// A new start puts it there, moving at its speed, with what its model remembers as at the start.
+/// New settings for its model make it again where it is, moving as it is, with what its model
+/// remembered that still fits: a multirotor keeps its rotors turning if it has as many, and a
+/// fixed wing its surfaces where they are.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Settings<M> {
@@ -99,8 +102,14 @@ pub struct Settings<M> {
     /// ground starts on it rather than in it. One that would start inside another starts east of
     /// it.
     pub position: [f64; 3],
-    /// Radians: which way it faces at the start, to the right of north. It starts level.
+    /// Radians: which way it faces at the start, to the right of north. It starts level, but for a
+    /// fixed wing at a speed, which starts pitched and banked as its trim is.
     pub yaw: f64,
+    /// Metres a second, 0 or more: how fast it goes at the start, the way it faces. A fixed wing
+    /// at more than 0 starts trimmed for it, and at a speed it cannot be trimmed at is no body. A
+    /// single integrator, which goes at the velocity it hears and stands still hearing none, is
+    /// given no speed but 0.
+    pub speed: f64,
     /// Seconds: something an input has not heard for this long is not there, and its model is
     /// told nothing. Counted in the world's steps, to the nearest step and at least one.
     pub timeout: f64,
@@ -113,7 +122,7 @@ pub struct Settings<M> {
 
 impl<M: Default> Default for Settings<M> {
     fn default() -> Self {
-        Self { position: [0.0; 3], yaw: 0.0, timeout: 0.25, mounts: Vec::new(), model: M::default() }
+        Self { position: [0.0; 3], yaw: 0.0, speed: 0.0, timeout: 0.25, mounts: Vec::new(), model: M::default() }
     }
 }
 
@@ -127,6 +136,9 @@ impl<M> Settings<M> {
         if !self.yaw.is_finite() {
             return Err(format!("yaw is {}: it must be a number", self.yaw));
         }
+        if !(self.speed >= 0.0 && self.speed.is_finite()) {
+            return Err(format!("speed is {}: it must be a number, 0 or more", self.speed));
+        }
         let waits = self.timeout > 0.0;
         if !waits {
             return Err(format!("timeout is {}: it must be more than 0", self.timeout));
@@ -137,9 +149,10 @@ impl<M> Settings<M> {
         Ok(())
     }
 
-    /// Where it starts.
-    pub(crate) fn start(&self) -> Start {
-        Start { position: self.position.into(), yaw: self.yaw }
+    /// Where it starts, level, facing its yaw and going forward at its speed: how a body starts
+    /// unless its kind says otherwise.
+    pub(crate) fn level_start(&self) -> Start {
+        Start::level(self.position.into(), self.yaw, self.speed)
     }
 
     /// Its mounts, or one at its centre of mass if none were given.

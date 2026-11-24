@@ -6,13 +6,14 @@
 //! asked of them, drives each as its model asks, and sends how each moves, and the world's step
 //! goes through the bodies of every kind as [`Bodies`].
 pub mod double_integrator;
+pub mod fixed_wing;
 pub mod multirotor;
 pub mod single_integrator;
 pub mod unicycle;
 
 use crate::Settings;
 use crate::held::Now;
-use crate::world::{Handle, World};
+use crate::world::{self, Handle, Start, World};
 use glam::DVec3;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -40,12 +41,25 @@ pub trait Kind: 'static {
     /// What a body of these settings is, and what its model remembers at the start, or why
     /// they cannot be a body.
     fn make(settings: &Self::Model) -> Result<(Blueprint, Self::Memory), String>;
+    /// How a body of `settings` starts, and what its model remembers there, from `memory`, what
+    /// `make` gave; or why it cannot start so. It is asked when the body is made and when its
+    /// start changes, and at no other time. Unless a kind says otherwise, it starts level, going
+    /// forward at its speed, with `memory` as it is.
+    fn start(settings: &Settings<Self::Model>, memory: Self::Memory) -> Result<(Start, Self::Memory), String> {
+        Ok((settings.level_start(), memory))
+    }
+    /// How large a body of these settings is drawn: the width of the smallest ball about its
+    /// centre that holds it. Unless a kind says otherwise, the ball holds its collider.
+    fn size(settings: &Self::Model, blueprint: &Blueprint) -> f64 {
+        let _ = settings;
+        world::size(&blueprint.shape)
+    }
     /// What its model remembers once its settings change while it moves on: from what it
-    /// remembered, what fits the new settings, and the rest as at the `start`. Unless a kind says
-    /// otherwise, all of it is as at the start.
-    fn carry(remembered: &Self::Memory, start: Self::Memory) -> Self::Memory {
+    /// remembered, what fits the new settings, and the rest from `memory`, what `make` gave for
+    /// them. Unless a kind says otherwise, all of it is `memory`.
+    fn carry(remembered: &Self::Memory, memory: Self::Memory) -> Self::Memory {
         let _ = remembered;
-        start
+        memory
     }
     /// Take what came on its inputs since the last step, as heard at `step`.
     fn hear(ports: &Self::Ports, heard: &mut Self::Heard, step: u64) -> triq::Result;
@@ -77,6 +91,8 @@ struct Node<K: Kind> {
     /// Where its mounts are, as its settings say when they arrive: those given, or one at its
     /// centre of mass.
     places: Vec<Mount>,
+    /// How large it is drawn, as its settings say when they arrive.
+    size: f64,
     /// Its body in the world, and what its model remembers. None while its settings cannot be a
     /// body, and once its motion stopped being a number.
     made: Option<(Handle, K::Memory)>,
@@ -108,7 +124,8 @@ impl<K: Kind> Bodies for BodiesOf<K> {
                 Local::Spawn { name, params, ports } => {
                     let settings = params.clone();
                     let heard = K::Heard::default();
-                    let mut node = Node { ports, settings, heard, places: Vec::new(), made: None, paused: false };
+                    let mut node =
+                        Node { ports, settings, heard, places: Vec::new(), size: 0.0, made: None, paused: false };
                     if let Err(problem) = node.settle(params, world) {
                         let _ = runtime.report(&name, &problem);
                     }
@@ -159,8 +176,7 @@ impl<K: Kind> Bodies for BodiesOf<K> {
         let time = world.time();
         for (name, node) in &mut self.nodes {
             let Some(handle) = node.made.as_ref().map(|(handle, _)| *handle) else { continue };
-            let found = (world.motion(handle), world.angular_acceleration(handle), world.size(handle));
-            let (Some(motion), Some(spin_up), Some(size)) = found else {
+            let (Some(motion), Some(spin_up)) = (world.motion(handle), world.angular_acceleration(handle)) else {
                 node.take_out(name, world, runtime);
                 continue;
             };
@@ -169,7 +185,7 @@ impl<K: Kind> Bodies for BodiesOf<K> {
                 node.take_out(name, world, runtime);
                 continue;
             }
-            listed.push(wire::Body::new(name, K::SHAPE, size as f32, state.position, state.attitude));
+            listed.push(wire::Body::new(name, K::SHAPE, node.size as f32, state.position, state.attitude));
             if node.paused {
                 continue;
             }
@@ -185,33 +201,41 @@ impl<K: Kind> Bodies for BodiesOf<K> {
 impl<K: Kind> Node<K> {
     /// Take `settings`, or say why they cannot be taken and keep those it has.
     ///
-    /// A node with no body has one made at its start. A new start puts it there at rest, with its
-    /// model's memory as it starts. New settings for the model make it again where it is,
-    /// moving as it is, with what its model remembered that still fits.
+    /// A node with no body has one made at its start. A new start puts it there, moving as its
+    /// kind starts it, with its model's memory as it starts, and a start its kind cannot make is
+    /// refused. New settings for the model alone make it again where it is, moving as it is, with
+    /// what its model remembered that still fits: how it would start is not asked.
     fn settle(&mut self, settings: Settings<K::Model>, world: &mut World) -> Result<(), String> {
         settings.check()?;
         let (blueprint, memory) = K::make(&settings.model)?;
+        let asked = |settings: &Settings<K::Model>| (settings.position, settings.yaw, settings.speed);
+        let new_start = asked(&settings) != asked(&self.settings);
+        let remodelled = settings.model != self.settings.model;
         match &mut self.made {
             None => {
-                let handle = world.add(&blueprint, settings.start());
+                let (start, memory) = K::start(&settings, memory)?;
+                let handle = world.add(&blueprint, start);
                 world.pause(handle, self.paused);
                 self.made = Some((handle, memory));
             }
-            Some((handle, remembered)) => {
-                let moved = settings.start() != self.settings.start();
-                let remodelled = settings.model != self.settings.model;
+            Some((handle, remembered)) if new_start => {
+                // Asked before anything changes, so that a start that cannot be made changes nothing.
+                let (start, memory) = K::start(&settings, memory)?;
                 if remodelled {
                     world.remake(*handle, &blueprint);
                 }
-                if moved {
-                    world.place(*handle, settings.start());
-                    *remembered = memory;
-                } else if remodelled {
+                world.place(*handle, start);
+                *remembered = memory;
+            }
+            Some((handle, remembered)) => {
+                if remodelled {
+                    world.remake(*handle, &blueprint);
                     *remembered = K::carry(remembered, memory);
                 }
             }
         }
         self.places = settings.mounts();
+        self.size = K::size(&settings.model, &blueprint);
         self.settings = settings;
         Ok(())
     }

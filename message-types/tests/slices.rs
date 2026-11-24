@@ -82,7 +82,8 @@ fn a_mission_is_its_waypoints_with_its_revision_beside_them() -> triq::Result {
     assert_eq!(heard, waypoints);
     assert_eq!(mission, Mission { revision: 7, repeat: true });
 
-    // A mission with nothing in it clears the one before.
+    // A list with nothing in it is sent and heard as any other. What it means is the hearer's to
+    // say: a path manager refuses a mission with no waypoints, and goes on with the one it has.
     planner.mission.send_slice_with(&[], Mission { revision: 8, repeat: false })?;
     assert_eq!(next(&manager.mission)?, (vec![], Mission { revision: 8, repeat: false }));
     Ok(())

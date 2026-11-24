@@ -4,7 +4,10 @@
 //! started, as a [`Motion`](crate::Motion) has. A sensor's own axes are front, right and down.
 use triq::prelude::*;
 
-/// What an inertial measurement unit reads.
+/// What an inertial measurement unit reads: the mean, over the time since its reading before,
+/// of what it felt and of how fast it turned, along the axes it had through that time. A real
+/// one sums between its readings and gives the same. `time` is when that time ended, so whoever
+/// integrates its readings takes each to hold for the interval that ends at its `time`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, ZeroCopySend, Fields)]
 #[repr(C)]
 #[type_name("Imu")]

@@ -20,9 +20,11 @@ pub struct Limits {
 
 impl Default for Limits {
     fn default() -> Self {
-        // flightstack's RouteConfig flies at 3 m/s and 5 m/s², and its spline was flown at
-        // 0.3 rad/s and 0.5 rad/s² (`config/noisy-rectangle-spline.toml`).
-        Self { max_speed: 3.0, max_acceleration: 5.0, max_yaw_rate: 0.3, max_yaw_acceleration: 0.5 }
+        // flightstack's RouteConfig flies at 3 m/s, and its spline was flown at 0.3 rad/s and
+        // 0.5 rad/s² (`config/noisy-rectangle-spline.toml`). Its 5 m/s² is more than the cascade's
+        // quadcopter has: (0.85 / 0.65 - 1) g = 3.0 m/s² up at its most throttle, 3.8 down at its
+        // least, and 4.6 across at its 25° of tilt (`CascadeSettings::default`).
+        Self { max_speed: 3.0, max_acceleration: 2.5, max_yaw_rate: 0.3, max_yaw_acceleration: 0.5 }
     }
 }
 

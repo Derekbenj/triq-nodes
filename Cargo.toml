@@ -16,6 +16,7 @@ members = [
     "algorithms/path-managers",
     "algorithms/path-planners",
     "stacks/quadcopter",
+    "stacks/stereo-rig",
 ]
 
 [workspace.package]
@@ -33,6 +34,10 @@ triq-message-types = { path = "message-types" }
 # How vehicles move, as plain arithmetic, and the nodes made of it.
 triq-models = { path = "models" }
 triq-physics-rapier = { path = "physics/rapier" }
+# Each of these has a window of views as well, which a program that only runs their nodes leaves
+# off: it asks for the features it wants.
+triq-simulator-bevy = { path = "simulators/bevy", default-features = false }
+triq-algorithm-stereo-depth = { path = "algorithms/stereo-depth", default-features = false }
 triq-algorithm-sensors = { path = "algorithms/sensors" }
 triq-algorithm-estimators = { path = "algorithms/estimators" }
 triq-algorithm-controllers = { path = "algorithms/controllers" }
