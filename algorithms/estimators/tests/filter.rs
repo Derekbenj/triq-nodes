@@ -166,8 +166,10 @@ fn a_correction_wraps_roll_and_yaw_the_short_way() {
 
 #[test]
 fn a_prediction_moves_the_state_at_its_rate_for_dt() {
-    // Flying forward at 2 m/s with a yaw of 3.1, and yawing right at 0.2 rad/s: one step of
-    // 0.25 s goes 0.5 m along the yaw it starts with, and turns to 3.15, past π.
+    // Flying forward at 2 m/s with a yaw of 3.1, and yawing right at 0.2 rad/s, the accelerometer
+    // feeling the turn: the velocity along the body holds, and the yaw turns to 3.15, past π. Heun's
+    // step moves it 2 m/s for 0.25 s along the mean of the yaw it starts with and the yaw an Euler
+    // step would end at, 3.15: 0.25·(cos 3.1 + cos 3.15) north, and as much with sin east.
     let mut state = State::zeros();
     state[3] = 2.0;
     state[YAW] = 3.1;
@@ -175,7 +177,9 @@ fn a_prediction_moves_the_state_at_its_rate_for_dt() {
     let turning = ImuReading { specific_force: Vector3::new(0.0, 0.4, -G), rates: Vector3::new(0.0, 0.0, 0.2) };
     filter.predict(&turning, 0.25, &quiet()).unwrap();
     let after = filter.state();
-    assert!((after[0] - 0.5 * 3.1f64.cos()).abs() < 1e-15 && (after[1] - 0.5 * 3.1f64.sin()).abs() < 1e-15);
+    let (north, east) = (0.25 * (3.1f64.cos() + 3.15f64.cos()), 0.25 * (3.1f64.sin() + 3.15f64.sin()));
+    assert!((after[0] - north).abs() < 1e-15 && (after[1] - east).abs() < 1e-15, "{after}");
+    assert!((after[3] - 2.0).abs() < 1e-15, "{after}");
     assert!((after[YAW] - (3.15 - 2.0 * PI)).abs() < 1e-14, "{}", after[YAW]);
 }
 

@@ -174,21 +174,73 @@ fn a_heading_refused_for_lost_after_is_taken_from_the_compass() {
     assert_eq!(later.rejected_magnetometer, refused);
 }
 
+/// The largest errors, after the first five seconds, of the estimator flying `flight` read
+/// exactly at `hz`: of the level position, of down, of the velocity and of the attitude.
+fn errors_in_flight(hz: u64) -> [f64; 4] {
+    let mut run = Run::new(RoscopterSettings::default(), Sensors::exact(Origin::default()), flight(standing()), hz);
+    let mut largest = [0.0f64; 4];
+    for (truth, motion, _) in run.estimates(30.0).into_iter().filter(|(truth, _, _)| truth.time >= 5.0) {
+        let off = DVec3::from_array(motion.position) - truth.position;
+        let errors = [
+            off.truncate().length(),
+            off.z.abs(),
+            (DVec3::from_array(motion.velocity) - truth.velocity).length(),
+            DQuat::from_array(motion.attitude).angle_between(truth.attitude),
+        ];
+        for (largest, error) in largest.iter_mut().zip(errors) {
+            *largest = largest.max(error);
+        }
+    }
+    largest
+}
+
 #[test]
 fn in_flight_with_exact_readings_the_estimate_follows_the_truth_in_the_worlds_axes() {
-    // What is left is the error of the filter's Euler steps over turns that change, which the
-    // corrections hold to millimetres and milliradians. The velocity it sends is along the
-    // world's axes, and its attitude a quaternion of the body's: either sent along the body's, or
-    // the wrong way round, would be off by metres a second and tenths of a radian.
+    // Heun's step leaves out dt³/12 of each step's third derivative. In this flight the rates
+    // change at up to 0.27 rad/s² and 0.24 rad/s³, so the angles' third derivative is under
+    // 0.7 rad/s³ and the body velocity's under g times that: a step of 1/400 s leaves out 9e-10
+    // rad and 9e-9 m/s. The heading and the fixes hold the angles to what about a second of
+    // steps leaves, 4e-7 rad, and the velocity to a tenth of a second's, 4e-7 m/s; the bounds are
+    // a few times that. The level position follows the velocity's error over the ten seconds the
+    // fixes take to pull it back, 4e-6 m, and down is off by the barometer's straight line, half
+    // of 1e-4 of the climb squared, at the furthest it has been from where the barometer was
+    // calibrated, as the filter follows the barometer back. The velocity it sends is along the world's axes, and its
+    // attitude a quaternion of the body's: either sent along the body's, or the wrong way round,
+    // would be off by metres a second and tenths of a radian.
     let mut run = Run::new(RoscopterSettings::default(), Sensors::exact(Origin::default()), flight(standing()), 400);
+    let (mut start, mut furthest) = (None, 0.0f64);
     for (truth, motion, status) in run.estimates(30.0) {
-        assert!((DVec3::from_array(motion.position) - truth.position).length() < 0.02, "{motion:?}\n{truth:?}");
-        assert!((DVec3::from_array(motion.velocity) - truth.velocity).length() < 0.02, "{motion:?}\n{truth:?}");
-        assert!(DQuat::from_array(motion.attitude).angle_between(truth.attitude) < 0.005, "{motion:?}\n{truth:?}");
-        // The rates are the gyroscope's, which reads exactly, less the bias the filter has found.
+        furthest = furthest.max((truth.position.z - *start.get_or_insert(truth.position.z)).abs());
+        let off = DVec3::from_array(motion.position) - truth.position;
+        let settled = truth.time >= 5.0;
+        assert!(!settled || off.truncate().length() < 2e-5, "{motion:?}\n{truth:?}");
+        assert!(off.z.abs() < 0.5e-4 * furthest * furthest + 1e-4, "{motion:?}\n{truth:?}");
+        let velocity = (DVec3::from_array(motion.velocity) - truth.velocity).length();
+        assert!(!settled || velocity < 2e-6, "{velocity}: {motion:?}\n{truth:?}");
+        let attitude = DQuat::from_array(motion.attitude).angle_between(truth.attitude);
+        assert!(!settled || attitude < 1e-6, "{attitude}: {motion:?}\n{truth:?}");
+        // The rates are the reading's, the mean over its interval, less the bias the filter has
+        // found: within half an interval's change of the truth's. While the flight eases in they
+        // change at up to 0.27 rad/s² and 0.75/s of 0.3 rad/s besides, 0.5 rad/s² on each axis:
+        // 6e-4 rad/s over 1/800 s, 1e-3 for three axes.
         let bias = DVec3::from_array(status.gyro_bias);
-        assert!((DVec3::from_array(motion.rates) - (truth.rates - bias)).length() < 1e-15, "{motion:?}\n{truth:?}");
+        assert!((DVec3::from_array(motion.rates) - (truth.rates - bias)).length() < 1e-3, "{motion:?}\n{truth:?}");
     }
+}
+
+#[test]
+fn the_steps_error_in_flight_falls_as_the_square_of_the_step() {
+    // Halving the step quarters what a second-order step leaves out, and halves what a
+    // first-order one does. The level position, the velocity and the attitude fall by more than
+    // three each time from 100 Hz to 400 Hz. Down's error is the barometer's model, the same at
+    // any rate.
+    let errors = [100, 200, 400].map(errors_in_flight);
+    for state in [0, 2, 3] {
+        for pair in errors.windows(2) {
+            assert!(pair[0][state] / pair[1][state] > 3.0, "{state}: {:?}", errors.map(|error| error[state]));
+        }
+    }
+    assert!((errors[0][1] / errors[2][1] - 1.0).abs() < 0.01, "{:?}", errors.map(|error| error[1]));
 }
 
 /// The settings for a still start, read at 400 Hz for its first second, with sensors as noisy as
@@ -218,31 +270,40 @@ fn as_its_start_finds() -> RoscopterSettings {
     }
 }
 
+/// A flight to test the estimator's consistency in.
+#[derive(Clone, Copy)]
+struct Trial {
+    flight: fn(Truth) -> Flight,
+    /// The IMU's rate.
+    hz: u64,
+    /// When the receiver stops, if it does.
+    fixes_stop: Option<f64>,
+}
+
+impl Trial {
+    fn at(flight: fn(Truth) -> Flight) -> Self {
+        Self { flight, hz: 400, fixes_stop: None }
+    }
+}
+
 /// The mean of the normalised estimation error squared over sixteen runs with different noise,
-/// at each of `times`, for the estimator flying `flight` at 400 Hz.
-///
-/// Every sensor is noisy as the settings say, but, unless `noisy_start`, the barometer and the
-/// fixes' altitudes while it starts: then its anchor is exact, and only what comes after it is
-/// tested.
-/// The receiver stops at `fixes_stop`, if it is given.
-fn mean_nees(flight: fn(Truth) -> Flight, times: &[f64], noisy_start: bool, fixes_stop: Option<f64>) -> Vec<f64> {
+/// at each of `times`, for the estimator flying `trial`, every sensor as noisy as the settings
+/// say from the first reading: the barometer's calibration is off by the mean of its noise, and
+/// the fixes' altitude by theirs.
+fn mean_nees(trial: Trial, times: &[f64]) -> Vec<f64> {
     let runs = 16;
+    let Trial { flight, hz, fixes_stop } = trial;
     let each: Vec<Vec<f64>> = std::thread::scope(|scope| {
         let threads: Vec<_> = (0..runs)
             .map(|seed| {
                 scope.spawn(move || {
                     let settings = as_its_start_finds();
                     let altitude = settings.gnss_altitude_noise;
-                    let mut noise = Noise::as_settings_say(&settings, 400.0, altitude, seed + 1);
-                    let barometer = noise.barometer;
-                    if !noisy_start {
-                        (noise.barometer, noise.gnss_altitude) = (0.0, 0.0);
-                    }
+                    let mut noise = Noise::as_settings_say(&settings, hz as f64, altitude, seed + 1);
                     let bias = noise.normal.three() * settings.bias_deviation;
-                    let mut run = Run::new(settings, Sensors::noisy(Origin::default(), noise), flight(standing()), 400);
+                    let mut run = Run::new(settings, Sensors::noisy(Origin::default(), noise), flight(standing()), hz);
                     run.sensors.gyroscope_bias = bias;
                     while run.step().estimate.is_none() {}
-                    run.sensors.noise.as_mut().unwrap().barometer = barometer;
                     let mut now = run.time(run.tick);
                     times
                         .iter()
@@ -273,7 +334,7 @@ const BAND: (f64, f64) = (8.374, 16.443);
 #[test]
 fn at_rest_with_noise_the_errors_are_what_the_covariance_says() {
     let times = [5.0, 10.0, 20.0, 30.0];
-    for (time, nees) in times.iter().zip(mean_nees(Flight::still, &times, true, None)) {
+    for (time, nees) in times.iter().zip(mean_nees(Trial::at(Flight::still), &times)) {
         assert!(BAND.0 < nees && nees < BAND.1, "at {time} s the mean NEES is {nees}");
     }
 }
@@ -281,8 +342,18 @@ fn at_rest_with_noise_the_errors_are_what_the_covariance_says() {
 #[test]
 fn in_flight_with_noise_the_errors_are_what_the_covariance_says() {
     let times = [5.0, 10.0, 20.0, 30.0];
-    for (time, nees) in times.iter().zip(mean_nees(flight, &times, true, None)) {
+    for (time, nees) in times.iter().zip(mean_nees(Trial::at(flight), &times)) {
         assert!(BAND.0 < nees && nees < BAND.1, "at {time} s the mean NEES is {nees}");
+    }
+}
+
+#[test]
+fn in_flight_at_100_and_200_hz_the_errors_are_what_the_covariance_says() {
+    let times = [5.0, 10.0, 20.0, 30.0];
+    for hz in [100, 200] {
+        for (time, nees) in times.iter().zip(mean_nees(Trial { hz, ..Trial::at(flight) }, &times)) {
+            assert!(BAND.0 < nees && nees < BAND.1, "at {hz} Hz and {time} s the mean NEES is {nees}");
+        }
     }
 }
 
@@ -292,7 +363,9 @@ fn at_rest_when_the_fixes_stop_the_errors_are_still_what_the_covariance_says() {
     // their covariance grows as theirs do; the heading holds the yaw. Five, twenty and thirty
     // seconds on, the mean NEES is in the band, as before the fixes stopped.
     let times = [15.0, 30.0, 40.0];
-    for (time, nees) in times.iter().zip(mean_nees(Flight::still, &times, true, Some(10.0))) {
+    for (time, nees) in
+        times.iter().zip(mean_nees(Trial { fixes_stop: Some(10.0), ..Trial::at(Flight::still) }, &times))
+    {
         assert!(BAND.0 < nees && nees < BAND.1, "at {time} s the mean NEES is {nees}");
     }
 }

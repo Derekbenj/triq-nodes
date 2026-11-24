@@ -58,14 +58,45 @@ impl Truth {
 pub type Schedule = Box<dyn Fn(f64) -> (DVec3, DVec3)>;
 
 /// A motion: a start, and how it accelerates and turns from there.
+///
+/// It integrates besides the specific force and the rates the body has felt, so that an IMU
+/// reading can be their mean over its interval, as a sensor that reads what changes over its
+/// interval and filters out the rest gives it, and as a physics engine's specific force, from
+/// the change of velocity over its step, is.
 pub struct Flight {
     pub truth: Truth,
     schedule: Schedule,
+    felt: DVec3,
+    turned: DVec3,
+    since: f64,
+}
+
+/// What a flight integrates: the body's motion, and what it has felt and turned through.
+#[derive(Clone, Copy)]
+struct Moving {
+    position: DVec3,
+    velocity: DVec3,
+    attitude: DQuat,
+    felt: DVec3,
+    turned: DVec3,
+}
+
+impl Moving {
+    fn plus(self, rate: Moving, h: f64) -> Moving {
+        Moving {
+            position: self.position + rate.position * h,
+            velocity: self.velocity + rate.velocity * h,
+            attitude: self.attitude + rate.attitude * h,
+            felt: self.felt + rate.felt * h,
+            turned: self.turned + rate.turned * h,
+        }
+    }
 }
 
 impl Flight {
     pub fn new(start: Truth, schedule: impl Fn(f64) -> (DVec3, DVec3) + 'static) -> Self {
-        Self { truth: start, schedule: Box::new(schedule) }
+        let since = start.time;
+        Self { truth: start, schedule: Box::new(schedule), felt: DVec3::ZERO, turned: DVec3::ZERO, since }
     }
 
     pub fn still(start: Truth) -> Self {
@@ -76,31 +107,47 @@ impl Flight {
     pub fn to(&mut self, time: f64) {
         let steps = ((time - self.truth.time) / 1e-3).ceil().max(1.0) as usize;
         let h = (time - self.truth.time) / steps as f64;
-        let rate = |t: f64, state: (DVec3, DVec3, DQuat)| {
+        let rate = |t: f64, state: Moving| {
             let (acceleration, rates) = (self.schedule)(t);
-            (state.1, acceleration, state.2 * DQuat::from_xyzw(rates.x, rates.y, rates.z, 0.0) * 0.5)
+            let specific_force = state.attitude.normalize().inverse() * (acceleration - DVec3::new(0.0, 0.0, GRAVITY));
+            Moving {
+                position: state.velocity,
+                velocity: acceleration,
+                attitude: state.attitude * DQuat::from_xyzw(rates.x, rates.y, rates.z, 0.0) * 0.5,
+                felt: specific_force,
+                turned: rates,
+            }
         };
-        let plus = |state: (DVec3, DVec3, DQuat), rate: (DVec3, DVec3, DQuat), h: f64| {
-            (state.0 + rate.0 * h, state.1 + rate.1 * h, state.2 + rate.2 * h)
-        };
-        let mut state = (self.truth.position, self.truth.velocity, self.truth.attitude);
+        let Truth { position, velocity, attitude, .. } = self.truth;
+        let mut state = Moving { position, velocity, attitude, felt: self.felt, turned: self.turned };
         let mut t = self.truth.time;
         for _ in 0..steps {
             let k1 = rate(t, state);
-            let k2 = rate(t + h / 2.0, plus(state, k1, h / 2.0));
-            let k3 = rate(t + h / 2.0, plus(state, k2, h / 2.0));
-            let k4 = rate(t + h, plus(state, k3, h));
-            let sum = (
-                k1.0 + (k2.0 + k3.0) * 2.0 + k4.0,
-                k1.1 + (k2.1 + k3.1) * 2.0 + k4.1,
-                k1.2 + (k2.2 + k3.2) * 2.0 + k4.2,
-            );
-            state = plus(state, sum, h / 6.0);
-            state.2 = state.2.normalize();
+            let k2 = rate(t + h / 2.0, state.plus(k1, h / 2.0));
+            let k3 = rate(t + h / 2.0, state.plus(k2, h / 2.0));
+            let k4 = rate(t + h, state.plus(k3, h));
+            state = state.plus(k1, h / 6.0).plus(k2, h / 3.0).plus(k3, h / 3.0).plus(k4, h / 6.0);
+            state.attitude = state.attitude.normalize();
             t += h;
         }
         let (acceleration, rates) = (self.schedule)(time);
-        self.truth = Truth { time, position: state.0, velocity: state.1, attitude: state.2, acceleration, rates };
+        (self.felt, self.turned) = (state.felt, state.turned);
+        let (position, velocity, attitude) = (state.position, state.velocity, state.attitude);
+        self.truth = Truth { time, position, velocity, attitude, acceleration, rates };
+    }
+
+    /// The means of the specific force and of the rates the body has felt since the last time
+    /// this was asked, or what it feels now if no time has passed.
+    pub fn means(&mut self) -> (DVec3, DVec3) {
+        let span = self.truth.time - self.since;
+        let means = if span > 0.0 {
+            (self.felt / span, self.turned / span)
+        } else {
+            let truth = self.truth;
+            (truth.attitude.inverse() * (truth.acceleration - DVec3::new(0.0, 0.0, GRAVITY)), truth.rates)
+        };
+        (self.felt, self.turned, self.since) = (DVec3::ZERO, DVec3::ZERO, self.truth.time);
+        means
     }
 }
 
@@ -205,12 +252,18 @@ impl Sensors {
         self.noise.as_mut().map_or(DVec3::ZERO, |noise| deviation(noise) * noise.normal.three())
     }
 
-    /// The accelerometer reads the acceleration less gravity's, turned into the body.
+    /// The accelerometer reads the acceleration less gravity's, turned into the body: what it
+    /// feels now. For a body whose specific force and rates do not change.
     pub fn imu(&mut self, truth: &Truth) -> Imu {
         let specific_force = truth.attitude.inverse() * (truth.acceleration - DVec3::new(0.0, 0.0, GRAVITY));
+        self.imu_of(truth.time, specific_force, truth.rates)
+    }
+
+    /// An IMU reading of `time`, of a specific force and rates the body felt, with the IMU's errors.
+    pub fn imu_of(&mut self, time: f64, specific_force: DVec3, rates: DVec3) -> Imu {
         let acceleration = specific_force + self.errors(|noise| DVec3::splat(noise.accelerometer));
-        let angular_rate = truth.rates + self.gyroscope_bias + self.errors(|noise| DVec3::splat(noise.gyroscope));
-        Imu { time: truth.time, acceleration: acceleration.to_array(), angular_rate: angular_rate.to_array() }
+        let angular_rate = rates + self.gyroscope_bias + self.errors(|noise| DVec3::splat(noise.gyroscope));
+        Imu { time, acceleration: acceleration.to_array(), angular_rate: angular_rate.to_array() }
     }
 
     pub fn gnss(&mut self, truth: &Truth) -> Gnss {
@@ -252,8 +305,8 @@ pub fn answer(estimator: &mut Roscopter, imu: &Imu) -> Answer {
     estimator.step(imu).unwrap().unwrap()
 }
 
-/// An estimator flying with a body's sensors: the IMU at `hz`, and ROSflight's others on the
-/// IMU's ticks, the fix at 10 Hz, the barometer at 100 and the magnetometer at 50, each given
+/// An estimator flying with a body's sensors: the IMU at `hz`, each reading the mean over its
+/// interval, and ROSflight's others on the IMU's ticks, the fix at 10 Hz, the barometer at 100 and the magnetometer at 50, each given
 /// to the estimator before the IMU reading of its time.
 pub struct Run {
     pub estimator: Roscopter,
@@ -299,7 +352,8 @@ impl Run {
             let reading = self.sensors.gnss(&truth);
             self.estimator.gnss(&reading);
         }
-        let reading = self.sensors.imu(&truth);
+        let (specific_force, rates) = self.flight.means();
+        let reading = self.sensors.imu_of(truth.time, specific_force, rates);
         self.tick += 1;
         self.estimator.step(&reading)
     }

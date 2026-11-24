@@ -103,7 +103,7 @@ fn still_and_level_with_exact_readings_the_estimate_is_the_truth_and_the_covaria
         assert!(DVec3::from_array(motion.velocity).abs().max_element() < 1e-12, "{motion:?}");
         assert!(DQuat::from_array(motion.attitude).angle_between(truth.attitude) < 1e-9, "{motion:?}");
         assert_eq!(motion.rates, [0.0; 3]);
-        assert_eq!(motion.specific_force, [0.0, 0.0, -GRAVITY]);
+        assert!((DVec3::from_array(motion.specific_force) - DVec3::new(0.0, 0.0, -GRAVITY)).length() < 1e-12);
         let Origin { latitude, longitude, altitude } = Origin::default();
         assert_eq!(status.origin, [latitude, longitude, altitude]);
         assert_eq!(status.gyro_bias, [0.0; 3]);
@@ -170,8 +170,9 @@ fn starting_in_a_turn_banked_27_degrees_it_is_right_from_the_first_and_refuses_n
     // two, as means over the second since the first fix. The mean of a vector that turns at r for
     // T is the middle one's, short by (rT)²/24 across the turn, and so is the attitude: 0.25/24 =
     // 0.010 rad. Read exactly, it starts within that and a millimetre of where the fix puts it,
-    // every fix is taken, and from 3 s on the corrections have it within 3 mrad of what the
-    // filter's Euler steps leave of a turn of 0.5 rad/s.
+    // every fix is taken, and the corrections take the start's error out: from 9 s on it is
+    // within 0.1 mrad, a third of a percent of what it started with. What the step itself leaves
+    // of a steady turn, of the order of the rate cubed times dt³/12 a step, is 7e-8 rad a second.
     let (speed, rate) = (10.0f64, 0.5f64);
     let bank = (speed * rate / GRAVITY).atan();
     let start = Truth { velocity: DVec3::new(speed, 0.0, 0.0), ..Truth::still(DVec3::ZERO, attitude(bank, 0.0, 0.0)) };
@@ -188,8 +189,8 @@ fn starting_in_a_turn_banked_27_degrees_it_is_right_from_the_first_and_refuses_n
     assert!(DQuat::from_array(first.attitude).angle_between(truth.attitude) < bound, "{first:?}\n{truth:?}");
     for (truth, motion, status) in &estimates {
         assert!((DVec3::from_array(motion.position) - truth.position).length() < 0.02, "{motion:?}\n{truth:?}");
-        if truth.time >= 3.0 {
-            assert!(DQuat::from_array(motion.attitude).angle_between(truth.attitude) < 3e-3, "{motion:?}\n{truth:?}");
+        if truth.time >= 9.0 {
+            assert!(DQuat::from_array(motion.attitude).angle_between(truth.attitude) < 1e-4, "{motion:?}\n{truth:?}");
         }
         assert_eq!(status.rejected_gnss, 0);
     }
