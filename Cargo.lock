@@ -7411,6 +7411,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "triq-stack-stereo-rig"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "triq",
+ "triq-algorithm-stereo-depth",
+ "triq-message-types",
+ "triq-simulator-bevy",
+]
+
+[[package]]
 name = "triq-views"
 version = "0.1.1"
 source = "git+ssh://git@github-derekbenj/Derekbenj/triq.git#79f5c8c705eabefe19b42f00f0e2783d4477cc18"
