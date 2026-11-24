@@ -124,6 +124,11 @@ the heading's turn change the force.
 It refuses a body pitched straight up or down, which has no heading, and one within 10⁻⁶ of being
 on its side, where no thrust holds it up.
 
+With `induced_drag`, the rotors' drag is fed forward: the acceleration to make has c·v more along
+the trajectory's level velocity, c = `induced_drag`·g, and the jerk the pitch rate is worked from
+has c times its level acceleration more. "The drag fed forward", below, says why, and what it
+leaves out.
+
 ## `flatness_follower`
 
 ```
@@ -145,6 +150,11 @@ derivatives, ω̇_x = ÿ·z + ẏ·ż and so on round.
 That, of the trajectory, is `reference`. `attitude` and `thrust` are the same construction of the
 acceleration the position loops correct (the trajectory follower's loops), with nothing of how the
 correction changes: it is not smooth, and nothing is fed forward from it.
+
+With `induced_drag`, both are built as if the trajectory's acceleration had c·v more along its
+level velocity, c = `induced_drag`·g, its jerk c times the level acceleration more and its snap c
+times the level jerk: the reference is the flat attitude of a vehicle with rotor drag, its rates and
+angular acceleration those of the attitude that leans into the drag (below, "The drag fed forward").
 
 A vehicle is one of two kinds, as `max_tilt` says:
 
@@ -363,6 +373,7 @@ loop whose own limits leave nothing of that is refused, by its name.
 | `yaw` | kp 2, kd 1; ±60°/s in radians | heading to heading rate: rad/s per rad, damped per rad/s of rate error |
 | `descent_window` | 3 m | the most below the body the down loop is asked to go to |
 | `min_lift` | 0.4 g, more than 0 and no more than 1 | the least of the thrust asked for upward |
+| `induced_drag` | 0 s/m, 0 or more | the rotors' drag fed forward, as the multirotor model's `induced_drag`: 0.05 for the reference vehicle; 0 feeds none |
 | `timeout` | 0.5 s | how long a trajectory is followed; 0 follows it until a newer one comes |
 
 The gains are flightstack's `FollowerConfig` defaults. The limits are not the reference's, which
@@ -380,6 +391,7 @@ vehicle with other limits gives its loops its own.
 | `position` | as the trajectory follower's | north, east, down |
 | `descent_window` | 3 m | as the trajectory follower's |
 | `min_lift` | 0.4/0.65 = 0.615 g, more than 0 and no more than 1 | the least lift asked for, in g of the weight: the vehicle's least thrust over its weight |
+| `induced_drag` | 0 s/m, 0 or more | as the trajectory follower's |
 | `max_tilt` | 25° in radians, more than 0 and less than π/2; `null` for none | the most the corrected force leans from upright: kept upright, or, `null`, flown as told |
 | `timeout` | 0.5 s | as the trajectory follower's |
 
@@ -454,7 +466,7 @@ src/pid.rs               Pid: one loop
 src/cascade.rs           Cascade and CascadeSettings: the modes, as a plain struct
 src/cascade/node.rs      its node
 src/follower.rs          Follower and FollowerSettings: ROScopter's trajectory follower
-src/position.rs          the position loops both followers share, and what they need of a motion
+src/position.rs          what both followers share: the position loops, the rotors' drag fed forward, what they need of a motion
 src/follower/node.rs     its node
 src/flatness.rs          attitude_reference(), FlatnessFollower and FlatnessSettings
 src/flatness/node.rs     its node
@@ -485,10 +497,12 @@ tests/offer_signal.rs    the signal generator over triq
 `tests/tracks.rs` flies each track on `triq-models`' multirotor with the free rigid body, so its
 rotors' 0.02 s lag, their limits, the allocation that keeps roll and pitch first, and the drag of
 the air are in the loop. The bounds come from the followers' position loops as a linear system with
-the attitude taken as instant. Neither follower knows of the air: the rotors' drag across their
-discs, the thrust times 0.05 s/m, is about c = 0.49 m/s² per m/s near hover, so a path at ω rad/s
-is followed with an error of |c·iω/(−ω² + (kd + c)·iω + kp + ki/iω)| per metre of it: 0.17 m per m
-across at 0.5 rad/s, 0.31 at 1 rad/s.
+the attitude taken as instant. On their defaults neither follower knows of the air: the rotors'
+drag across their discs, the thrust times 0.05 s/m, is about c = 0.49 m/s² per m/s near hover, so a
+path at ω rad/s is followed with an error of |c·iω/(−ω² + (kd + c)·iω + kp + ki/iω)| per metre of
+it: 0.17 m per m across at 0.5 rad/s, 0.31 at 1 rad/s. With `induced_drag` at the model's 0.05 s/m
+that is fed forward, and what is left is the body's own drag, what the feed-forward leaves of the
+rotors', and for the cascade track its lag.
 
 | Flight | Cascade track | Quaternion track | Bound, and why |
 | --- | --- | --- | --- |
@@ -497,6 +511,8 @@ across at 0.5 rad/s, 0.31 at 1 rad/s.
 | circle, 2 m at 0.5 rad/s, heading turning at 0.3 rad/s | 0.34 m off | 0.35 m | 0.4 m: linear, 0.34 m |
 | figure of eight, 2 m at 0.5 rad/s and 1 m at 1 rad/s, heading through ±π | 0.41 m | 0.50 m | 0.6 m: linear, up to 0.46 m |
 | the same eight with no air | 0.18 m | 0.0004 m | see below |
+| the same eight, the drag fed forward | 0.144 m | 0.017 m | 0.2 m and 0.04 m: the lag's 0.15 m and the air left, 0.03 m |
+| circle, 2 m at 1 rad/s, the drag fed forward | 0.127 m | 0.048 m | 0.28 m and 0.07 m: (0.36 + 0.08)·0.64 and 0.08·0.64; without it, 0.55 m and 0.70 m |
 | a half turn in place | 4 mm off | 3 mm | 1 cm: no torque about down asked is more than the rotors make |
 | 20 m north-east while turning to face south | tilts 35.5° at most | 27.3° | 40° and 30°: a box of 25° by 25° is 33.4° diagonally, a cone 25° |
 | a dive at 7 m/s² it cannot keep up with, on the defaults | | level, 1.14 m above at most, within 5 cm by 3.9 s | 1°, 1.5 m, within 5 cm after 7 s; with no floor on the correction and no limits it turns over, 179.6° |
@@ -518,9 +534,10 @@ is the closer, 0.41 m against 0.50 m. On a fast path in air the quaternion track
 further off: round a 2 m circle at 1.5 rad/s, 0.81 m against the cascade track's 0.30 m (in still
 air 0.004 m against 1.12 m). The path asks for 4.5 m/s², a tilt of 24.6°, and the drag for more;
 the quaternion track's limit is a cone of 25°, which binds at once, where the cascade's box of 25° of
-roll and 25° of pitch leaves up to 33° diagonally. Neither follower feeds the drag forward; that
-would need its model, which flightstack's notes leave to later work, and this crate does too. The
-roll loop above, at 9 m/s, is 6.1 m off in the reference vehicle's air.
+roll and 25° of pitch leaves up to 33° diagonally. The roll loop above, at 9 m/s, is 6.1 m off in
+the reference vehicle's air. With the drag fed forward the quaternion track is again the closer on
+the eight, 0.017 m against 0.144 m, as in still air: what is left of the cascade track's error is
+its lag.
 
 With the thrust, or the torque about any one axis, the wrong way round, every flight fails.
 
@@ -831,14 +848,57 @@ symmetric and positive definite by Sylvester's criterion, as `triq-models` check
 
 #### Noted and left
 
-- Neither follower feeds the drag of the air forward, and on the reference vehicle it leaves either
-  track some 0.35 m off a circle at 1 m/s.
+- On their defaults neither follower feeds the drag of the air forward, and on the reference
+  vehicle it leaves either track some 0.35 m off a circle at 1 m/s. `induced_drag` feeds the
+  rotors' drag forward; it is 0 by default, for a vehicle with none, as the behaviour was.
 - Roll and pitch keep their 10 N m: asked for more than the rotors make at the least thrust, the
   allocation raises the thrust for them, as it should for the attitude, and a tumble at 720°/s
   climbs half a metre on it.
 - A loop along the heading cannot be flown by the flatness follower, as the follower's section says.
 - A follower follows the trajectory as it was at its own time, not carried on to the estimate's.
 - While the window holds, the down loop's integral learns the window's 3 m, not the error.
+
+### The drag fed forward
+
+Neither source feeds drag forward: flightstack's notes leave it to later work. What is fed here is
+derived from the model's own drag (`models/src/multirotor.rs`, `drag()`): the rotors hold the body
+back by T·k·(v − (b·v)b), their thrust T times `induced_drag` k times its velocity across their
+discs, with b its down axis; and the body by ½ρC_dA|v|v.
+
+Per unit of mass, a = g·down − (T/m)·b − (T/m)k(v − (b·v)b). Taken at hover, (T/m)k = g·k = c, and
+for a body that is level, b is down and v − (b·v)b is the level velocity v_level. So the thrust must
+make (T/m)·b = g·down − (a + c·v_level): the acceleration to make has c·v_level more, which leans
+the thrust into the wind by the drag over the mass. Differentiated, the jerk has c·a_level more and
+the snap c·j_level, which the flatness follower's rates and angular acceleration are built from:
+they still match central differences of its attitude, and the trajectory follower's yaw rate those
+of its, with the drag set. It is the trajectory's velocity that is fed forward, not the body's: the
+difference, c times the velocity error, damps the position loops (kd + c in place of kd), as the
+drag does with nothing fed forward.
+
+Faessler, Franchi and Scaramuzza (2018) derive the flatness of a multirotor with rotor drag
+−R·D·Rᵀ·v, D = diag(d_x, d_y, d_z). With d_x = d_y = d, as for these rotors, the body's x and y axes
+are both square to a + g·up + d·v (in their axes), so the thrust axis lies along it exactly, the
+whole velocity in it; and the thrust is the part of what gravity and the acceleration need that
+lies along that axis, b·(g·down − a) here, plus d_z's part, which these rotors do not have. What is
+fed here is that at hover, d = c, and with the level velocity alone. What it leaves out:
+
+- the body's own drag, ½ρC_dA|v|v, which grows as the speed squared: 0.0144 m/s² per (m/s)² on
+  the reference vehicle, 0.029 m/s² at the eight's 1.4 m/s and 0.057 at 2 m/s;
+- the rotors' drag growing with the thrust, (T/m)k rather than g·k: 2% more round a circle at
+  2 m/s²;
+- the drag's part along the thrust: tilted, c·v_level has a part along the thrust axis, c·(b·v_level),
+  which the rotors' drag, across their discs, has not. The flatness follower's thrust, the mass
+  times the length of the force, counts it; Faessler's b·(g·down − a) would not;
+- a climb's part across a tilted disc, c·v_down·(down − (b·down)b), which the level velocity leaves
+  out; it is nothing while the body is level, and of the order of the tilt times the climb.
+
+On the figure of eight the feed-forward takes the quaternion track from 0.50 m to 0.017 m, and the
+cascade track from 0.41 m to 0.144 m, what is left being its lag; round a 2 m circle at 1 rad/s,
+from 0.70 m and 0.55 m to 0.048 m and 0.127 m. Each bound in `tests/tracks.rs` is worked out from
+what is left of the air, and the same flights fail them with the term's sign turned round (0.89 m and
+1.22 m for the cascade track), or with it left out of the jerk (0.062 m and 0.108 m for the quaternion
+track). With `induced_drag` at 0 the trajectory is used as it is, to the last digit, and every flight
+is as it was.
 
 ### The velocity commander
 
