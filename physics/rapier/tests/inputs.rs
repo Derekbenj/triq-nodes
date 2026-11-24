@@ -44,9 +44,12 @@ fn a_single_integrator_goes_at_the_velocity_it_heard_until_its_timeout_and_then_
     next_state(&mut physics, &bench);
     bench.velocity.send(wire::Velocity { time: 0.0, linear: [1.0, 0.0, 0.0], angular: [0.0, 0.0, 0.5] })?;
     let states = driven(&mut physics, &bench, |state| state.velocity[0] == 1.0, PATIENCE + 10);
+    // Its rates are how fast it turned over the step: rapier turns a body by 2 atan(ωh/2) in each
+    // of its four substeps of h, (ωh)³/12 short of ωh.
+    let turning = 8.0 * (0.5 * DT / 8.0).atan() / DT;
     for (step, state) in states.iter().enumerate() {
         let going = step < PATIENCE;
-        let (velocity, rates) = if going { ([1.0, 0.0, 0.0], [0.0, 0.0, 0.5]) } else { ([0.0; 3], [0.0; 3]) };
+        let (velocity, rates) = if going { ([1.0, 0.0, 0.0], [0.0, 0.0, turning]) } else { ([0.0; 3], [0.0; 3]) };
         let near = |heard: [f64; 3], told: [f64; 3]| heard.iter().zip(told).all(|(a, b)| (a - b).abs() < 1e-12);
         assert!(near(state.velocity, velocity) && near(state.rates, rates), "{state:?} at step {step}");
     }
@@ -176,14 +179,15 @@ fn a_timeout_shorter_than_a_step_still_acts_on_what_is_heard_for_the_step_it_is_
 
 #[test]
 fn a_body_whose_motion_stops_being_a_number_is_taken_out_and_says_why() -> triq::Result {
-    // Spun up this hard, it turns at 1e155 rad/s after a step: rapier holds that, and its angular
-    // momentum, but a mount a metre out swings at ω² m/s², more than a number can hold.
-    let settings = json!({ "position": [0.0, 0.0, -1.0], "mounts": [{ "position": [1.0, 0.0, 0.0] }] });
+    // Spun up at 1e308 rad/s², a number, it turns at 6e304 rad/s after a substep: the square of
+    // its angular momentum, which rapier works out as it steps, is more than a number can hold,
+    // and rapier's motion of it is not a number.
+    let settings = json!({ "position": [0.0, 0.0, -1.0] });
     let runtime = Runtime::new(&unique("wild"))?;
     let mut physics = offer(&runtime, WorldSettings::default())?;
     let bench = one(&runtime, DOUBLE_INTEGRATOR, settings, "acceleration")?;
     next_state(&mut physics, &bench);
-    bench.acceleration.send(wire::Acceleration { time: 0.0, linear: [0.0; 3], angular: [0.0, 0.0, 1e155 / DT] })?;
+    bench.acceleration.send(wire::Acceleration { time: 0.0, linear: [0.0; 3], angular: [0.0, 0.0, 1e308] })?;
     assert!(step_until(&mut physics, || problem(&runtime, "body").is_some()));
     assert!(problem(&runtime, "body").is_some_and(|problem| problem.contains("number")));
     bench.states();

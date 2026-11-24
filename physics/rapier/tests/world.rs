@@ -46,6 +46,26 @@ fn momentum(motion: &Motion, inertia: DMat3) -> DVec3 {
     motion.attitude * (inertia * motion.rates)
 }
 
+/// The angle of the shorter turn from `from` to `to`, in radians, from its sine and cosine:
+/// glam's `angle_between` goes through a cosine alone, and sees no turn under 3 · 10⁻⁸ rad.
+fn angle(from: DQuat, to: DQuat) -> f64 {
+    let turn = from.inverse() * to;
+    2.0 * turn.xyz().length().atan2(turn.w.abs())
+}
+
+/// The attitude halfway along the turn from `before` to `after`, for a turn of less than half
+/// a turn, as a step's is: the middle of the arc between them is the middle of the chord, made
+/// a unit.
+fn halfway(before: DQuat, after: DQuat) -> DQuat {
+    (before + after).normalize()
+}
+
+/// How fast rapier turns a body over a step whose turning is `rate`, in rad/s: by 2 atan(rate h / 2)
+/// in each of its four substeps of h = DT / 4, which is (rate h)³ / 12 short of rate h.
+fn turned_at(rate: f64) -> f64 {
+    8.0 * (rate * DT / 8.0).atan() / DT
+}
+
 #[test]
 fn a_dropped_body_falls_half_g_t_squared_and_feels_nothing() {
     let mut world = World::new(DT);
@@ -205,6 +225,9 @@ fn a_body_spinning_with_no_torque_keeps_its_angular_momentum() {
     let rates = DVec3::new(1.0, 0.1, 1.0);
     world.actuate(body, &wrench(DVec3::ZERO, inertia * rates / DT));
     world.step();
+    // Its rates are the mean over a step, and over that one it was still spinning up: a step
+    // later they are of a step of turning freely.
+    world.step();
     let start = momentum(&motion(&world, body), inertia);
     let (mut slowest, mut fastest) = (f64::INFINITY, f64::NEG_INFINITY);
     for _ in 0..4000 {
@@ -225,7 +248,8 @@ fn a_body_spinning_with_no_torque_keeps_its_angular_momentum() {
 
 #[test]
 fn a_fast_spin_is_not_slowed() {
-    // rapier would hold a body to a quarter turn a step, 314 rad/s at 400 Hz.
+    // rapier would hold a body to an eighth of a turn a step, 314 rad/s at 400 Hz. Spun at
+    // 500 rad/s, it keeps that, and turns as rapier's substeps turn it: 496 rad/s.
     let mut world = World::new(DT);
     let body = world.add(&Blueprint { weightless: true, ..ball() }, at(0.0, 0.0, -10.0));
     let inertia = ball().inertia;
@@ -233,7 +257,8 @@ fn a_fast_spin_is_not_slowed() {
     for _ in 0..10 {
         world.step();
     }
-    assert!((motion(&world, body).rates.z - 500.0).abs() < 1e-6, "{}", motion(&world, body).rates);
+    assert!((turned_at(500.0) - 495.99).abs() < 0.01);
+    assert!((motion(&world, body).rates.z - turned_at(500.0)).abs() < 1e-6, "{}", motion(&world, body).rates);
 }
 
 /// A multirotor in the air whose rotors have settled on `command`, and its state.
@@ -280,9 +305,12 @@ fn a_multirotor_with_a_roll_torque_rolls_at_torque_times_time_over_inertia() {
         fly(&mut world, body, &mut state, &command, 1);
         let t = step as f64 * DT;
         let rolling = motion(&world, body);
-        // About a principal axis, ω × Jω is nothing: the roll rate grows at τ/I and nothing else turns.
-        let expected = DVec3::new(torque * t / inertia, 0.0, 0.0);
-        assert!((rolling.rates - expected).length() < 1e-9, "{} at {t} s", rolling.rates);
+        // About a principal axis, ω × Jω is nothing: the roll rate grows at τ/I and nothing else
+        // turns. Its rates are the mean over the step. rapier adds each substep's spin-up before
+        // it turns the body by it, so over four substeps of h it turns at the rate it has 3/8 of
+        // a step before the step ends, to (ωh)²/12 of it: under 5 · 10⁻⁹ rad/s here.
+        let expected = DVec3::new(torque * (t - 3.0 / 8.0 * DT) / inertia, 0.0, 0.0);
+        assert!((rolling.rates - expected).length() < 1e-8, "{} at {t} s", rolling.rates);
         let spin_up = world.angular_acceleration(body).unwrap();
         assert!((spin_up - DVec3::new(torque / inertia, 0.0, 0.0)).length() < 1e-9, "{spin_up}");
     }
@@ -335,9 +363,11 @@ fn a_single_integrator_moves_and_turns_exactly_as_it_is_told() {
         world.actuate(body, &single_integrator::drive(Some(&told)));
         world.step();
         if step == 0 {
-            // Its velocity is set at once, from rest: over the first step it feels all of that.
+            // Its velocity is set at once, from rest: over the first step it feels all of that,
+            // along the axes it had halfway through the step, as it turned from facing north.
             let first = motion(&world, body);
-            let felt = first.attitude.inverse() * (told.linear / DT - DVec3::new(0.0, 0.0, G));
+            let facing = DQuat::from_rotation_z(0.5 * turned_at(0.5) * DT);
+            let felt = facing.inverse() * (told.linear / DT - DVec3::new(0.0, 0.0, G));
             assert!((first.specific_force - felt).length() < 1e-9, "{}", first.specific_force);
         }
     }
@@ -347,7 +377,8 @@ fn a_single_integrator_moves_and_turns_exactly_as_it_is_told() {
     // rapier turns a body by 2 atan(ω h / 2) a step of h, not ω h: (ω h)³ / 12 short each step.
     let yaw = moved.attitude.to_euler(glam::EulerRot::ZYX).0;
     assert!((yaw - 0.5).abs() < 400.0 * (0.5 * DT).powi(3) / 12.0, "{yaw}");
-    assert!((moved.rates - told.angular).length() < 1e-12, "{}", moved.rates);
+    // Its rates are how fast it turned, so they fall short by as much.
+    assert!((moved.rates - DVec3::new(0.0, 0.0, turned_at(0.5))).length() < 1e-12, "{}", moved.rates);
     // Gravity does not pull it: it holds its velocity without being told anything but that.
     assert!((moved.specific_force - moved.attitude.inverse() * DVec3::new(0.0, 0.0, -G)).length() < 1e-9);
 }
@@ -372,18 +403,23 @@ fn a_double_integrator_accelerates_and_spins_up_as_it_is_told() {
     let body = world.add(&double_integrator::blueprint(&settings).unwrap(), at(0.0, 0.0, -10.0));
     let told = double_integrator::Command { linear: DVec3::new(1.0, -2.0, 0.5), angular: DVec3::new(0.0, 0.0, 0.4) };
     for _ in 0..400 {
-        let actuation = double_integrator::drive(&settings, &motion(&world, body), Some(&told));
+        let before = motion(&world, body);
+        let actuation = double_integrator::drive(&settings, &before, Some(&told));
         world.actuate(body, &actuation);
         world.step();
         let moving = motion(&world, body);
-        // What an accelerometer feels is the acceleration less gravity's, along its own axes.
-        let feels = moving.attitude.inverse() * (told.linear - DVec3::new(0.0, 0.0, G));
+        // What an accelerometer feels is the acceleration less gravity's, along its own axes as
+        // they were halfway through the step.
+        let along = halfway(before.attitude, moving.attitude);
+        let feels = along.inverse() * (told.linear - DVec3::new(0.0, 0.0, G));
         assert!((moving.specific_force - feels).length() < 1e-9, "{}", moving.specific_force);
         assert!((world.angular_acceleration(body).unwrap() - told.angular).length() < 1e-9);
     }
     let moved = motion(&world, body);
     assert!((moved.velocity - told.linear).length() < 1e-9, "{}", moved.velocity);
-    assert!((moved.rates - told.angular).length() < 1e-9, "{}", moved.rates);
+    // It turns at 0.4 rad/s after a second, and over the last step at the rate it had 3/8 of a
+    // step before (see the multirotor's roll), to (ωh)²/12 of it, 2 · 10⁻⁹ rad/s.
+    assert!((moved.rates - told.angular * (1.0 - 3.0 / 8.0 * DT)).length() < 1e-8, "{}", moved.rates);
     // Ahead of ½at² by no more than ½|a|t·dt, as a fall is ahead of ½gt².
     let ahead = (moved.position - DVec3::new(0.0, 0.0, -10.0) - 0.5 * told.linear).length();
     assert!(ahead <= 0.5 * told.linear.length() * DT, "{ahead}");
@@ -436,9 +472,21 @@ fn a_mount_on_a_body_that_spins_up_and_speeds_up_feels_what_that_place_does() {
             let bound = DT * 4.0;
             let went = (mounted.position - before.position) / DT;
             assert!((went - mounted.velocity).length() < bound, "{went} against {}", mounted.velocity);
-            let felt =
-                mounted.attitude.inverse() * ((mounted.velocity - before.velocity) / DT - DVec3::new(0.0, 0.0, G));
-            assert!((felt - mounted.specific_force).length() < bound, "{felt} against {}", mounted.specific_force);
+            // Along the mount's axes as they were halfway through the step, as it says what it
+            // feels.
+            let along = halfway(before.attitude, mounted.attitude);
+            let felt = along.inverse() * ((mounted.velocity - before.velocity) / DT - DVec3::new(0.0, 0.0, G));
+            // But `mount::at` turns the mount's place at its body's rates for its velocity, and
+            // those are the mean over the step, where its turning at the step's end is wanted.
+            // rapier turns a body over a step at the rate it had 3/8 of a step before the end
+            // (see the multirotor's roll), so the mount's velocity lags its place's by
+            // (3/8) α dt × r. That is steady while the spin-up is, and jumps when the spin-up
+            // changes at once, as at step 200: a difference over that step reads (3/8)|Δα × r|,
+            // 0.16 m/s², more than the mount feels.
+            let lag = DVec3::new(-2.0, -0.3, 1.0).cross(DVec3::from_array(place.position)).length() * 3.0 / 8.0;
+            let jumped = if step == 200 { lag } else { 0.0 };
+            let off = (felt - mounted.specific_force).length();
+            assert!((off - jumped).abs() < bound, "{felt} against {} at step {step}", mounted.specific_force);
         }
         before = Some(mounted);
     }
@@ -662,7 +710,7 @@ fn a_body_told_its_turning_about_its_own_axes_turns_about_them() {
         world.step();
     }
     let rolled = motion(&world, body);
-    assert!((rolled.rates - DVec3::new(0.5, 0.0, 0.0)).length() < 1e-12, "{}", rolled.rates);
+    assert!((rolled.rates - DVec3::new(turned_at(0.5), 0.0, 0.0)).length() < 1e-12, "{}", rolled.rates);
     let expected = DQuat::from_rotation_z(1.0) * DQuat::from_rotation_x(0.5);
     assert!(rolled.attitude.angle_between(expected) < 1e-6, "{}", rolled.attitude);
 }
@@ -883,4 +931,129 @@ fn a_body_held_to_the_ground_starts_on_it_level_facing_its_way_with_no_velocity_
     world.place(body, start);
     assert_eq!(motion(&world, body).velocity, DVec3::new(1.0, 0.0, 0.0));
     assert!(motion(&world, body).attitude.abs_diff_eq(facing, 1e-12));
+}
+
+/// A ball in a world that steps `dt`, falling from 100 m up and spinning about its down at `spin`
+/// rad/s: one step of torque starts it, and as its inertia is the same about every axis, nothing
+/// changes its spin after.
+fn spinning(dt: f64, spin: f64) -> (World, Handle) {
+    let mut world = World::new(dt);
+    let body = world.add(&ball(), at(0.0, 0.0, -100.0));
+    world.actuate(body, &wrench(DVec3::ZERO, ball().inertia * DVec3::new(0.0, 0.0, spin / dt)));
+    world.step();
+    (world, body)
+}
+
+#[test]
+fn a_body_turning_steadily_feels_its_push_as_the_mean_over_the_step_along_its_axes_to_the_square_of_the_step() {
+    // A ball spinning at 2 rad/s about its down is pushed by 10 N along its own front each step.
+    // rapier holds a push still in the world over the step, as the ball faced when the step
+    // began, while the ball turns x = ω dt under it. Seen from the axes it turns through, Rz(s),
+    // that push averages over the step
+    //   (1/x) ∫₀ˣ (cos s, −sin s, 0) ds · 10 m/s² = (sin x / x, −(1 − cos x) / x, 0) · 10 m/s².
+    // The change of its velocity over the step, less gravity's, turned by the attitude halfway
+    // through the step, is that to (x²/24) · 10 m/s² along its front and x³/48 of it across:
+    // 1.7e-4, 4.2e-5 and 1.0e-5 m/s² at 100, 200 and 400 Hz, falling as the step squared.
+    // Turned by the attitude at the step's end it is x/2 of it across, 0.1, 0.05 and 0.025 m/s².
+    let (spin, push) = (2.0, 10.0);
+    for rate in [100.0, 200.0, 400.0] {
+        let (mut world, spun) = spinning(1.0 / rate, spin);
+        for _ in 0..rate as usize {
+            let before = motion(&world, spun);
+            world.actuate(spun, &wrench(DVec3::new(push, 0.0, 0.0), DVec3::ZERO));
+            world.step();
+            let after = motion(&world, spun);
+            let x = angle(before.attitude, after.attitude);
+            let mean = DVec3::new(x.sin() / x, -(1.0 - x.cos()) / x, 0.0) * push;
+            let off = (after.specific_force - mean).length();
+            assert!(off < 1.01 * x * x / 24.0 * push, "{} against {mean} at {rate} Hz", after.specific_force);
+        }
+    }
+}
+
+#[test]
+fn turning_at_its_rates_for_a_step_takes_a_body_from_the_way_it_faced_to_the_way_it_faces() {
+    // So they are the mean of its turning over the step, as a gyroscope sums it. rapier's turning
+    // at the step's end is not that: the ball spinning steadily at 2 rad/s turns (ωh)²/12 of that
+    // slower, and a body spun up turns over the step at the rate it had 3/8 of a step before the
+    // step's end. The tumbler, spun up about its front and then about its right and down, turns
+    // about axes that move.
+    let (mut world, spun) = spinning(DT, 2.0);
+    let inertia = DMat3::from_diagonal(DVec3::new(1.0, 2.0, 3.0));
+    let tumbler = world.add(&Blueprint { inertia, weightless: true, ..ball() }, at(0.0, 5.0, -10.0));
+    for step in 0..800 {
+        let torque = if step < 200 { DVec3::new(2.0, 0.0, 0.0) } else { DVec3::new(0.0, -1.0, 0.5) };
+        world.actuate(tumbler, &wrench(DVec3::ZERO, torque));
+        let before = [spun, tumbler].map(|body| motion(&world, body));
+        world.step();
+        for (body, before) in [spun, tumbler].into_iter().zip(before) {
+            let after = motion(&world, body);
+            let turned = before.attitude * DQuat::from_scaled_axis(after.rates * DT);
+            let off = angle(turned, after.attitude);
+            assert!(off < 1e-14, "{off} rad from where it faces, at step {step}");
+        }
+    }
+}
+
+#[test]
+fn what_a_turning_body_feels_turned_back_by_its_halfway_attitudes_and_summed_with_gravity_is_how_its_velocity_changed()
+{
+    // So an estimator that takes what an accelerometer reads to hold over each step, along the
+    // axes the body had halfway through it, comes to the world's velocity, to rounding. The body
+    // is pushed along its own axes while it is spun up about one axis and then about two others.
+    // Said along the axes it had at the end of each step instead, what it feels sums to 1 mm/s
+    // from it in the second.
+    let inertia = DMat3::from_diagonal(DVec3::new(1.0, 2.0, 3.0));
+    let mut world = World::new(DT);
+    let body = world.add(&Blueprint { inertia, ..ball() }, at(0.0, 0.0, -100.0));
+    let start = motion(&world, body).velocity;
+    let mut summed = DVec3::ZERO;
+    for step in 0..400 {
+        let torque = if step < 100 { DVec3::new(2.0, 0.0, 0.0) } else { DVec3::new(0.0, -1.0, 0.5) };
+        world.actuate(body, &wrench(DVec3::new(3.0, -1.0, 2.0), torque));
+        let before = motion(&world, body);
+        world.step();
+        let after = motion(&world, body);
+        summed += (halfway(before.attitude, after.attitude) * after.specific_force + DVec3::new(0.0, 0.0, G)) * DT;
+    }
+    let end = motion(&world, body).velocity;
+    assert!((start + summed - end).length() < 1e-12, "{} against {end}", start + summed);
+}
+
+#[test]
+fn a_body_put_somewhere_paused_or_made_again_shows_no_turn_it_did_not_make() {
+    // A new start does not turn, and has no step behind it: until it steps it says it turns at
+    // nothing and feels nothing, and its first step is from the start's attitude. Seen as a turn
+    // from where it faced before, the spinning ball put facing a radian elsewhere would turn at
+    // hundreds of rad/s.
+    let (mut world, spun) = spinning(DT, 2.0);
+    for _ in 0..100 {
+        world.step();
+    }
+    world.place(spun, Start::level(DVec3::new(0.0, 0.0, -50.0), 1.0, 0.0));
+    let placed = motion(&world, spun);
+    assert_eq!((placed.rates, placed.specific_force), (DVec3::ZERO, DVec3::ZERO));
+    world.step();
+    assert!(motion(&world, spun).rates.length() < 1e-12, "{}", motion(&world, spun).rates);
+    // Paused while it spins it does not move, and resumed it turns on from where it paused.
+    world.actuate(spun, &wrench(DVec3::ZERO, ball().inertia * DVec3::new(0.0, 0.0, 2.0 / DT)));
+    world.step();
+    world.pause(spun, true);
+    for _ in 0..100 {
+        world.step();
+    }
+    world.pause(spun, false);
+    world.step();
+    let spinning_at = DVec3::new(0.0, 0.0, turned_at(2.0));
+    assert!((motion(&world, spun).rates - spinning_at).length() < 1e-9, "{}", motion(&world, spun).rates);
+    // Made again, heavier, it turns on as it did.
+    world.remake(spun, &Blueprint { mass: 2.0, ..ball() });
+    world.step();
+    assert!((motion(&world, spun).rates - spinning_at).length() < 1e-9, "{}", motion(&world, spun).rates);
+    // Held to the ground and asked to start pitched, a body starts level: it shows no turn from
+    // the pitch it was asked for.
+    let blueprint = unicycle::blueprint(&unicycle::Settings::default()).unwrap();
+    let held = world.add(&blueprint, Start { attitude: DQuat::from_rotation_y(0.3), ..at(10.0, 0.0, 0.0) });
+    world.step();
+    assert!(motion(&world, held).rates.length() < 1e-12, "{}", motion(&world, held).rates);
 }
