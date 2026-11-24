@@ -1,23 +1,18 @@
 //! The stereo rig as one kind: what the program offers, and the nodes and wires one is made of.
 //!
-//! The program is built here as its `main` builds it, without a window, and is not run: a group
-//! is made and wired by the runtime alone. (Its cameras would draw nothing until it ran.)
+//! The program is built here by the same call its `main` makes, without a window, and is not
+//! run: a group is made and wired by the runtime alone. (Its cameras draw nothing until it runs.)
 use serde_json::{Value, json};
 use triq::NodeInfo;
 use triq::prelude::*;
 use triq_algorithm_stereo_depth::{KIND, StereoParams};
-use triq_simulator_bevy::{CAMERA, CameraParams, RIG, RigParams};
-use triq_stack_stereo_rig::STEREO_RIG;
+use triq_simulator_bevy::{BODIES, CAMERA, CameraParams, RIG, RigParams};
+use triq_stack_stereo_rig::{FIRST, STEREO_RIG};
 
-/// The program as its `main` builds it, on a runtime called after `name`, and `check` of that
-/// runtime.
+/// The program, on a runtime called after `name`, and `check` of that runtime.
 fn on_the_program(name: &str, check: impl FnOnce(&Runtime) -> triq::Result) -> triq::Result {
-    let runtime = Runtime::new(&format!("{name}{}", std::process::id()))?;
-    triq_algorithm_stereo_depth::offer(&runtime)?;
-    let app = triq_simulator_bevy::app(runtime, true, 60.0)?;
-    let runtime = triq_simulator_bevy::runtime(&app);
-    triq_stack_stereo_rig::offer(runtime)?;
-    check(runtime)
+    let app = triq_stack_stereo_rig::program(Runtime::new(&format!("{name}{}", std::process::id()))?, true, 60.0)?;
+    check(triq_simulator_bevy::runtime(&app))
 }
 
 /// The nodes in `group`, by name.
@@ -48,10 +43,13 @@ fn the_program_offers_the_scenes_kinds_the_depth_node_and_the_stereo_rig() -> tr
 }
 
 #[test]
-fn a_stereo_rig_is_a_rig_two_cameras_on_it_and_their_depth_in_a_group_of_its_name_wired() -> triq::Result {
+fn the_program_makes_a_stereo_rig_rig1_a_rig_two_cameras_on_it_and_their_depth_wired_in_its_group() -> triq::Result {
     on_the_program("made", |runtime| {
-        runtime.spawn_kind(STEREO_RIG, "rig1", Placement::Dedicated, json!(null))?;
-        let nodes = in_group(runtime, "rig1");
+        // Beside the scene's own node, the program has made one stereo rig, and nothing else.
+        let all: Vec<String> = runtime.inventory().nodes.into_iter().map(|node| node.name).collect();
+        assert_eq!(all, [BODIES, "rig1.depth", "rig1.left", "rig1.rig", "rig1.right"]);
+        assert_eq!(FIRST, "rig1");
+        let nodes = in_group(runtime, FIRST);
         let made: Vec<(&str, &str)> = nodes.iter().map(|node| (node.name.as_str(), node.kind.as_str())).collect();
         // In the order of their names, as a runtime lists its nodes.
         assert_eq!(made, [("rig1.depth", KIND), ("rig1.left", CAMERA), ("rig1.rig", RIG), ("rig1.right", CAMERA)]);
@@ -68,11 +66,11 @@ fn a_stereo_rig_is_a_rig_two_cameras_on_it_and_their_depth_in_a_group_of_its_nam
 
         // Each has its crate's own settings, which agree with each other: two mounts 0.24 m apart,
         // the cameras' sixty degrees the depth node's. The left camera rides mount 0 and the right
-        // one mount 1, which the depth node takes them to; and both send every frame the program
-        // draws, so that their pictures pair.
+        // one mount 1, which the depth node takes them to; and both ask for every frame the program
+        // draws, 1000 a second being the most a camera's pacing takes.
         let rig: RigParams = serde_json::from_value(settings(&nodes, "rig1.rig"))?;
         assert_eq!(rig, RigParams::default());
-        let camera = |mount| CameraParams { mount, hz: 120.0, ..Default::default() };
+        let camera = |mount| CameraParams { mount, hz: 1000.0, ..Default::default() };
         let (left, right): (CameraParams, CameraParams) = (
             serde_json::from_value(settings(&nodes, "rig1.left"))?,
             serde_json::from_value(settings(&nodes, "rig1.right"))?,
@@ -88,9 +86,9 @@ fn a_stereo_rig_is_a_rig_two_cameras_on_it_and_their_depth_in_a_group_of_its_nam
 #[test]
 fn two_stereo_rigs_in_one_program_are_two_groups_wired_each_within_itself() -> triq::Result {
     on_the_program("pair", |runtime| {
-        runtime.spawn_kind(STEREO_RIG, "near", Placement::Dedicated, json!(null))?;
-        runtime.spawn_kind(STEREO_RIG, "far", Placement::Dedicated, json!(null))?;
-        for group in ["near", "far"] {
+        // The one the program made, and another made by its kind.
+        runtime.spawn_kind(STEREO_RIG, "rig2", Placement::Dedicated, json!(null))?;
+        for group in [FIRST, "rig2"] {
             let nodes = in_group(runtime, group);
             assert_eq!(nodes.len(), 4, "{group}: {nodes:?}");
             let heard_from: Vec<String> = nodes
