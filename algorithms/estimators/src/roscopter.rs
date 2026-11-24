@@ -26,10 +26,11 @@ use std::f64::consts::PI;
 use triq_message_types::{Barometer, EstimatorStatus, Gnss, Imu, Magnetometer, Motion, fixes};
 use triq_models::earth::{self, Origin, Place};
 
-/// How far ahead of the IMU reading it waits behind a reading of another sensor may be held, in
+/// How far ahead of the newest IMU reading heard a reading of another sensor may be held, in
 /// seconds. The sensors read a body at the same times and send at once, so the IMU readings up
-/// to a reading come with it; one further ahead is left over from a world that started again, and
-/// would otherwise be put in when the new world's time reached it. It is refused.
+/// to a reading come with it; one further ahead of every IMU reading heard is left over from a
+/// world that started again, and would otherwise be put in when the new world's time reached it.
+/// It is refused.
 const FURTHEST_AHEAD: f64 = 0.1;
 
 /// The estimator's settings: where it is on the earth, how it starts, and how noisy its sensors
@@ -277,6 +278,8 @@ pub struct Roscopter {
     last: Option<ImuReading>,
     /// The IMU's usual interval: the shortest it has had, in seconds.
     usual: Option<f64>,
+    /// The time of the newest IMU reading heard, stepped to or not.
+    newest: Option<f64>,
     phase: Phase,
     /// Readings of the other sensors, in time order, waiting for an IMU reading that reaches them.
     held: Vec<Reading>,
@@ -317,6 +320,7 @@ impl Roscopter {
             clock: None,
             last: None,
             usual: None,
+            newest: None,
             phase: Phase::Starting(Box::default()),
             held: Vec::new(),
             taken: [None; 3],
@@ -346,6 +350,15 @@ impl Roscopter {
         match &self.phase {
             Phase::Located(start) => Some(&start.filter),
             Phase::Starting(_) => None,
+        }
+    }
+
+    /// Hear of an IMU reading before stepping to it, as a node that takes several at once does: a
+    /// reading of another sensor held up to [`FURTHEST_AHEAD`] past it is not refused while the
+    /// estimator steps through the readings before it.
+    pub fn heard(&mut self, imu: &Imu) {
+        if imu.time.is_finite() {
+            self.newest = Some(self.newest.map_or(imu.time, |newest| newest.max(imu.time)));
         }
     }
 
@@ -435,7 +448,9 @@ impl Roscopter {
                 Err(_) => self.refused.one(held.kind()),
             }
         }
-        let beyond = self.held.partition_point(|held| held.time() <= time + FURTHEST_AHEAD);
+        let newest = self.newest.map_or(time, |newest| newest.max(time));
+        self.newest = Some(newest);
+        let beyond = self.held.partition_point(|held| held.time() <= newest + FURTHEST_AHEAD);
         for held in self.held.drain(beyond..).collect::<Vec<_>>() {
             self.refused.one(held.kind());
         }

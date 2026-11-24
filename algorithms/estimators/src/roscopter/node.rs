@@ -44,6 +44,9 @@ impl Node for RoscopterNode {
         if readings.is_empty() {
             return Ok(());
         }
+        for reading in &readings {
+            self.estimator.heard(reading);
+        }
         while let Some(reading) = ports.gnss.recv()? {
             self.estimator.gnss(&reading);
         }
