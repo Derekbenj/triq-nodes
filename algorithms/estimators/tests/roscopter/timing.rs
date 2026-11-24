@@ -163,6 +163,21 @@ fn a_gap_up_to_the_longest_is_predicted_through_and_a_longer_one_starts_it_again
 }
 
 #[test]
+fn a_gap_is_crossed_with_the_reading_before_it_held() {
+    // Still, read exactly, until 2.9975 s; then nothing until a reading of 3.2 s that feels
+    // 1 m/s² forward. The reading before the gap, still, is held across it, and the new one over
+    // its own interval, 1/400 s, at the gap's end: the velocity gains 1 m/s² for 1/400 s, and
+    // nothing for the 0.2 s before. Taken for the whole gap, it would gain 0.2 m/s.
+    let mut run = found();
+    let still = run.sensors.imu(&Truth { time: 3.2, ..standing() });
+    let mut forward = still;
+    forward.acceleration[0] += 1.0;
+    let estimate = answer(&mut run.estimator, &forward).estimate.unwrap();
+    let gained = DVec3::from_array(estimate.velocity).length();
+    assert!((gained - 1.0 / 400.0).abs() < 1e-6, "{gained} m/s");
+}
+
+#[test]
 fn a_reading_from_inside_a_gap_longer_than_the_longest_is_refused_as_it_starts_again() {
     // The IMU's readings stop at 2.9975 s and come again at 4.25 s, which starts the estimator
     // again. A pressure of 3.1 s, from before it started again, is not one of the readings it
