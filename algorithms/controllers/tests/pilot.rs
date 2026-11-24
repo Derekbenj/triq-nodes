@@ -491,7 +491,9 @@ fn held_forward_it_reaches_the_speed_asked_and_holds_it() {
     for moment in &flight {
         let (time, body) = (moment.time, moment.body);
         assert!((body.position.z + 10.0).abs() < 0.05, "at {time} s: {}", body.position);
-        let across = body.velocity - body.velocity.dot(along) * along;
+        // Over the ground, square to the way it faces: the height is the line above.
+        let level = body.velocity.truncate().extend(0.0);
+        let across = level - level.dot(along) * along;
         assert!(across.length() < 0.01, "at {time} s it slides at {across} m/s");
         assert!((vehicle_heading(&body) - 0.5).abs() < 0.01, "at {time} s it faces {}", vehicle_heading(&body));
         if time >= 45.0 {
