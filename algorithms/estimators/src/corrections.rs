@@ -90,8 +90,9 @@ pub fn pressure(
 /// different, magnified by the field's dip, tan 65° = 2.2 at the default origin. Given the gain,
 /// the filter would take that for a reading of the tilt. With fixes holding the tilt through
 /// gravity it does little harm; without them nothing else holds it, the headings come fifty a
-/// second, and the tilt and its covariance run away: the mean NEES at rest, a half-minute after
-/// the fixes stop, is over a thousand. So the tilt is a consider state for the heading, as in the
+/// second, and the tilt and its covariance run away: at rest, five, twenty and thirty seconds
+/// after the fixes stop, the mean NEES of sixteen runs is 15, 35 and 105, and grows on; kept to
+/// the yaw it is 14, 13 and 12. So the tilt is a consider state for the heading, as in the
 /// Schmidt filter, and as ROScopter's own `partial_measurement_update` allows for chosen states
 /// (`estimator_ekf.cpp:106-140`, after Brink, 2017): its uncertainty is counted, and it is not
 /// corrected. The bias about down is corrected with the yaw because, near level, it is what
