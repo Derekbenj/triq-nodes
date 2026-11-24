@@ -9,6 +9,8 @@ use triq_models::earth::{self, GRAVITY, Origin, Place};
 
 #[derive(Ports)]
 struct Body {
+    /// Room for half a second at 400 Hz, so that a backlog of that much waits whole.
+    #[port(queue = 256)]
     imu: Output<Imu>,
     gnss: Output<Gnss>,
     barometer: Output<Barometer>,
@@ -22,8 +24,7 @@ struct Listener {
 }
 
 /// Readings 1/64 s apart in their own time, from 1 s: sent as fast as they go, so that no wall
-/// clock could give these times. Each time's are sent together, the IMU's last, and however the
-/// node's runs fall among them, no reading it takes is a tenth of a second ahead of the IMU's.
+/// clock could give these times. Each time's are sent together, the IMU's last.
 fn at(n: u32) -> f64 {
     1.0 + f64::from(n) / 64.0
 }
@@ -144,6 +145,66 @@ fn it_sends_a_status_for_each_imu_reading_and_an_estimate_once_it_has_found_itse
         assert_eq!(status.origin, [latitude, longitude, altitude]);
     }
     Ok(())
+}
+
+/// What a still body reads at 400 Hz, at reading `tick` from 1 s: the IMU every time, the
+/// barometer every fourth, the magnetometer every eighth and the receiver every fortieth.
+fn read_at(body: &Body, tick: u32) -> triq::Result {
+    let time = 1.0 + f64::from(tick) / 400.0;
+    let origin = Origin::default();
+    let field = earth::magnetic_field(Place::from(origin), 2025.0).map_err(Error::Other)?;
+    let air = earth::air(origin.altitude).map_err(Error::Other)?;
+    if tick % 8 == 0 {
+        body.magnetometer.send(Magnetometer { time, field: field.to_array() })?;
+    }
+    if tick % 4 == 0 {
+        body.barometer.send(Barometer { time, pressure: air.pressure, temperature: air.temperature })?;
+    }
+    if tick % 40 == 0 {
+        let (latitude, longitude, altitude) = (origin.latitude, origin.longitude, origin.altitude);
+        body.gnss.send(Gnss { time, latitude, longitude, altitude, velocity: [0.0; 3], fix: fixes::FULL })?;
+    }
+    body.imu.send(Imu { time, acceleration: [0.0, 0.0, -GRAVITY], angular_rate: [0.0; 3] })?;
+    Ok(())
+}
+
+#[test]
+fn a_backlog_of_half_a_second_is_taken_whole_and_no_reading_refused() -> triq::Result {
+    // Found and going, the node is held for half a second of the readings' time, which wait in
+    // its inputs: the IMU's keeps all 200, the others the newest 32. When it runs again it takes
+    // them all, the IMU's first, and steps through them: the readings of the others up to the
+    // newest IMU reading heard, half a second past the first it steps to, are put in at their
+    // times, and none is refused.
+    let (rt, body, listener) = started("estimator-backlog", json!({ "pressure_readings": 10 }))?;
+    // A second of readings, a tenth of a second at a time, each taken before the next is sent.
+    for tick in 0..400 {
+        read_at(&body, tick)?;
+        if tick % 40 == 39 {
+            status_of(&listener, tick)?;
+        }
+    }
+    rt.pause("estimator")?;
+    for tick in 400..600 {
+        read_at(&body, tick)?;
+    }
+    rt.resume("estimator")?;
+    let status = status_of(&listener, 599)?;
+    assert!(status.located);
+    assert_eq!((status.rejected_gnss, status.rejected_barometer, status.rejected_magnetometer), (0, 0, 0));
+    Ok(())
+}
+
+/// The status of the reading `read_at` sent at `tick`, within five seconds; those before it are
+/// passed over.
+fn status_of(listener: &Listener, tick: u32) -> triq::Result<EstimatorStatus> {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let status = next_status(listener)?;
+        if status.time == 1.0 + f64::from(tick) / 400.0 {
+            return Ok(status);
+        }
+        assert!(Instant::now() < deadline, "no status of {tick} within five seconds");
+    }
 }
 
 #[test]

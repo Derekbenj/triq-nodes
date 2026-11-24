@@ -215,6 +215,21 @@ fn a_reading_older_than_the_time_it_has_reached_is_refused_and_counted() {
 }
 
 #[test]
+fn a_reading_ahead_of_the_imu_reading_stepped_to_but_not_of_the_newest_heard_is_kept() {
+    // A node that wakes to a backlog hears its IMU readings up to 3.2 s, and a fix of 3.15 s,
+    // before it steps from 3 s: the fix waits for the IMU reading of its time, and is put in.
+    let mut run = found();
+    let truth = Truth { time: 3.15, ..standing() };
+    run.estimator.heard(&run.sensors.imu(&Truth { time: 3.2, ..truth }));
+    run.estimator.gnss(&run.sensors.gnss(&truth));
+    for tick in 1200..=1280 {
+        let imu = run.sensors.imu(&Truth { time: run.time(tick), ..truth });
+        let status = answer(&mut run.estimator, &imu).status;
+        assert_eq!(status.rejected_gnss, 0, "at {} s", imu.time);
+    }
+}
+
+#[test]
 fn a_reading_more_than_a_tenth_of_a_second_ahead_of_the_imu_is_refused_and_counted() {
     // A pressure of 3.5 s with the IMU reading of 3 s: no IMU reading this side of a gap reaches
     // it. One of 3.1 s waits for its IMU reading.
