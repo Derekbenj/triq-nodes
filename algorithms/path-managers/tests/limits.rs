@@ -2,10 +2,12 @@
 use triq_algorithm_path_managers::{Error, Limits};
 
 #[test]
-fn by_default_they_are_flightstacks() {
-    // RouteConfig's waypoint speed and acceleration, and the yaw limits of its flown spline.
+fn by_default_they_are_flightstacks_with_an_acceleration_the_reference_quadcopter_has() {
+    // RouteConfig's waypoint speed, and the yaw limits of its flown spline. Its 5 m/s² is more
+    // than the cascade's quadcopter can give: (0.85 / 0.65 - 1) g = 3.0 m/s² up at its most
+    // throttle, so 2.5 m/s².
     let limits = Limits::default();
-    assert_eq!(limits, Limits { max_speed: 3.0, max_acceleration: 5.0, max_yaw_rate: 0.3, max_yaw_acceleration: 0.5 });
+    assert_eq!(limits, Limits { max_speed: 3.0, max_acceleration: 2.5, max_yaw_rate: 0.3, max_yaw_acceleration: 0.5 });
     assert_eq!(limits.check(), Ok(()));
 }
 
