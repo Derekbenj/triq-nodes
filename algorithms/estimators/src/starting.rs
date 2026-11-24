@@ -76,36 +76,37 @@ impl Starting {
         Ok(())
     }
 
-    /// The start, once there are an IMU reading, a fix, a field and enough pressures, and the
-    /// field gives a heading.
+    /// The start, once there are an IMU reading, a fix, a field and enough pressures. When there
+    /// are, but they make no start, why not: a field with nothing level gives no heading, and a
+    /// pitch past the filter's limit no filter.
     ///
     /// North and east are the newest fix's. Down is the origin's altitude less the fixes' mean
     /// altitude, and the barometer's mean pressure is anchored there, with the standard air's
     /// slope at that altitude. Roll and pitch are those that turn gravity into the mean specific
     /// force, the yaw is the compass's from the mean field with them, and the gyroscope's bias is
     /// its mean reading. The covariance is the settings' deviations, squared.
-    pub fn found(&self, settings: &StartSettings) -> Option<Start> {
+    pub fn found(&self, settings: &StartSettings) -> Result<Option<Start>, String> {
         let ready = self.readings > 0 && self.fixes > 0 && self.fields > 0;
         if !ready || self.pressures < settings.pressure_readings {
-            return None;
+            return Ok(None);
         }
         let force = self.specific_force / f64::from(self.readings);
         // Still, the accelerometer reads g·(sin θ, −sin φ cos θ, −cos φ cos θ).
         let roll = (-force.y).atan2(-force.z);
         let pitch = force.x.atan2(force.y.hypot(force.z));
         let field = self.field / f64::from(self.fields);
-        let yaw = measurements::compass(&field, roll, pitch, settings.declination).ok()?;
+        let yaw = measurements::compass(&field, roll, pitch, settings.declination)?;
         let altitude = self.altitude / f64::from(self.fixes);
         let down = settings.origin.altitude - altitude;
-        let slope = earth::air(altitude).ok()?.pressure_slope;
+        let slope = earth::air(altitude)?.pressure_slope;
         let (north, east) = self.north_east;
         let bias = self.rates / f64::from(self.readings);
         let state = State::from_iterator(
             [north, east, down, 0.0, 0.0, 0.0, roll, pitch, yaw].into_iter().chain(bias.iter().copied()),
         );
         let variances = settings.deviation.map(|deviation| deviation * deviation);
-        let filter = Filter::new(state, Covariance::from_diagonal(&State::from(variances))).ok()?;
+        let filter = Filter::new(state, Covariance::from_diagonal(&State::from(variances)))?;
         let anchor = PressureAnchor { pressure: self.pressure / f64::from(self.pressures), down, slope };
-        Some(Start { filter, anchor })
+        Ok(Some(Start { filter, anchor }))
     }
 }

@@ -20,7 +20,7 @@ pub mod readings;
 mod roscopter;
 pub mod starting;
 
-pub use roscopter::{Estimate, Roscopter, RoscopterNode, RoscopterPorts, RoscopterSettings};
+pub use roscopter::{Answer, Roscopter, RoscopterNode, RoscopterPorts, RoscopterSettings};
 
 /// The kind of node a [`Roscopter`] is.
 pub const ROSCOPTER: &str = "estimator_roscopter";

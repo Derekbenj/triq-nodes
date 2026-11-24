@@ -88,8 +88,8 @@ impl Default for RoscopterSettings {
         let tilt = 0.005f64.sqrt();
         Self {
             origin: Origin::default(),
-            // The middle of the five years WMM2025 holds for.
-            date: 2027.5,
+            // The magnetometer's own default: WMM2025's epoch.
+            date: 2025.0,
             declination: None,
             // `baro_calibration_count`.
             pressure_readings: 100,
@@ -104,8 +104,10 @@ impl Default for RoscopterSettings {
             gnss_velocity_noise: [0.007, 0.007, 0.01],
             // `sigma_static_press`.
             barometer_noise: 10.0,
-            // `sigma_mag`: 0.004 in gauss, the unit `convert_to_gauss` turns readings into.
-            magnetometer_noise: 0.004e-4,
+            // `sigma_mag`, 0.004 of the field: ROScopter divides the reading by its length before
+            // its noise (`estimator_continuous_discrete.cpp:170`, `:345`). The field at the
+            // default origin on the default date is 50.624 µT.
+            magnetometer_noise: 0.004 * 50.624e-6,
             // `sigma_tilt_mag`.
             heading_noise: 0.0035,
             // The square roots of the `*_initial_cov`.
@@ -188,11 +190,18 @@ impl RoscopterSettings {
     }
 }
 
-/// What it sends for an IMU reading once it has found itself.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Estimate {
-    pub motion: Motion,
+/// What it answers an IMU reading with.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Answer {
+    /// With every IMU reading it takes, from the first, so that whoever hears it knows it is
+    /// there and what it refuses. Until it has found itself it is `located: false`, its gyroscope
+    /// bias zero, and its variances infinite: it knows nothing of the state yet.
     pub status: EstimatorStatus,
+    /// How the vehicle moves, once it has found itself.
+    pub estimate: Option<Motion>,
+    /// What it did, or could not do, that whoever runs it should hear of: that it started again,
+    /// and why, or why it cannot find itself.
+    pub notes: Vec<String>,
 }
 
 /// ROScopter's estimator: it handles the time and order of readings, and leaves what each is to
@@ -293,15 +302,14 @@ impl Roscopter {
         self.held.insert(place, reading);
     }
 
-    /// Take an IMU reading: put in every reading held up to its time, and move on to it. Once it
-    /// has found itself, the estimate at the reading's time.
+    /// Take an IMU reading: put in every reading held up to its time, and move on to it. Its
+    /// answer has a status, and once it has found itself the estimate at the reading's time.
     ///
     /// The first IMU reading, and one more than [`LONGEST_STEP`] after the last or before it,
     /// start the estimator again: it finds itself again from the readings of that time on. One
-    /// of the same time as the last is passed over. An error says why a reading gave no
-    /// estimate: it was not a number, and changed nothing; or the filter could not go on, and
-    /// started again.
-    pub fn step(&mut self, imu: &Imu) -> Result<Option<Estimate>, String> {
+    /// of the same time as the last is passed over, with no answer. One that is not a number is
+    /// refused, changes nothing, and has no answer: the error says why.
+    pub fn step(&mut self, imu: &Imu) -> Result<Option<Answer>, String> {
         let numbers = [imu.time].into_iter().chain(imu.acceleration).chain(imu.angular_rate);
         if !numbers.into_iter().all(f64::is_finite) {
             return Err(format!("the IMU reading {imu:?} is not a number, and is refused"));
@@ -326,7 +334,7 @@ impl Roscopter {
         for held in self.held.drain(beyond..).collect::<Vec<_>>() {
             self.refused.one(held.kind());
         }
-        let moved = self.move_to(time, &reading);
+        let mut notes: Vec<String> = self.move_to(time, &reading).err().into_iter().collect();
         if let Phase::Starting(starting) = &mut self.phase {
             starting.imu(&reading);
             let start = StartSettings {
@@ -335,11 +343,13 @@ impl Roscopter {
                 deviation: &self.settings.starting_deviation,
                 declination: self.declination,
             };
-            if let Some(start) = starting.found(&start) {
-                self.phase = Phase::Located(Box::new(start));
+            match starting.found(&start) {
+                Ok(Some(start)) => self.phase = Phase::Located(Box::new(start)),
+                Ok(None) => {}
+                Err(why) => notes.push(format!("it cannot find itself yet: {why}")),
             }
         }
-        moved.map(|()| self.estimate(imu))
+        Ok(Some(self.answer(imu, notes)))
     }
 
     /// Put in a held reading at its time: while starting, into the starting averages; once
@@ -387,9 +397,22 @@ impl Roscopter {
         Ok(())
     }
 
-    /// The estimate at the IMU reading `imu`, once located.
-    fn estimate(&self, imu: &Imu) -> Option<Estimate> {
-        let filter = self.filter()?;
+    /// The answer to the IMU reading `imu`: the status, and the estimate once located.
+    fn answer(&self, imu: &Imu, notes: Vec<String>) -> Answer {
+        let Origin { latitude, longitude, altitude } = self.settings.origin;
+        let mut status = EstimatorStatus {
+            time: imu.time,
+            gyro_bias: [0.0; 3],
+            origin: [latitude, longitude, altitude],
+            variance: [f64::INFINITY; 12],
+            rejected_gnss: self.refused.gnss,
+            rejected_barometer: self.refused.barometer,
+            rejected_magnetometer: self.refused.magnetometer,
+            located: false,
+        };
+        let Some(filter) = self.filter() else {
+            return Answer { status, estimate: None, notes };
+        };
         let state = filter.state();
         let angles = state.fixed_rows::<3>(ANGLES).into_owned();
         let bias = state.fixed_rows::<3>(GYRO_BIAS).into_owned();
@@ -403,17 +426,9 @@ impl Roscopter {
             rates: (Vector3::from(imu.angular_rate) - bias).into(),
             specific_force: imu.acceleration,
         };
-        let Origin { latitude, longitude, altitude } = self.settings.origin;
-        let status = EstimatorStatus {
-            time: imu.time,
-            gyro_bias: bias.into(),
-            origin: [latitude, longitude, altitude],
-            variance: filter.covariance().diagonal().into(),
-            rejected_gnss: self.refused.gnss,
-            rejected_barometer: self.refused.barometer,
-            rejected_magnetometer: self.refused.magnetometer,
-            located: true,
-        };
-        Some(Estimate { motion, status })
+        status.gyro_bias = bias.into();
+        status.variance = filter.covariance().diagonal().into();
+        status.located = true;
+        Answer { status, estimate: Some(motion), notes }
     }
 }

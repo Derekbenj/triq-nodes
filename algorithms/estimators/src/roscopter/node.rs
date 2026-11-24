@@ -1,12 +1,12 @@
-//! The estimator as a node: it hears the four sensors, and for each IMU reading, once it has
-//! found itself, sends an estimate and a status.
+//! The estimator as a node: it hears the four sensors, and for each IMU reading sends a status,
+//! and an estimate once it has found itself.
 //!
 //! It runs when any input has something, and does its work when an IMU reading has come: it
 //! takes every IMU reading waiting, then every reading of the other sensors, and steps through
 //! the IMU readings in order. Readings of the other sensors with no IMU reading to go with wait
-//! in their inputs. An IMU reading that is not a number is refused, and so is reported as the
-//! node's error, since the status has no count of them.
-use super::{Estimate, Roscopter, RoscopterSettings};
+//! in their inputs. What the estimator says should be heard of, an IMU reading it refused, a start
+//! again or why it cannot find itself, is reported as the node's error, the last of them.
+use super::{Answer, Roscopter, RoscopterSettings};
 use triq::prelude::*;
 use triq_message_types::{Barometer, EstimatorStatus, Gnss, Imu, Magnetometer, Motion};
 
@@ -20,7 +20,7 @@ pub struct RoscopterPorts {
     /// a body's `state`, and so open to as many as that is.
     #[port(subscribers = 32)]
     pub estimate: Output<Motion>,
-    /// With each estimate.
+    /// With each IMU reading, from the first.
     pub status: Output<EstimatorStatus>,
 }
 
@@ -53,18 +53,21 @@ impl Node for RoscopterNode {
         while let Some(reading) = ports.magnetometer.recv()? {
             self.estimator.magnetometer(&reading);
         }
-        let mut problem = None;
+        let mut heard = None;
         for reading in &readings {
             match self.estimator.step(reading) {
-                Ok(Some(Estimate { motion, status })) => {
-                    ports.estimate.send(motion)?;
+                Ok(Some(Answer { status, estimate, notes })) => {
+                    if let Some(motion) = estimate {
+                        ports.estimate.send(motion)?;
+                    }
                     ports.status.send(status)?;
+                    heard = notes.into_iter().last().or(heard);
                 }
                 Ok(None) => {}
-                Err(reason) => problem = Some(reason),
+                Err(refusal) => heard = Some(refusal),
             }
         }
-        problem.map_or(Ok(()), |problem| Err(Error::Other(problem)))
+        heard.map_or(Ok(()), |note| Err(Error::Other(note)))
     }
 
     /// New settings take effect from the next reading; a new origin starts the estimator again.
