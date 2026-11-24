@@ -46,17 +46,57 @@ of velocity (`physics/rapier/src/world.rs:243`), when the IMU reads at the world
 slowly, it gives the mean of the world's last step. Each step of the state is Heun's, second order
 in the step for a reading that is its interval's mean; see The step, below.
 
-- **A gap**, more than the usual interval since the last IMU reading, is crossed with the last
-  reading held over it, as if the lost readings had all been it, in steps no longer than the usual
-  interval: the covariance grows over a gap as over any prediction. Readings of the other sensors
-  that came within it are put in at their times on the way.
-- **A gap longer than `longest_gap`**, 1 s, starts the estimator again, and says so. What it
+- **A gap**, more than the usual interval since the last IMU reading, is readings that were never
+  sent: the IMU's readings are each the mean of what it felt since the one before, so the reading
+  after a gap is the mean of its own interval alone. The gap is crossed with the last reading held
+  over it, in steps no longer than the usual interval, and the reading after it covers its own
+  interval at the gap's end (`gap.rs`). Readings of the other sensors that came within it are put
+  in at their times on the way. See The gap, below, for its covariance.
+- **A gap longer than `longest_gap`**, 0.2 s, starts the estimator again, and says so. What it
   refused stays counted, and what it holds stays held: a reading from before the start again is
-  older than the time it has reached, and refused.
+  older than the time it has reached, and refused. Two times that are each a number of a world's
+  steps differ by a gap but for rounding, which is no gap: 0.2 s at 400 Hz is 3.1975 − 2.9975 =
+  0.2000000000000002, the longest and not more.
 - **Time that goes back** is another world: the estimator starts again as a new one, with nothing
   counted and nothing held.
 - **A reading of the same time as the last of its kind** is passed over. A fix whose `fix` is not
   `fixes::FULL` is passed over, as ROScopter passes it over.
+
+### The gap
+
+The held reading's error is one error for the whole gap, not a new one at each step, as white
+noise would be: read at f, of a density N, its variance is N²·f, and over a gap of Δ it moves the
+velocity by e·Δ, where a new error each step would move it by e·√(Δ/f). And holding it misses
+what the vehicle does in the gap. So across a gap the covariance is stepped with the transition
+and the states' own process noise, but not the IMU's white noise, and the filter carries how its
+state depends on the held reading's error, Γ, and on the specific force and the rates changing at a
+steady rate, Γ_m: at each step Γ ← Φ·Γ + G·dt and Γ_m ← Φ·Γ_m + G·τ·dt, τ from the middle of the
+held reading's interval to the middle of the step. To first order these are G·Δ and G·Δ²/2. The
+covariance gains, at each step, what the error and the change add and their covariance with the
+state, so that with nothing put in during the gap it is, at its end, the covariance stepped without
+the IMU's noise and Γ·R·Γᵀ + Γ_m·M·Γ_mᵀ besides, R the reading's variance and M the squares of
+`jerk` and `angular_acceleration`. A correction within the gap, of a fix, a pressure or a field,
+takes what it reads out of Γ and Γ_m as it does out of the state's error, (I − K·H)·Γ: the error and
+the change are consider parameters, counted and not estimated. Adding Γ·R·Γᵀ once at the end would
+leave the corrections within the gap blind to it, and starting Γ again at each of them would cut
+one error into as many as there are pressures, a hundred a second (`filter.rs`, `Held`). Two tests
+work it by hand: a gap of 0.2 s held level and still, and one read exactly half way.
+
+On white sensors as the settings say, sixteen runs, the IMU's readings lost after the one of 5 s
+while the others read on, the mean NEES at the reading after the gap (a consistent filter's is
+under 16.44 but one time in a thousand):
+
+| Flight | 0.05 s | 0.1975 s | 0.2 s, the longest | 0.2025 s |
+| --- | --- | --- | --- | --- |
+| hovering | 6.2 | 5.3 | 8.2 | starts again |
+| cruising at 5 m/s | 6.5 | 5.3 | 8.3 | starts again |
+| turning at 1 rad/s, banked 27° | 6.9 | 5.5 | 8.7 | starts again |
+| tossing, at up to 1.4 rad/s and 1.8 rad/s² | 7.5 | 6.1 | 9.6 | starts again |
+
+It is cautious: these flights change their specific force and their rates more slowly than the
+defaults allow. No reading is refused in the gap or after it, and none is taken for the truth; the
+gap of 0.1975 s ends with a fix, the reading after it at 5.2 s. In a steady turn, where holding
+misses nothing, read exactly, the estimate after a gap of 0.2 s is as good as without it.
 
 ### What it refuses
 
@@ -266,7 +306,9 @@ converted here to the density that gives the same covariance step at 400 Hz.
 | `declination` | `null`: the field's at the origin on `date` | | `declination: -1000000.` (use the model) |
 | `pressure_readings` | 100 | | `baro_calibration_count` 100 |
 | `gate` | 10 standard deviations | chosen; see below | none |
-| `longest_gap` | 1 s | chosen: what a held reading misses of a steady vehicle is little in a second, and past it a fix would have come and gone | |
+| `longest_gap` | 0.2 s | chosen: two fixes' time; what a held reading misses grows as the square of the gap, and past this the estimator starts again sooner than it would put right what the hold missed | |
+| `jerk` | 20 m/s³ | the reference vehicle's legs' `max_jerk`; a body turning at 1 rad/s turns the 9.81 m/s² it feels by 9.81 m/s³, within it | |
+| `angular_acceleration` | 10 rad/s² | the legs' `max_snap`, 100 m/s⁴, over g: a multirotor tilts its thrust with its acceleration | |
 | `lost_after` | 5 s | PX4's 5 s to 7 s | |
 | `accelerometer_noise` | 0.01 m/s² per √Hz | `accelerometer_noise_density` | `accel_process_noise` 0.24525 m/s² a reading: 0.0123 per √Hz |
 | `gyroscope_noise` | 0.00113 rad/s per √Hz | `gyroscope_noise_density` | `gyro_process_noise` 0.13 °/s a reading: 1.13e-4 per √Hz |
@@ -344,6 +386,12 @@ pressure may move the height (`baro_measurement_gate`, 1.35 m a reading).
 - **The step needs a reading that is its interval's mean.** An IMU that reads the instant at its
   end, or the mean of a shorter time, as an IMU read more slowly than the world steps does, gives a
   first-order error again, of the order of what the motion changes over half an interval.
+- **The IMU's readings must all arrive.** A reading the node never hears is a gap. triq's queue
+  is the sending output's, `#[port(queue = N)]`, 32 by default, a twelfth of a second at 400 Hz;
+  an input may ask for less with `depth`, not more. So a node held up longer than that by a busy
+  machine loses IMU readings, and crosses them as a gap. The IMU sensor's `reading` output needs
+  room for half a second, 200 readings at 400 Hz, for this estimator not to lose them; that is in
+  the sensors crate, not this one.
 - **A late receiver is refused.** A fix whose time is before the last IMU reading stepped to is
   refused, so a receiver whose fixes come one IMU interval after their time has them all refused.
 - **The magnetometer's error is taken for white noise**, of the deviation it amounts to at 50 Hz
@@ -351,10 +399,10 @@ pressure may move the height (`baro_measurement_gate`, 1.35 m a reading).
 - **No accelerometer bias.** Twelve states have none. This workspace's accelerometer is calibrated
   to ±0.05 m/s², drawn evenly, a deviation of 0.029 m/s², and walks by 2e-4 m/s² per √s; a bias is
   taken for tilt, and through the field's dip for yaw, and moves the velocity besides. On this
-  workspace's sensors with it, the IMU at 400 Hz, five minutes into the swaying flight, the rms errors of roll and
-  pitch are 2.7 and 2.6 mrad where the filter says 1.25, of the yaw 5.5 mrad where it says 2.3, and
-  of the velocity 1.2 to 1.5 cm/s where it says 0.7 to 0.9; without it they are 0.8, 1.4 and 1.6
-  mrad and 0.7 to 0.8 cm/s. The mean NEES against the truth is 25 to 29.5 over the first five
+  workspace's sensors with it, the IMU at 400 Hz, five minutes into the swaying flight, the rms
+  errors of roll and pitch are 2.7 and 2.6 mrad where the filter says 1.25, of the yaw 5.5 mrad
+  where it says 2.3, and of the velocity 1.2 to 1.5 cm/s where it says 0.7 to 0.9; without it they
+  are 0.8, 1.4 and 1.6 mrad and 0.7 to 0.8 cm/s. The mean NEES against the truth is 25 to 29.5 over the first five
   minutes, where without it it is 12.6 to 15.4. The consistency tests on this workspace's sensors
   leave the accelerometer's bias out.
 - **The IMU is at the body's origin, along its axes**, and the receiver's antenna there too. The
@@ -366,7 +414,8 @@ pressure may move the height (`baro_measurement_gate`, 1.35 m a reading).
 src/lib.rs               offer(), the kind's name
 src/model.rs             the state, how it moves with an IMU reading, its Jacobians
 src/measurements.rs      what a fix, a barometer and a compass should read, their Jacobians
-src/filter.rs            the prediction and the correction: Filter, ProcessNoise, Refusal
+src/filter.rs            the prediction, the correction, and a reading held across a gap
+src/gap.rs               the time between IMU readings, and a filter predicted across it
 src/corrections.rs       each sensor's correction, from its message, and taking a fix or a heading for the truth
 src/readings.rs          the readings held, and the counts of those refused
 src/report.rs            the estimate as a Motion, the status, and the covariance against the truth
@@ -376,7 +425,7 @@ src/roscopter/node.rs    the node: ports, and reading the inputs in order
 src/bin/                 the program that offers the kind
 tests/model.rs           the motion against rigid-body kinematics, and its Jacobians against finite differences
 tests/measurements.rs    each sensor's expectation against its geometry, and its Jacobian against finite differences
-tests/filter.rs          a correction and a prediction by hand, refusals, and the covariance at 200 and 400 Hz
+tests/filter.rs          a correction, a prediction and a gap held by hand, refusals, the covariance at two rates
 tests/corrections.rs     a heading's and a fix's correction by hand
 tests/roscopter/         the estimator flown by a source of readings made as this workspace's
                          sensors make theirs: starting, estimating, consistency, timing, refusing
