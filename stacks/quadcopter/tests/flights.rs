@@ -1,0 +1,382 @@
+//! A quadcopter on its own state, flown as plain structs in one loop: the reference multirotor
+//! on the free rigid body over flat ground, and the planner, path manager, trajectory follower
+//! and cascade, each with the settings `quadcopter_truth` gives it (`tests/support/plain.rs`).
+//!
+//! The bounds come from the legs' limits and what the tracks measured
+//! (`triq-algorithm-controllers`' README, "How the tracks fly"). Neither follower knows of the
+//! air: the rotors' drag across their discs, the thrust times 0.05 s/m times the speed, is
+//! c = 0.05·g = 0.49 m/s² per m/s near hover, which the position loops (1.5 m/s² per m, 0.01 per
+//! m s, 1.0 per m/s across) hold back only by falling behind. Taken as a linear system with the
+//! attitude instant, e'' + (kd + c)e' + kp·e + ki∫e = c·v along a leg at speed v. At the default
+//! limits, 3 m/s and 2.5 m/s², a quintic leg of 5.10 m, the longest of the square's, takes
+//! 3.43 s at up to 2.79 m/s, and that system falls 0.749 m behind it (worked out by integrating
+//! it along the leg). A long leg cruises at 3 m/s and falls behind by c·3/kp = 0.98 m. The
+//! cascade's lag in tilting is of the other sign to the drag, so what is flown is less.
+//!
+//! Every flight is flown again with each of `FAULTS`, and each of those fails what it promises.
+#[path = "support/plain.rs"]
+mod plain;
+
+use glam::DVec3;
+use plain::{Delivery, FAULTS, Fault, Flight, Told, fly};
+use std::f64::consts::{FRAC_PI_2, PI, TAU};
+use triq_algorithm_path_managers::Action;
+use triq_algorithm_path_planners::WaypointSettings;
+use triq_message_types::phases::{
+    FLYING, HOLDING, LANDED, LANDING, RETURNING, TAKEOFF_HOLDING, TAKING_OFF, name as phase_name,
+};
+
+const RATE: f64 = 400.0;
+
+/// Within this of where it stays, by the end of each stay: the brief's 5 cm.
+const HELD: f64 = 0.05;
+
+/// The farthest from the reference over the square, at either rate and either delivery: the
+/// linear system's 0.749 m along its longest leg.
+const SQUARE_OFF: f64 = 0.75;
+
+/// The farthest from the reference over a flight whose legs and brakes may cruise at the default
+/// 3 m/s: the linear system's c·3/kp = 0.98 m.
+const CRUISING_OFF: f64 = 1.0;
+
+fn waypoint(position: [f64; 3], yaw: f64, hold_seconds: f64) -> WaypointSettings {
+    WaypointSettings { position, yaw, hold_seconds, ..WaypointSettings::default() }
+}
+
+/// Four waypoints 5 m apart at 3 m up, facing north, at the default speed, each held 5 s: the
+/// first 5 m north of where it takes off, and the last above it.
+fn square() -> Vec<WaypointSettings> {
+    let corners = [[5.0, 0.0], [5.0, 5.0], [0.0, 5.0], [0.0, 0.0]];
+    corners.map(|[north, east]| waypoint([north, east, -3.0], 0.0, 5.0)).to_vec()
+}
+
+/// The phases a square flies through, each with the waypoint it is at.
+const SQUARE: [(u32, i32); 10] = [
+    (TAKING_OFF, -1),
+    (TAKEOFF_HOLDING, -1),
+    (FLYING, 0),
+    (HOLDING, 0),
+    (FLYING, 1),
+    (HOLDING, 1),
+    (FLYING, 2),
+    (HOLDING, 2),
+    (FLYING, 3),
+    (HOLDING, 3),
+];
+
+/// What to tell, `after` seconds into the first stretch of `phase` at its waypoint, or of the
+/// flight if there is no phase.
+struct Cue {
+    phase: Option<(u32, i32)>,
+    after: f64,
+    told: Option<Told>,
+}
+
+fn cue(phase: Option<(u32, i32)>, after: f64, told: Told) -> Cue {
+    Cue { phase, after, told: Some(told) }
+}
+
+/// Each of `cues` told once, when it is due.
+fn script(mut cues: Vec<Cue>) -> impl FnMut(&Flight, f64) -> Option<Told> {
+    let mut began = vec![None; cues.len()];
+    move |flight, time| {
+        let now = flight.moments.last().and_then(|moment| moment.navigation).map(|n| (n.phase, n.waypoint));
+        for (cue, began) in cues.iter_mut().zip(&mut began) {
+            let since = match cue.phase {
+                None => Some(0.0),
+                Some(phase) => {
+                    if now == Some(phase) {
+                        began.get_or_insert(time);
+                    }
+                    *began
+                }
+            };
+            if cue.told.is_some() && since.is_some_and(|since| time - since >= cue.after) {
+                return cue.told.take();
+            }
+        }
+        None
+    }
+}
+
+/// The square, given at 1 s.
+fn square_flight(rate_hz: f64, delivery: Delivery, fault: Option<Fault>) -> Flight {
+    fly(rate_hz, delivery, fault, 45.0, script(vec![cue(None, 1.0, Told::Mission(square()))]))
+}
+
+/// Each phase it went through, with its waypoint, in order.
+fn phases(flight: &Flight) -> Vec<(u32, i32)> {
+    let mut seen: Vec<(u32, i32)> = Vec::new();
+    for navigation in flight.moments.iter().filter_map(|moment| moment.navigation) {
+        if seen.last() != Some(&(navigation.phase, navigation.waypoint)) {
+            seen.push((navigation.phase, navigation.waypoint));
+        }
+    }
+    seen
+}
+
+fn named(phases: &[(u32, i32)]) -> Vec<String> {
+    phases.iter().map(|(phase, waypoint)| format!("{} {waypoint}", phase_name(*phase).unwrap_or("?"))).collect()
+}
+
+/// The farthest the body was from where the manager said it should be.
+fn farthest_off(flight: &Flight) -> f64 {
+    let off = |moment: &plain::Moment| {
+        moment.trajectory.map(|trajectory| (moment.body.position - DVec3::from_array(trajectory.position)).length())
+    };
+    flight.moments.iter().filter_map(off).fold(0.0, f64::max)
+}
+
+/// A stretch of the flight in a phase that stays in one place, its brake into it included: its
+/// phase and waypoint, when it began, where it stays, and how far the body was from there and
+/// which way it faced when it ended.
+#[derive(Debug)]
+struct Stay {
+    phase: (u32, i32),
+    from: f64,
+    place: DVec3,
+    off: f64,
+    heading: f64,
+}
+
+fn stays(flight: &Flight) -> Vec<Stay> {
+    let mut stays: Vec<Stay> = Vec::new();
+    let mut last = None;
+    for moment in &flight.moments {
+        let (Some(navigation), Some(trajectory)) = (moment.navigation, moment.trajectory) else {
+            last = None;
+            continue;
+        };
+        let phase = (navigation.phase, navigation.waypoint);
+        if ![HOLDING, TAKEOFF_HOLDING].contains(&navigation.phase) {
+            last = None;
+            continue;
+        }
+        let place = DVec3::from_array(trajectory.position);
+        let front = moment.body.attitude * DVec3::X;
+        let (off, heading) = ((moment.body.position - place).length(), front.y.atan2(front.x));
+        let staying = |from| Stay { phase, from, place, off, heading };
+        match stays.last_mut().filter(|_| last == Some(phase)) {
+            Some(stay) => *stay = staying(stay.from),
+            None => stays.push(staying(moment.time)),
+        }
+        last = Some(phase);
+    }
+    stays
+}
+
+/// How far `heading` is from `yaw`, the short way round.
+fn turned_off(heading: f64, yaw: f64) -> f64 {
+    ((heading - yaw + PI).rem_euclid(TAU) - PI).abs()
+}
+
+/// What every flight promises: the phases it was told to go through, no farther than `bound`
+/// from its reference, each stay reached within 5 cm by its end, and nothing refused.
+fn kept(flight: &Flight, expected: &[(u32, i32)], bound: f64) -> Result<(), String> {
+    let seen = phases(flight);
+    if seen != expected {
+        return Err(format!("its phases were {:?}, not {:?}", named(&seen), named(expected)));
+    }
+    let off = farthest_off(flight);
+    if off > bound {
+        return Err(format!("it was {off:.3} m from its reference, more than {bound} m"));
+    }
+    if let Some(stay) = stays(flight).into_iter().find(|stay| stay.off > HELD) {
+        return Err(format!("it was {:.3} m from where it stays at the end of {stay:?}", stay.off));
+    }
+    match flight.refused.first() {
+        Some(refused) => Err(format!("a node refused: {refused}")),
+        None => Ok(()),
+    }
+}
+
+/// Fly `flight` with no fault, which keeps what `check` asks, and with each fault, which does not.
+fn flown_and_faulted(flight: impl Fn(Option<Fault>) -> Flight, check: impl Fn(&Flight) -> Result<(), String>) {
+    let flown = flight(None);
+    if let Err(broken) = check(&flown) {
+        panic!("{broken}");
+    }
+    measured(&flown);
+    for fault in FAULTS {
+        assert!(check(&flight(Some(fault))).is_err(), "with {fault:?} it still flies as it should");
+    }
+}
+
+/// What a flight measured, to read with `--nocapture`.
+fn measured(flight: &Flight) {
+    let stays = stays(flight);
+    let held = stays.iter().map(|stay| stay.off).fold(0.0, f64::max);
+    println!("farthest from its reference {:.3} m; at the end of its stays, {held:.4} m at most", farthest_off(flight));
+    println!("touched down {:?}", flight.touchdowns);
+}
+
+#[test]
+fn standing_with_no_mission_nothing_is_sent_and_its_rotors_are_still() {
+    let flight = fly(RATE, Delivery::OnTime, None, 10.0, |_, _| None);
+    let start = flight.moments[0].body;
+    assert_eq!(start.position, DVec3::new(0.0, 0.0, -0.1), "its centre rests half its height up");
+    for moment in &flight.moments {
+        let sent = (moment.trajectory, moment.navigation, moment.command, moment.wrench);
+        assert_eq!(sent, (None, None, None, None), "at {} s", moment.time);
+        assert!(moment.rotors.iter().all(|speed| *speed == 0.0), "at {} s: {:?}", moment.time, moment.rotors);
+        assert_eq!(moment.body, start, "at {} s", moment.time);
+    }
+    assert!(flight.refused.is_empty(), "{:?}", flight.refused);
+}
+
+#[test]
+fn given_a_square_it_takes_off_flies_it_and_holds_at_each_corner() {
+    // From the ground it climbs 1.9 m to 2 m up at 0.5 m/s in 7.125 s, holds 1 s, and flies
+    // the corners, each leg 3.40 s but the first, 3.43 s: the last hold begins at 37.75 s.
+    flown_and_faulted(|fault| square_flight(RATE, Delivery::OnTime, fault), |flight| kept(flight, &SQUARE, SQUARE_OFF));
+    let flight = square_flight(RATE, Delivery::OnTime, None);
+    let stays = stays(&flight);
+    let last = stays.last().expect("it stays at the last corner");
+    assert!((last.from - 37.75).abs() < 0.01, "{last:?}");
+    for (stay, [north, east]) in stays[1..].iter().zip([[5.0, 0.0], [5.0, 5.0], [0.0, 5.0], [0.0, 0.0]]) {
+        assert!((stay.place - DVec3::new(north, east, -3.0)).length() < 1e-9, "{stay:?}");
+    }
+}
+
+#[test]
+fn told_to_land_it_comes_down_and_lands_and_the_stack_goes_quiet_and_its_rotors_stop() {
+    // Told to land 5 s into its hold at the last corner, it comes down from 3 m up to 0.5 m below
+    // the ground at 0.4 m/s: a quintic leg of 3.5 m in 16.41 s. Its centre rests 0.1 m up, which
+    // the leg passes where s = 2.9/3.5 = 0.8286, at u = 0.6938 of its time, going
+    // 30u²(1 - u)²·3.5/16.41 = 0.2889 m/s. It reaches the ground, where s = 3/3.5, 0.361 s later,
+    // and the body has been still since it touched down: a second after that it has landed.
+    let landing = |fault| {
+        let told = script(vec![
+            cue(None, 1.0, Told::Mission(square())),
+            cue(Some((HOLDING, 3)), 5.0, Told::Action(Action::Land)),
+        ]);
+        fly(RATE, Delivery::OnTime, fault, 70.0, told)
+    };
+    let dt = 1.0 / RATE;
+    let check = |flight: &Flight| -> Result<(), String> {
+        let expected: Vec<(u32, i32)> = SQUARE.iter().copied().chain([(LANDING, -1), (LANDED, -1)]).collect();
+        kept(flight, &expected, SQUARE_OFF)?;
+        let [(touched, speed)] = flight.touchdowns[..] else {
+            return Err(format!("it touched down {:?}, not once", flight.touchdowns));
+        };
+        if (speed - 0.2889).abs() > 0.01 {
+            return Err(format!("it touched down at {speed:.4} m/s, not at the 0.2889 its reference goes there"));
+        }
+        let landed = flight.moments.iter().find(|moment| moment.navigation.is_some_and(|n| n.phase == LANDED));
+        let landed = landed.map_or(f64::INFINITY, |moment| moment.time);
+        if (landed - touched - 1.361).abs() > 0.05 {
+            return Err(format!("it landed at {landed} s, not 1.361 s after it touched down at {touched} s"));
+        }
+        // The follower follows its last trajectory for its 0.5 s, and the cascade its last command for
+        // its 0.5 s more; the body acts on the last wrench for its 0.25 s and then lets its rotors go.
+        let last = |sent: fn(&plain::Moment) -> bool| flight.moments.iter().rev().find(|m| sent(m)).map(|m| m.time);
+        let quiet = [
+            ("trajectory", last(|m| m.trajectory.is_some()), landed),
+            ("command", last(|m| m.command.is_some()), landed + 0.5),
+            ("wrench", last(|m| m.wrench.is_some()), landed + 1.0),
+        ];
+        for (what, sent, when) in quiet {
+            if !sent.is_some_and(|sent| (sent - when).abs() <= 1.5 * dt) {
+                return Err(format!("its last {what} was at {sent:?} s, not at {when} s"));
+            }
+        }
+        let mut stopped = flight.moments.iter().filter(|moment| moment.time >= landed + 1.5);
+        if let Some(moment) = stopped.find(|moment| moment.rotors.iter().any(|speed| *speed > 0.01)) {
+            return Err(format!("its rotors still turn at {:?} rad/s at {} s", moment.rotors, moment.time));
+        }
+        let end = flight.moments.last().expect("it flew").body;
+        let beneath = (end.position - DVec3::new(0.0, 0.0, -0.1)).length();
+        if end.velocity != DVec3::ZERO || beneath > HELD {
+            return Err(format!(
+                "it ended at {:?} going {:?}, not on the ground beneath its hold",
+                end.position, end.velocity
+            ));
+        }
+        Ok(())
+    };
+    flown_and_faulted(landing, check);
+}
+
+#[test]
+fn told_to_return_in_mid_leg_it_turns_for_home_then_holds_where_it_is_told_and_goes_on() {
+    // 1.5 s into the leg to the second corner it is told to return. Its brake takes it on east
+    // for 1.6 s, and it turns for home; 3.5 s into its return, on the way home at speed, it is
+    // told to hold, and 8 s into that hold to go on: it flies the rest of the square from the
+    // second corner.
+    let actions = |fault| {
+        let told = script(vec![
+            cue(None, 1.0, Told::Mission(square())),
+            cue(Some((FLYING, 1)), 1.5, Told::Action(Action::Return)),
+            cue(Some((RETURNING, -1)), 3.5, Told::Action(Action::Hold)),
+            cue(Some((HOLDING, -1)), 8.0, Told::Action(Action::GoOn)),
+        ]);
+        fly(RATE, Delivery::OnTime, fault, 70.0, told)
+    };
+    let expected = [&SQUARE[..5], &[(RETURNING, -1), (HOLDING, -1), (FLYING, 1), (HOLDING, 1)], &SQUARE[6..]].concat();
+    let check = |flight: &Flight| -> Result<(), String> {
+        kept(flight, &expected, CRUISING_OFF)?;
+        // Where it was told to return, where it was told to hold, and where it held: each nearer
+        // home, above where it started, than the one before.
+        let told = |phase: (u32, i32)| {
+            let moment = flight.moments.iter().find(|m| m.navigation.is_some_and(|n| (n.phase, n.waypoint) == phase));
+            moment.and_then(|moment| moment.trajectory).map(|trajectory| DVec3::from_array(trajectory.position))
+        };
+        let held = stays(flight).into_iter().find(|stay| stay.phase == (HOLDING, -1)).map(|stay| stay.place);
+        let places = [told((RETURNING, -1)), told((HOLDING, -1)), held];
+        let homeward = |place: Option<DVec3>| place.map_or(f64::NAN, |place| place.truncate().length());
+        let [returned, holding, stayed] = places.map(homeward);
+        if returned > holding && holding > stayed {
+            Ok(())
+        } else {
+            Err(format!(
+                "told to return at {:?}, told to hold at {:?}, it held at {:?}",
+                places[0], places[1], places[2]
+            ))
+        }
+    };
+    flown_and_faulted(actions, check);
+}
+
+#[test]
+fn a_second_mission_given_in_flight_is_flown_in_place_of_the_first() {
+    // 0.5 s into the leg to the second corner, a mission of two waypoints: facing south 4 m up,
+    // and facing west 2.5 m up. The planner sends it at the next second, 1.44 s into the leg at
+    // 2.6 m/s, and the manager brakes from there and flies it. Each of its legs turns a half turn
+    // or a quarter turn at 0.3 rad/s, and takes the time of its turn.
+    let new = vec![waypoint([-3.0, 2.0, -4.0], PI, 5.0), waypoint([2.0, -3.0, -2.5], -FRAC_PI_2, 5.0)];
+    let second = |fault| {
+        let told = script(vec![
+            cue(None, 1.0, Told::Mission(square())),
+            cue(Some((FLYING, 1)), 0.5, Told::Mission(new.clone())),
+        ]);
+        fly(RATE, Delivery::OnTime, fault, 80.0, told)
+    };
+    let expected = [&SQUARE[..5], &[(FLYING, 0), (HOLDING, 0), (FLYING, 1), (HOLDING, 1)]].concat();
+    let check = |flight: &Flight| -> Result<(), String> {
+        kept(flight, &expected, CRUISING_OFF)?;
+        // After the takeoff's and the first corner's, it stays at each new waypoint, facing its way.
+        for (stay, waypoint) in stays(flight)[2..].iter().zip(&new) {
+            let place = DVec3::from_array(waypoint.position);
+            if (stay.place - place).length() > 1e-9 || turned_off(stay.heading, waypoint.yaw) > 0.02 {
+                return Err(format!("it stayed at {stay:?}, not at {place} facing {}", waypoint.yaw));
+            }
+        }
+        Ok(())
+    };
+    flown_and_faulted(second, check);
+}
+
+#[test]
+fn the_square_flown_at_100_hz_or_with_each_node_a_step_late_keeps_the_same_bounds() {
+    for (rate_hz, delivery) in [(100.0, Delivery::OnTime), (RATE, Delivery::Late), (100.0, Delivery::Late)] {
+        let flight = square_flight(rate_hz, delivery, None);
+        if let Err(broken) = kept(&flight, &SQUARE, SQUARE_OFF) {
+            panic!("at {rate_hz} Hz, {delivery:?}: {broken}");
+        }
+        measured(&flight);
+        for fault in FAULTS {
+            let faulted = square_flight(rate_hz, delivery, Some(fault));
+            assert!(kept(&faulted, &SQUARE, SQUARE_OFF).is_err(), "at {rate_hz} Hz, {delivery:?}, {fault:?}");
+        }
+    }
+}
