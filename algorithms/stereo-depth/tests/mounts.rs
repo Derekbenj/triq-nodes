@@ -39,10 +39,16 @@ fn row(spacing: f64) -> Mounts {
     Mounts::new(&[mount(-spacing / 2.0), mount(spacing / 2.0)])
 }
 
+/// How far apart, in milliseconds, the node here pairs pictures. This test sends the two of a
+/// pair one after the other, and on a busy machine its thread can be held up between them for
+/// longer than the 4 ms a node allows as it comes: what is tested here is not pairing.
+const TOGETHER_MS: f32 = 1000.0;
+
 /// A runtime with a depth node wired to the pretend rig's cameras, to its mounts if `mounted`,
 /// and to a listener.
 fn wired(name: &str, params: StereoParams, mounted: bool) -> triq::Result<(Runtime, Rig, Listener)> {
     let rt = Runtime::builder(&format!("{name}{}", std::process::id())).start()?;
+    let params = StereoParams { pair_within_ms: TOGETHER_MS, ..params };
     rt.spawn::<Stereo<TenPixels>>("stereo", Placement::Dedicated, params)?;
     let (rig, listener): (Rig, Listener) = (rt.attach("rig")?, rt.attach("listener")?);
     rt.connect("rig/left", "stereo/left")?;
@@ -207,7 +213,7 @@ fn mounts_that_stop_coming_are_kept_and_new_settings_forget_them() -> triq::Resu
     rt.disconnect("rig/mounts", "stereo/mounts")?;
     assert!(close(pair(&rig, &listener, 2)?.0.baseline_m, 0.5), "the last mounts heard are kept");
     // Given its settings again, the node forgets them, and goes by baseline_m until it hears more.
-    rt.set_params("stereo", json!({ "baseline_m": 0.37 }))?;
+    rt.set_params("stereo", json!({ "baseline_m": 0.37, "pair_within_ms": TOGETHER_MS }))?;
     assert_eq!(pair(&rig, &listener, 3)?.0.baseline_m, 0.37, "new settings forget the mounts");
     rt.connect("rig/mounts", "stereo/mounts")?;
     rig.mounts.send(row(0.1))?;
