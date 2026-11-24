@@ -8,6 +8,7 @@ Controllers of a multirotor, and the followers that tell them where to fly, as
 trajectory ─▶ trajectory_follower ─▶ command (ControlCommand) ──▶ controller_cascade ─▶ wrench
 trajectory ─▶ flatness_follower ───▶ attitude (AttitudeCommand) ─▶ controller_quaternion ─▶ wrench
 controller ─▶ velocity_commander ──▶ command (ControlCommand) ──▶ controller_cascade ─▶ wrench
+               signal_generator ────▶ command (ControlCommand) ──▶ controller_cascade ─▶ wrench
 ```
 
 The first is ROScopter's: its trajectory follower and its cascade of PID loops, as flightstack
@@ -286,6 +287,39 @@ the next with when each arrived; and the two are different modes, the follower's
 `ATTITUDE_YAW_RATE_THRUST` and this one's, so each change starts the history of every loop in the
 cascade again. Neither flies the vehicle. Wire one at a time.
 
+## `signal_generator`
+
+```
+estimate: Input<Motion>          only its time is used, as the signal's clock
+command:  Output<ControlCommand> in the mode the settings name, with the estimate's time
+```
+
+ROScopter's tuning signal generator: a known signal into one loop, to tune it. It sends a command
+in `mode`, three of its values held at `defaults` and the one `value` names the default plus a
+signal running from nothing to `magnitude`, peak to peak. At φ, how far along its period it is,
+from 0 to less than 1, the signal is `magnitude` times:
+
+| `waveform` | At φ | At a quarter, a half, three quarters | Its edges |
+| --- | --- | --- | --- |
+| `step` | 1 | 1, 1, 1 | the settings that ask for it |
+| `square` | 0 while φ < ½, then 1 | 0, 1, 1 | at ½ and at the period's end; each belongs to what comes after |
+| `sawtooth` | φ | ¼, ½, ¾ | at the period's end it drops back to 0: 1 is never sent |
+| `triangle` | 1 − \|2φ − 1\| | ½, 1, ½ | none |
+| `sine` | (1 − cos 2πφ)/2 | ½, 1, ½ | none |
+
+Each periodic one starts at its default. Its time is the estimates': φ is the fraction of
+`frequency` times the seconds since its first estimate. It answers every estimate, the first too.
+Time that goes back (the world started again) starts the signal again; a gap changes nothing, as
+the signal is where its time says. An estimate of the same moment as the last is passed over; one
+whose time is not a number is refused, reported, and changes nothing. New settings start the signal
+again from the next estimate: so a step is stepped back down by settings with no magnitude, or up
+again by its own settings given again.
+
+It is wired in a follower's place, on the cascade's `command`, and so the same warning holds as for
+the velocity commander: a cascade hears one sender at a time. A step of yaw rate on the defaults'
+`VELOCITY_YAW_RATE`, flown by the cascade on the reference vehicle, turns it at that rate, to the
+right (`tests/signal.rs`).
+
 ## Settings
 
 Anything left out keeps its default, and a name that is no setting is refused. New settings, as
@@ -395,6 +429,22 @@ and those are chosen here, slower down than up as is usual, for a rotor coming d
 wash. Each limit may be 0, which keeps that still. The timeout may not: a controller that has gone
 quiet is never believed for ever, as a command or a trajectory may be.
 
+### `signal_generator`
+
+| Setting | Default | What it is |
+| --- | --- | --- |
+| `mode` | 3, `VELOCITY_YAW_RATE` | one of the twelve `modes`: what the four values are |
+| `value` | 3, its yaw rate | which of the four the signal is on, from 0 |
+| `waveform` | `"step"` | `"step"`, `"square"`, `"sawtooth"`, `"triangle"` or `"sine"` |
+| `defaults` | 0, 0, 0, 0 | the four values, in the mode's units |
+| `magnitude` | 1 | peak to peak, in the value's units, from the default; negative goes below it |
+| `frequency` | 0.2 Hz, more than 0 | periods a second; a step takes no notice of it |
+
+ROScopter's are a step of 1 at 0.2 Hz from defaults of 0, but in mode 0, a position, on its first
+value, north: a node made with nothing typed would fly a vehicle in the air to 1 m north of the
+world's origin, on the ground. Here the same step is on the yaw rate of a velocity held at none, and
+turns a hovering vehicle where it is at 1 rad/s, under the cascade's 60°/s.
+
 ## Files
 
 ```
@@ -412,6 +462,8 @@ src/quaternion.rs        QuaternionController and QuaternionSettings
 src/quaternion/node.rs   its node
 src/pilot.rs             Pilot and PilotSettings: a game controller turned into what the cascade flies
 src/pilot/node.rs        its node, velocity_commander
+src/signal.rs            SignalGenerator, SignalSettings and Waveform: ROScopter's tuning signals
+src/signal/node.rs       its node, signal_generator
 src/bin/                 the program that offers the kinds
 tests/pid.rs             each term of the loop, its limits and what it refuses
 tests/cascade.rs         every mode against hand-worked wrenches, every limit, and what is refused
@@ -424,6 +476,8 @@ tests/offer.rs           the cascade's node over triq
 tests/offer_tracks.rs    the other three nodes over triq
 tests/pilot.rs           the velocity commander a step at a time, and flying the reference vehicle with the cascade
 tests/offer_pilot.rs     the velocity commander over triq
+tests/signal.rs          each waveform at a quarter, a half and three quarters of its period and either side of its edges; a step of yaw rate flown
+tests/offer_signal.rs    the signal generator over triq
 ```
 
 ## How the tracks fly
@@ -817,3 +871,40 @@ held would bring it back to where it was let go, and none of the cascade's modes
 holds one across. Nor can it make the cascade quicker to a speed: 0.70 of a velocity turning at
 0.25 rad/s, so a circle flown with both sticks over is smaller than the stick's speed over its yaw
 rate.
+
+### The signal generator
+
+The sources are ROScopter's `roscopter_tuning/src/signal_generator.cpp` and flightstack's
+`crates/control/src/signals.rs`.
+
+**What magnitude is.** ROScopter's amplitude is half the magnitude, about a centre of the default
+plus that half (`signal_generator.cpp:122-139`): the signal runs from the default to the default plus
+the magnitude, as its README says ("only added to the default value"), and as flightstack's header
+says, peak to peak. The same here. A negative magnitude, which flightstack refuses and ROScopter
+takes, runs below the default.
+
+**Where each starts, and its edges** (`signal_generator.cpp:303-338`). Each starts at its default.
+ROScopter's square is −1 then +1 about the centre, by `int(2ft) % 2`: low for the first half period,
+high from exactly the half, low again from exactly the end. Its sawtooth is the centre plus twice the
+amplitude times the fraction less a half: the default plus the magnitude times the fraction, which
+drops back at the period's end and never sends its top. Its triangle rises from the default to the
+top at the half; its sine is −cos, from the default too. flightstack agrees, from a phase it carries
+(`signals.rs:179-185`). Each is pinned here at a quarter, a half and three quarters of its period,
+and a 256th of a second either side of each edge, at times binary fractions hold exactly.
+
+**Its clock.** ROScopter's runs on the wall clock, at a publishing rate, less the time paused; here
+it is the estimates', and each estimate is answered. Its `int` of 2ft overflows after 2³¹ half
+periods, and flightstack carries the phase to avoid it; here φ is the fraction of ft in f64, which
+holds to 4·10⁻⁹ of a period after a year at 1 Hz, as finely as the estimates' time itself.
+
+**A frequency of 0.** ROScopter logs an error and keeps the frequency it had (`:436-441`), which is
+0 if it never had one: the signal then sits at its default, and a single period never ends.
+flightstack refuses it. It is refused here, by name.
+
+**The step.** ROScopter's is toggled up and down by a service. A node here has its settings: a step
+is at its top from the first estimate after they arrive, and new settings are the toggle. ROScopter's
+pause, single period and reset services are left out: new settings start any signal again.
+
+**Which value.** ROScopter's `controller_output` counts from 1, here `value` from 0, as the
+command's `values` are indexed. ROScopter's `controller_mode` allows 0 to 10 (`:363-364`), leaving
+out its own mode 11; here any of the twelve.

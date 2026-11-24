@@ -1,16 +1,19 @@
 //! `triq-algorithm-controllers [runtime name]`: a runtime that offers the controllers and the
 //! followers. A follower hears how a vehicle moves on `estimate` and where it should be on
 //! `trajectory`, and tells a controller what to hold; a controller hears `estimate` and that, and
-//! sends the `wrench` to hold it with. A velocity commander flies a cascade from a game controller.
+//! sends the `wrench` to hold it with. A velocity commander flies a cascade from a game controller, and
+//! a signal generator sends one a known signal to tune it with.
 use triq::Runtime;
-use triq_algorithm_controllers::{CASCADE, FLATNESS_FOLLOWER, QUATERNION, TRAJECTORY_FOLLOWER, VELOCITY_COMMANDER};
+use triq_algorithm_controllers::{
+    CASCADE, FLATNESS_FOLLOWER, QUATERNION, SIGNAL_GENERATOR, TRAJECTORY_FOLLOWER, VELOCITY_COMMANDER,
+};
 
 fn main() -> triq::Result {
     let name = std::env::args().nth(1).unwrap_or_else(|| "controllers".into());
     let rt = Runtime::new(&name)?;
     triq_algorithm_controllers::offer(&rt)?;
     println!(
-        "runtime {name} offers {TRAJECTORY_FOLLOWER}, {CASCADE}, {FLATNESS_FOLLOWER}, {QUATERNION} and {VELOCITY_COMMANDER}"
+        "runtime {name} offers {TRAJECTORY_FOLLOWER}, {CASCADE}, {FLATNESS_FOLLOWER}, {QUATERNION}, {VELOCITY_COMMANDER} and {SIGNAL_GENERATOR}"
     );
     println!("  the first track: a trajectory follower and the cascade");
     println!("  triq spawn {name} {TRAJECTORY_FOLLOWER} follower --params '{{\"mass\": 3.5}}'");
@@ -26,6 +29,8 @@ fn main() -> triq::Result {
     println!("  triq connect <xbox>/<pad>/state {name}/pilot/controller");
     println!("  triq connect <world>/<body>/state {name}/pilot/estimate");
     println!("  triq connect {name}/pilot/command {name}/cascade/command");
+    println!("  to tune a loop, in the same place: {SIGNAL_GENERATOR}, its settings the mode and the value");
+    println!("  triq spawn {name} {SIGNAL_GENERATOR} signal --params '{{\"waveform\": \"square\"}}'");
     rt.wait();
     Ok(())
 }
