@@ -569,8 +569,8 @@ rotors', and for the cascade track its lag.
 | circle, 2 m at 0.5 rad/s, heading turning at 0.3 rad/s | 0.34 m off | 0.35 m | 0.4 m: linear, 0.34 m |
 | figure of eight, 2 m at 0.5 rad/s and 1 m at 1 rad/s, heading through ±π | 0.41 m | 0.50 m | 0.6 m: linear, up to 0.46 m |
 | the same eight with no air | 0.18 m | 0.0004 m | see below |
-| the same eight, the drag fed forward | 0.144 m | 0.017 m | 0.2 m and 0.04 m: the lag's 0.15 m and the air left, 0.03 m |
-| circle, 2 m at 1 rad/s, the drag fed forward | 0.127 m | 0.048 m | 0.28 m and 0.07 m: (0.36 + 0.08)·0.64 and 0.08·0.64; without it, 0.55 m and 0.70 m |
+| the same eight, the drag fed forward | 0.144 m | 0.017 m | 0.177 m and 0.043 m: 0.79 of the cascade's 0.184 m in still air, and the air left, 0.029 m across and 0.032 m up |
+| circle, 2 m at 1 rad/s, the drag fed forward | 0.127 m | 0.048 m | 0.178 m and 0.056 m: 0.79 of the cascade's 0.223 m in still air, and the air left, 0.050 m across and 0.025 m up; without it, 0.55 m and 0.70 m |
 | a half turn in place | 4 mm off | 3 mm | 1 cm: no torque about down asked is more than the rotors make |
 | 20 m north-east while turning to face south | tilts 35.5° at most | 27.3° | 40° and 30°: a box of 25° by 25° is 33.4° diagonally, a cone 25° |
 | a dive at 7 m/s² it cannot keep up with, on the defaults | | level, 1.14 m above at most, within 5 cm by 3.9 s | 1°, 1.5 m, within 5 cm after 7 s; with no floor on the correction and no limits it turns over, 179.6° |
@@ -946,17 +946,28 @@ fed here is that at hover, d = c, and with the level velocity alone. What it lea
   2 m/s²;
 - the drag's part along the thrust: tilted, c·v_level has a part along the thrust axis, c·(b·v_level),
   which the rotors' drag, across their discs, has not. The flatness follower's thrust, the mass
-  times the length of the force, counts it; Faessler's b·(g·down − a) would not;
+  times the length of the force, counts it; Faessler's b·(g·down − a) would not. Leaning into the
+  wind by c·v/g, the thrust axis has c·v/g of the velocity along it, so this is c²v²/g upward,
+  which the down loop puts right at 4 m/s² per m: 0.098 m/s² and 0.025 m at 2 m/s. On the
+  quaternion track it is about half of what is left: round the circle at 2 m/s, 0.043 m across and
+  0.022 m up; along a line at 3 m/s, 0.047 m and 0.052 m (the review's);
 - a climb's part across a tilted disc, c·v_down·(down − (b·down)b), which the level velocity leaves
   out; it is nothing while the body is level, and of the order of the tilt times the climb.
 
 On the figure of eight the feed-forward takes the quaternion track from 0.50 m to 0.017 m, and the
 cascade track from 0.41 m to 0.144 m, what is left being its lag; round a 2 m circle at 1 rad/s,
 from 0.70 m and 0.55 m to 0.048 m and 0.127 m. Each bound in `tests/tracks.rs` is worked out from
-what is left of the air, and the same flights fail them with the term's sign turned round (0.89 m and
-1.22 m for the cascade track), or with it left out of the jerk (0.062 m and 0.108 m for the quaternion
-track). With `induced_drag` at 0 the trajectory is used as it is, to the last digit, and every flight
-is as it was.
+what is left of the air, the cascade track's from its own lag on the same path in still air, and
+the same flights fail them at half strength (0.196 m and 0.224 m for the cascade track), with the
+term's sign turned round (0.89 m and 1.22 m), or with it left out of the jerk (0.062 m and 0.108 m
+for the quaternion track). With `induced_drag` at 0 the trajectory is used as it is, to the last
+bit, signed zeros too, and every flight is as it was; a test holds the flatness follower's
+reference to `attitude_reference`'s, bit for bit, over 4,000 trajectories.
+
+A wrong value can be worse than none. At twice the model's, 0.1 s/m, the eight is 0.59 m off on
+the cascade track, where with none it is 0.41 m, and 0.48 m on the quaternion track; round the
+circle 0.77 m and 0.61 m. And a vehicle fed the drag forward no longer lags its trajectory, so a
+hard stop overshoots more: 1.47 m against 0.96 m with none (the review's).
 
 ### The velocity commander
 
