@@ -46,12 +46,20 @@
 //! force that leans further keeps its upward part and is shortened across, and the frame is
 //! built from it and the trajectory's yaw, so the heading is the one asked for. The reference of a
 //! trajectory that leans past the limit is the trajectory's.
+//!
+//! With `induced_drag`, the rotors' drag is fed forward into both: the trajectory is flown as if
+//! its acceleration had c·v more along its level velocity, c = `induced_drag`·g, its jerk c times
+//! the level acceleration and its snap c times the level jerk (`position.rs`), so the reference's
+//! rates and angular acceleration are those of the attitude that leans into the drag. That is
+//! the flatness of a multirotor with rotor drag of Faessler, Franchi and Scaramuzza (2018), for
+//! drag the same across both axes of the discs and none along the thrust, taken at hover and
+//! level: `position.rs` says what that leaves out.
 mod node;
 
 pub use node::{FlatnessNode, FlatnessPorts};
 
 use crate::PidGains;
-use crate::position::{self, Body, Position, check_trajectory};
+use crate::position::{self, Body, Position, against_drag, check_trajectory};
 use glam::{DMat3, DQuat, DVec3};
 use serde::{Deserialize, Serialize};
 use std::f64::consts::FRAC_PI_2;
@@ -73,6 +81,9 @@ pub struct FlatnessSettings {
     /// The least lift asked for, upward, in g, of the vehicle's weight: its least thrust over its
     /// weight. More than 0, and no more than 1.
     pub min_lift: f64,
+    /// Seconds a metre: the rotors' drag is their thrust times this times the speed across their
+    /// discs, as the multirotor model's `induced_drag` is. 0 feeds no drag forward.
+    pub induced_drag: f64,
     /// Radians: the most the corrected force may lean from upright, from more than 0 to less than
     /// π/2: the vehicle is kept upright. None is no limit, for a vehicle meant to turn over,
     /// which is flown as told.
@@ -94,6 +105,7 @@ impl Default for FlatnessSettings {
             descent_window: 3.0,
             min_lift: 0.4 / 0.65,
             max_tilt: Some(25f64.to_radians()),
+            induced_drag: 0.0,
             timeout: 0.5,
         }
     }
@@ -110,6 +122,9 @@ impl FlatnessSettings {
             && !(tilt > 0.0 && tilt < FRAC_PI_2)
         {
             return Err(format!("max_tilt is {tilt} rad: it must be more than 0 and less than π/2, or null"));
+        }
+        if !(self.induced_drag.is_finite() && self.induced_drag >= 0.0) {
+            return Err(format!("induced_drag is {} s/m: it must be 0 or more", self.induced_drag));
         }
         if !(self.timeout.is_finite() && self.timeout >= 0.0) {
             return Err(format!("timeout is {} s: it must be 0 or more", self.timeout));
@@ -233,8 +248,9 @@ impl FlatnessFollower {
         if !(dt.is_finite() && dt > 0.0) {
             return Err(format!("dt is {dt} s: it must be more than 0"));
         }
-        let FlatnessSettings { mass, gravity, min_lift, max_tilt, .. } = self.settings;
+        let FlatnessSettings { mass, gravity, min_lift, max_tilt, induced_drag, .. } = self.settings;
         check_trajectory(trajectory)?;
+        let trajectory = &against_drag(trajectory, induced_drag, gravity);
         // The force per unit of mass the thrust is to make, along the body's down axis: its z is
         // how much of it is upward.
         let asked = gravity * DVec3::Z - DVec3::from_array(trajectory.acceleration);

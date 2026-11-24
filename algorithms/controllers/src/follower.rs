@@ -13,12 +13,16 @@
 //! damped by how far its rate is from the trajectory's, plus that rate, is how fast the heading
 //! is to turn, which becomes a yaw rate about the body's own down. It sends the cascade the mode
 //! `ATTITUDE_YAW_RATE_THRUST`.
+//!
+//! With `induced_drag`, the rotors' drag is fed forward: the acceleration to make has c·v more
+//! along the trajectory's level velocity, c = `induced_drag`·g, and its jerk c times the level
+//! acceleration (`position.rs`).
 mod node;
 
 pub use node::{FollowerNode, FollowerPorts};
 
 use crate::cascade::nearest;
-use crate::position::{self, Body, Position, check_trajectory};
+use crate::position::{self, Body, Position, against_drag, check_trajectory};
 use crate::{Pid, PidGains};
 use glam::{DMat3, DQuat, DVec3};
 use serde::{Deserialize, Serialize};
@@ -42,6 +46,9 @@ pub struct FollowerSettings {
     pub descent_window: f64,
     /// The least of the thrust that is asked for upward, in g: more than 0, and no more than 1.
     pub min_lift: f64,
+    /// Seconds a metre: the rotors' drag is their thrust times this times the speed across their
+    /// discs, as the multirotor model's `induced_drag` is. 0 feeds no drag forward.
+    pub induced_drag: f64,
     /// Seconds a trajectory is followed for, in the time of the motions it answers, unless a
     /// newer one comes. 0 follows it until a newer one comes.
     pub timeout: f64,
@@ -60,6 +67,7 @@ impl Default for FollowerSettings {
             yaw: PidGains { kp: 2.0, ki: 0.0, kd: 1.0, tau: 0.05, min: Some(-most), max: Some(most) },
             descent_window: 3.0,
             min_lift: 0.4,
+            induced_drag: 0.0,
             timeout: 0.5,
         }
     }
@@ -72,6 +80,9 @@ impl FollowerSettings {
         self.yaw.check().map_err(|problem| format!("yaw: {problem}"))?;
         if !(self.min_lift > 0.0 && self.min_lift <= 1.0) {
             return Err(format!("min_lift is {} g: it must be more than 0 and no more than 1", self.min_lift));
+        }
+        if !(self.induced_drag.is_finite() && self.induced_drag >= 0.0) {
+            return Err(format!("induced_drag is {} s/m: it must be 0 or more", self.induced_drag));
         }
         if !(self.timeout.is_finite() && self.timeout >= 0.0) {
             return Err(format!("timeout is {} s: it must be 0 or more", self.timeout));
@@ -115,6 +126,7 @@ impl Follower {
             return Err(format!("dt is {dt} s: it must be more than 0"));
         }
         check_trajectory(trajectory)?;
+        let trajectory = &against_drag(trajectory, self.settings.induced_drag, self.settings.gravity);
         let body = Body::new(motion)?;
         let DMat3 { x_axis: front, y_axis: right, z_axis: down } = DMat3::from_quat(body.attitude);
         let level = front.x.hypot(front.y);
@@ -136,8 +148,8 @@ impl Follower {
             next.yaw.step(nearest(trajectory.yaw, heading), heading, rate_error, dt)? + trajectory.yaw_rate;
 
         // What the thrust is to make per unit of mass, with at least `min_lift` of it upward, and
-        // how fast that changes: as the trajectory's acceleration does, but not upward while it is
-        // held there.
+        // how fast that changes: as the trajectory's acceleration does, with the drag's change fed
+        // forward, but not upward while it is held there.
         let FollowerSettings { mass, gravity, min_lift, .. } = self.settings;
         let mut force = acceleration - gravity * DVec3::Z;
         let mut force_rate = DVec3::from_array(trajectory.jerk);
