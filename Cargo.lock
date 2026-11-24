@@ -7416,6 +7416,7 @@ dependencies = [
 name = "triq-stack-stereo-rig"
 version = "0.1.0"
 dependencies = [
+ "bevy",
  "serde_json",
  "triq",
  "triq-algorithm-stereo-depth",
