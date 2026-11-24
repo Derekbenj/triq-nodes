@@ -12,9 +12,13 @@
 //! across) ask for an acceleration, c times the reference's velocity included, which the vehicle
 //! makes through that lag, held back by c times its own velocity and by its body's drag,
 //! 0.0144 m/s² per (m/s)². Integrated along a quintic leg at the default limits, 3 m/s and
-//! 2.5 m/s², it falls behind by at most 0.303 m, along a leg of 4.5 to 5.1 m, the square's: a
-//! shorter leg asks for less, and a longer one has less jerk at its ends (0.25 m at 2 m, 0.21 m at
-//! 8 m, 0.075 m at 20 m). Each node hearing a step late at 100 Hz is 10 ms more of lag: 0.327 m.
+//! 2.5 m/s², it is at most 0.303 m from its reference, along a leg of 4.5 to 5.1 m, the square's:
+//! a shorter leg asks for less, and a longer one has less jerk at its ends (0.25 m at 2 m, 0.21 m
+//! at 8 m, 0.075 m at 20 m and 0.074 m at 30 m). That is not behind it: lagging as it speeds up,
+//! it falls 0.27 m behind, its loops ask for more to catch up, and it goes faster than its
+//! reference, 3.13 m/s where that peaks at 2.79; then it brakes 0.18 s late, and is 0.30 m past
+//! its reference, and its waypoint, as the leg ends. A step more of lag, of each node or of the
+//! estimate, is 2.5 ms at 400 Hz and 10 ms at 100 Hz: 0.309 m and 0.327 m; two at 100 Hz, 0.352 m.
 //! With nothing fed forward the same system falls 0.566 m behind the 5.10 m leg, 1.03 m behind
 //! one of 20 m, and both are what is flown.
 //!
@@ -27,18 +31,34 @@ use plain::{Delivery, FAULTS, Fault, Flight, Told, fly};
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 use triq_algorithm_path_managers::Action;
 use triq_algorithm_path_planners::WaypointSettings;
+use triq_message_types::Wrench;
 use triq_message_types::phases::{
     FLYING, HOLDING, LANDED, LANDING, RETURNING, TAKEOFF_HOLDING, TAKING_OFF, name as phase_name,
 };
+use triq_models::multirotor::{self, allocation::Allocation, rotor};
 
 const RATE: f64 = 400.0;
 
 /// Within this of where it stays, by the end of each stay: the brief's 5 cm.
 const HELD: f64 = 0.05;
 
-/// The farthest from the reference over any flight here, at either rate and either delivery:
-/// the linear system's 0.303 m, and 0.327 m at 100 Hz a step late.
+/// The farthest from the reference over any flight here, at either rate and with a step more of
+/// lag: the linear system's 0.303 m, 0.309 m and 0.327 m.
 const OFF: f64 = 0.35;
+
+/// The same at 100 Hz with each node and the estimate a step late: the linear system's 0.352 m.
+const TWO_STEPS_OFF: f64 = 0.37;
+
+/// The farthest from the reference along a leg of 30 m: the linear system's 0.074 m. Fed 0.8 of
+/// the drag it is 0.26 m, and fed 1.2 of it 0.14 m.
+const LONG_OFF: f64 = 0.1;
+
+/// The most the body tilts: the cascade's 25° of roll and of pitch, to which the follower's
+/// loops are held. Further, the cascade clips what it is asked, and the path is not flown as asked.
+const TILT: f64 = 25.0;
+
+/// The most torque the cascade gives about each of the body's axes, in newton metres.
+const TORQUE: f64 = 10.0;
 
 fn waypoint(position: [f64; 3], yaw: f64, hold_seconds: f64) -> WaypointSettings {
     WaypointSettings { position, yaw, hold_seconds, ..WaypointSettings::default() }
@@ -174,8 +194,10 @@ fn turned_off(heading: f64, yaw: f64) -> f64 {
 }
 
 /// What every flight promises: the phases it was told to go through, no farther than `bound`
-/// from its reference, each stay reached within 5 cm by its end, and nothing refused.
+/// from its reference, each stay reached within 5 cm by its end, nothing refused, and no limit
+/// reached (`within_limits`).
 fn kept(flight: &Flight, expected: &[(u32, i32)], bound: f64) -> Result<(), String> {
+    within_limits(flight)?;
     let seen = phases(flight);
     if seen != expected {
         return Err(format!("its phases were {:?}, not {:?}", named(&seen), named(expected)));
@@ -190,6 +212,51 @@ fn kept(flight: &Flight, expected: &[(u32, i32)], bound: f64) -> Result<(), Stri
     match flight.refused.first() {
         Some(refused) => Err(format!("a node refused: {refused}")),
         None => Ok(()),
+    }
+}
+
+/// Whether the body tilted less than `TILT`, and its rotors made every wrench the cascade sent as
+/// it was asked (`made_as_asked`), with no torque at the cascade's limit.
+fn within_limits(flight: &Flight) -> Result<(), String> {
+    let model = triq_stack_quadcopter::Quadcopter::default().body.model;
+    let allocation = Allocation::new(&model)?;
+    for moment in &flight.moments {
+        let tilt = (moment.body.attitude * DVec3::Z).z.clamp(-1.0, 1.0).acos().to_degrees();
+        if tilt >= TILT {
+            return Err(format!("it tilted {tilt:.2}° at {} s", moment.time));
+        }
+        let Some(wrench) = moment.wrench else { continue };
+        if wrench.torque.iter().any(|torque| torque.abs() >= TORQUE) {
+            return Err(format!("the cascade asked for {:?} N m at {} s", wrench.torque, moment.time));
+        }
+        made_as_asked(&model, &allocation, &wrench).map_err(|why| format!("at {} s, {why}", moment.time))?;
+    }
+    Ok(())
+}
+
+/// Whether the rotors of `model` make `wrench` as it is asked: `allocation` shares it out with
+/// every rotor strictly between none of its thrust and all of it, and what they make, each at
+/// the speed of its share, is the thrust and the torque asked. So nothing was clipped, and the
+/// allocation did not raise the thrust to make a torque.
+fn made_as_asked(model: &multirotor::Settings, allocation: &Allocation, wrench: &Wrench) -> Result<(), String> {
+    let asked =
+        triq_models::Wrench { force: DVec3::from_array(wrench.force), torque: DVec3::from_array(wrench.torque) };
+    let thrusts = allocation.thrusts(&vec![0.0; model.rotors.len()], Some(&asked));
+    let most = model.thrust_constant * model.top_speed.powi(2);
+    if !thrusts.iter().all(|thrust| 0.0 < *thrust && *thrust < most) {
+        return Err(format!("the rotors' shares of {wrench:?} are {thrusts:?} N, not all within 0 to {most:.1}"));
+    }
+    let mut made = triq_models::Wrench::default();
+    for (rotor, thrust) in model.rotors.iter().zip(&thrusts) {
+        let speed = (thrust / model.thrust_constant).sqrt();
+        let pushed = rotor::wrench(rotor, speed, model.thrust_constant, model.torque_constant);
+        (made.force, made.torque) = (made.force + pushed.force, made.torque + pushed.torque);
+    }
+    let close = |made: DVec3, asked: DVec3| (made - asked).length() <= 1e-9 * (1.0 + asked.length());
+    if close(made.force, asked.force) && close(made.torque, asked.torque) {
+        Ok(())
+    } else {
+        Err(format!("the rotors make {made:?} of {asked:?}"))
     }
 }
 
@@ -215,7 +282,7 @@ fn measured(flight: &Flight) {
 
 #[test]
 fn standing_with_no_mission_nothing_is_sent_and_its_rotors_are_still() {
-    let flight = fly(RATE, Delivery::OnTime, None, 10.0, |_, _| None);
+    let flight = fly(RATE, Delivery::ON_TIME, None, 10.0, |_, _| None);
     let start = flight.moments[0].body;
     assert_eq!(start.position, DVec3::new(0.0, 0.0, -0.1), "its centre rests half its height up");
     for moment in &flight.moments {
@@ -231,8 +298,8 @@ fn standing_with_no_mission_nothing_is_sent_and_its_rotors_are_still() {
 fn given_a_square_it_takes_off_flies_it_and_holds_at_each_corner() {
     // From the ground it climbs 1.9 m to 2 m up at 0.5 m/s in 7.125 s, holds 1 s, and flies
     // the corners, each leg 3.40 s but the first, 3.43 s: the last hold begins at 37.75 s.
-    flown_and_faulted(|fault| square_flight(RATE, Delivery::OnTime, fault), |flight| kept(flight, &SQUARE, OFF));
-    let flight = square_flight(RATE, Delivery::OnTime, None);
+    flown_and_faulted(|fault| square_flight(RATE, Delivery::ON_TIME, fault), |flight| kept(flight, &SQUARE, OFF));
+    let flight = square_flight(RATE, Delivery::ON_TIME, None);
     let stays = stays(&flight);
     let last = stays.last().expect("it stays at the last corner");
     assert!((last.from - 37.75).abs() < 0.01, "{last:?}");
@@ -248,19 +315,23 @@ fn told_to_land_it_comes_down_and_lands_and_the_stack_goes_quiet_and_its_rotors_
     // the leg passes where s = 2.9/3.5 = 0.8286, at u = 0.6938 of its time, going
     // 30u²(1 - u)²·3.5/16.41 = 0.2889 m/s. It reaches the ground, where s = 3/3.5, 0.361 s later,
     // and the body has been still since it touched down: a second after that it has landed.
-    let landing = |fault| {
+    //
+    // With the estimate a step late, as from an estimator, it may touch again, at a fraction of a
+    // millimetre a second: what is promised is the first touch, and that it is at rest after.
+    let estimated = Delivery { estimate_a_step_late: true, ..Delivery::ON_TIME };
+    let landing = |delivery: Delivery, fault| {
         let told = script(vec![
             cue(None, 1.0, Told::Mission(square())),
             cue(Some((HOLDING, 3)), 5.0, Told::Action(Action::Land)),
         ]);
-        fly(RATE, Delivery::OnTime, fault, 70.0, told)
+        fly(RATE, delivery, fault, 70.0, told)
     };
     let dt = 1.0 / RATE;
     let check = |flight: &Flight| -> Result<(), String> {
         let expected: Vec<(u32, i32)> = SQUARE.iter().copied().chain([(LANDING, -1), (LANDED, -1)]).collect();
         kept(flight, &expected, OFF)?;
-        let [(touched, speed)] = flight.touchdowns[..] else {
-            return Err(format!("it touched down {:?}, not once", flight.touchdowns));
+        let Some(&(touched, speed)) = flight.touchdowns.first() else {
+            return Err("it never touched down".into());
         };
         if (speed - 0.2889).abs() > 0.01 {
             return Err(format!("it touched down at {speed:.4} m/s, not at the 0.2889 its reference goes there"));
@@ -272,6 +343,7 @@ fn told_to_land_it_comes_down_and_lands_and_the_stack_goes_quiet_and_its_rotors_
         }
         // The follower follows its last trajectory for its 0.5 s, and the cascade its last command for
         // its 0.5 s more; the body acts on the last wrench for its 0.25 s and then lets its rotors go.
+        // A step late, each is a step later.
         let last = |sent: fn(&plain::Moment) -> bool| flight.moments.iter().rev().find(|m| sent(m)).map(|m| m.time);
         let quiet = [
             ("trajectory", last(|m| m.trajectory.is_some()), landed),
@@ -279,7 +351,7 @@ fn told_to_land_it_comes_down_and_lands_and_the_stack_goes_quiet_and_its_rotors_
             ("wrench", last(|m| m.wrench.is_some()), landed + 1.0),
         ];
         for (what, sent, when) in quiet {
-            if !sent.is_some_and(|sent| (sent - when).abs() <= 1.5 * dt) {
+            if !sent.is_some_and(|sent| (sent - when).abs() <= 2.5 * dt) {
                 return Err(format!("its last {what} was at {sent:?} s, not at {when} s"));
             }
         }
@@ -297,7 +369,8 @@ fn told_to_land_it_comes_down_and_lands_and_the_stack_goes_quiet_and_its_rotors_
         }
         Ok(())
     };
-    flown_and_faulted(landing, check);
+    flown_and_faulted(|fault| landing(Delivery::ON_TIME, fault), check);
+    flown_and_faulted(|fault| landing(estimated, fault), check);
 }
 
 #[test]
@@ -313,7 +386,7 @@ fn told_to_return_in_mid_leg_it_turns_for_home_then_holds_where_it_is_told_and_g
             cue(Some((RETURNING, -1)), 3.5, Told::Action(Action::Hold)),
             cue(Some((HOLDING, -1)), 8.0, Told::Action(Action::GoOn)),
         ]);
-        fly(RATE, Delivery::OnTime, fault, 70.0, told)
+        fly(RATE, Delivery::ON_TIME, fault, 70.0, told)
     };
     let expected = [&SQUARE[..5], &[(RETURNING, -1), (HOLDING, -1), (FLYING, 1), (HOLDING, 1)], &SQUARE[6..]].concat();
     let check = |flight: &Flight| -> Result<(), String> {
@@ -352,7 +425,7 @@ fn a_second_mission_given_in_flight_is_flown_in_place_of_the_first() {
             cue(None, 1.0, Told::Mission(square())),
             cue(Some((FLYING, 1)), 0.5, Told::Mission(new.clone())),
         ]);
-        fly(RATE, Delivery::OnTime, fault, 80.0, told)
+        fly(RATE, Delivery::ON_TIME, fault, 80.0, told)
     };
     let expected = [&SQUARE[..5], &[(FLYING, 0), (HOLDING, 0), (FLYING, 1), (HOLDING, 1)]].concat();
     let check = |flight: &Flight| -> Result<(), String> {
@@ -375,25 +448,36 @@ fn after_a_long_leg_at_the_default_speed_it_holds_within_5_cm_of_its_waypoint() 
     // follower falls behind by up to c·3/kp = 0.98 m, and its integral, 0.01 per m s, learns what
     // it falls behind: at rest it stands past the waypoint by what it learned over kp, 6.2 cm 6 s
     // into its hold when tried, and lets it go only at ki/kp, 1/150 s. Fed the drag forward, it
-    // never falls far enough behind to learn it.
+    // never falls far enough behind to learn it; fed too little or too much, it is off the whole
+    // way, by what is not fed over kp.
     let long = |fault| {
         let told = script(vec![cue(None, 1.0, Told::Mission(vec![waypoint([30.0, 0.0, -3.0], 0.0, 6.0)]))]);
-        fly(RATE, Delivery::OnTime, fault, 36.0, told)
+        fly(RATE, Delivery::ON_TIME, fault, 36.0, told)
     };
-    flown_and_faulted(long, |flight| kept(flight, &SQUARE[..4], OFF));
+    flown_and_faulted(long, |flight| kept(flight, &SQUARE[..4], LONG_OFF));
 }
 
 #[test]
-fn the_square_flown_at_100_hz_or_with_each_node_a_step_late_keeps_the_same_bounds() {
-    for (rate_hz, delivery) in [(100.0, Delivery::OnTime), (RATE, Delivery::Late), (100.0, Delivery::Late)] {
+fn the_square_flown_at_100_hz_with_each_node_or_the_estimate_a_step_late_keeps_its_bounds() {
+    let late = |nodes_a_step_late, estimate_a_step_late| Delivery { nodes_a_step_late, estimate_a_step_late };
+    let flights = [
+        (100.0, Delivery::ON_TIME, OFF),
+        (RATE, Delivery::OVER_TRIQ, OFF),
+        (100.0, Delivery::OVER_TRIQ, OFF),
+        (RATE, late(false, true), OFF),
+        (100.0, late(false, true), OFF),
+        (RATE, late(true, true), OFF),
+        (100.0, late(true, true), TWO_STEPS_OFF),
+    ];
+    for (rate_hz, delivery, bound) in flights {
         let flight = square_flight(rate_hz, delivery, None);
-        if let Err(broken) = kept(&flight, &SQUARE, OFF) {
+        if let Err(broken) = kept(&flight, &SQUARE, bound) {
             panic!("at {rate_hz} Hz, {delivery:?}: {broken}");
         }
         measured(&flight);
         for fault in FAULTS {
             let faulted = square_flight(rate_hz, delivery, Some(fault));
-            assert!(kept(&faulted, &SQUARE, OFF).is_err(), "at {rate_hz} Hz, {delivery:?}, {fault:?}");
+            assert!(kept(&faulted, &SQUARE, bound).is_err(), "at {rate_hz} Hz, {delivery:?}, {fault:?}");
         }
     }
 }

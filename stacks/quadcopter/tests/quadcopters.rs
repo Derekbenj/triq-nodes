@@ -9,7 +9,7 @@ mod bench;
 use bench::*;
 use serde_json::json;
 use triq_message_types::phases::{HOLDING, LANDED};
-use triq_stack_quadcopter::{MEMBERS, runtime};
+use triq_stack_quadcopter::{Quadcopter, runtime};
 
 /// Within this of where it holds: the flights' 5 cm.
 const HELD: f64 = 0.05;
@@ -79,12 +79,14 @@ fn one_told_to_land_comes_down_on_the_ground_and_its_stack_goes_quiet() -> triq:
     // Its centre rests 0.1 m up, which its reference passes where s = 1.9/2.5 of its quintic, at
     // u = 0.647 of its time, going 30u²(1 - u)²·2.5/11.72 = 0.334 m/s: on rapier's ground as in
     // the plain flights, it is stopped there within a step.
-    let touchdowns = &test.heard.touchdowns["alpha"];
-    assert!(matches!(touchdowns[..], [(_, speed)] if (speed - 0.334).abs() < 0.02), "{touchdowns:?}");
+    let Some(&(_, speed)) = test.heard.touchdowns.get("alpha").and_then(|touchdowns| touchdowns.first()) else {
+        panic!("it was never heard coming within 1 mm of resting from 2 mm above: {:?}", test.heard.state["alpha"]);
+    };
+    assert!((speed - 0.334).abs() < 0.02, "it touched down at {speed} m/s: {:?}", test.heard.touchdowns);
     // The follower follows its last trajectory for its 0.5 s, and the cascade the last command
     // for its 0.5 s more; over triq each hears a step late.
     let quiet = test.heard.wrench["alpha"] - landed;
-    println!("it touched down at {touchdowns:?}, and its last wrench was {quiet} s after it landed");
+    println!("it touched down {:?}, and its last wrench was {quiet} s after it landed", test.heard.touchdowns);
     assert!((quiet - 1.0).abs() < 0.1, "its last wrench was {quiet} s after it landed");
     let body = test.heard.state["alpha"];
     let speed = body.velocity.iter().map(|along| along * along).sum::<f64>().sqrt();
@@ -102,13 +104,14 @@ fn one_removed_is_gone_from_the_world_and_its_nodes_are_gone() -> triq::Result {
     test.step()?;
     assert!(test.heard.listed("alpha.body").is_some() && test.heard.listed("bravo.body").is_some());
     // triq removes a node at a time: a quadcopter is removed by removing each of its nodes.
-    for member in MEMBERS {
-        runtime.remove(&format!("bravo.{member}"))?;
+    let members = Quadcopter::default().on_truth()?.nodes;
+    for member in &members {
+        runtime.remove(&format!("bravo.{}", member.name))?;
     }
     test.step()?;
     assert_eq!(named(&runtime, "bravo."), Vec::<String>::new());
     assert!(test.heard.listed("bravo.body").is_none(), "{:?}", test.heard.bodies);
     assert!(test.heard.listed("alpha.body").is_some(), "{:?}", test.heard.bodies);
-    assert_eq!(named(&runtime, "alpha.").len(), MEMBERS.len());
+    assert_eq!(named(&runtime, "alpha.").len(), members.len());
     Ok(())
 }

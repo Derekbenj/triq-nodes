@@ -44,11 +44,14 @@ pub struct Heard {
     /// Each manager's newest navigation, and the phases it went through, with their waypoints.
     pub navigation: BTreeMap<String, Navigation>,
     pub phases: BTreeMap<String, Vec<(u32, i32)>>,
-    /// When each body touched down, and how fast it was going down as it came: when its centre
-    /// was last 2 mm or more above where it rests, two steps or more before it touched at the
-    /// speeds of a landing. rapier stops it within the step it touches in, or over two.
+    /// When each body touched down, and how fast it was going down as it came. It has touched
+    /// down when its centre comes within a millimetre of where it rests, from 2 mm or more above
+    /// it, and was going down as fast as it was when it was last 2 mm or more above it: two steps
+    /// or more before it touched, at the speeds of a landing. rapier stops a body within the step
+    /// it touches in, or over two, so its speed is no sign of having touched.
     pub touchdowns: BTreeMap<String, Vec<(f64, f64)>>,
-    sinking: BTreeMap<String, f64>,
+    /// For each body 2 mm or more above where it rests, how fast it was going down then.
+    aloft: BTreeMap<String, f64>,
     pub bodies: Vec<wire::Body>,
 }
 
@@ -62,10 +65,16 @@ pub struct Test<'r> {
     answering: BTreeSet<String>,
 }
 
-/// The quadcopter a sample came from: `runtime/alpha.cascade/wrench` is from `alpha`.
+/// The quadcopter a sample came from: `runtime/alpha.cascade/wrench` is from `alpha`, and
+/// `runtime/d.e.cascade/wrench` from `d.e`.
 fn quadcopter(source: &str) -> String {
     let node = source.split('/').nth(1).unwrap_or_default();
-    node.split('.').next().unwrap_or_default().to_owned()
+    node.rsplit_once('.').map_or(node, |(quadcopter, _)| quadcopter).to_owned()
+}
+
+/// How far below the world's origin a quadcopter's centre rests on the ground: half its height.
+fn resting() -> f64 {
+    -triq_stack_quadcopter::Quadcopter::default().body.model.size[2] / 2.0
 }
 
 impl<'r> Test<'r> {
@@ -139,18 +148,15 @@ impl<'r> Test<'r> {
 
     /// Take everything the bench has heard since the last time.
     fn listen(&mut self) -> triq::Result {
-        let heard = &mut self.heard;
+        let (heard, resting) = (&mut self.heard, resting());
         while let Some(state) = self.bench.state.recv()? {
             let name = quadcopter(state.source());
-            if state.position[2] < -0.102 {
-                heard.sinking.insert(name.clone(), state.velocity[2]);
-            }
-            if let Some(last) = heard.state.get(&name)
-                && last.velocity[2] > 0.05
-                && state.velocity[2] < 0.02
-                && state.position[2] > -0.15
+            let down = state.position[2];
+            if down <= resting - 0.002 {
+                heard.aloft.insert(name.clone(), state.velocity[2]);
+            } else if down >= resting - 0.001
+                && let Some(sinking) = heard.aloft.remove(&name)
             {
-                let sinking = heard.sinking.get(&name).copied().unwrap_or(f64::NAN);
                 heard.touchdowns.entry(name.clone()).or_default().push((state.time, sinking));
             }
             heard.first.entry(name.clone()).or_insert(*state);

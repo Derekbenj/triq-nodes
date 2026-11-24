@@ -17,17 +17,25 @@ use triq_models::multirotor::{self, Command, State};
 use triq_models::{Actuation, Motion, rigid};
 use triq_stack_quadcopter::Quadcopter;
 
-/// How what one node sends reaches the next.
+/// How what is sent reaches whoever hears it.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub enum Delivery {
-    /// Each node hears what was sent for an estimate before it answers that estimate.
-    OnTime,
-    /// Each node hears what was sent for an estimate only after it has answered it, and so
-    /// answers each estimate with what was sent for the one before. Over triq the body's state
-    /// reaches the manager, the follower and the cascade at once, and each answers it at once:
-    /// the follower with the trajectory worked out from the state before, and the cascade with
-    /// the command worked out from the state before.
-    Late,
+pub struct Delivery {
+    /// Each node hears what the node before it sent for an estimate only after it has answered
+    /// that estimate itself, and so answers each with what was sent for the one before. Over triq
+    /// the body's state reaches the manager, the follower and the cascade at once, and each
+    /// answers it at once: the follower with the trajectory worked out from the state before, and
+    /// the cascade with the command worked out from the state before.
+    pub nodes_a_step_late: bool,
+    /// Every node hears the body's motion of the step before, with its time: as from an
+    /// estimator a step behind the body.
+    pub estimate_a_step_late: bool,
+}
+
+impl Delivery {
+    /// Each node hears what it hears as soon as it is sent.
+    pub const ON_TIME: Self = Self { nodes_a_step_late: false, estimate_a_step_late: false };
+    /// Each node hears the others a step late, as over triq.
+    pub const OVER_TRIQ: Self = Self { nodes_a_step_late: true, estimate_a_step_late: false };
 }
 
 /// A way of putting the stack together wrongly that every flight must catch.
@@ -51,7 +59,7 @@ pub enum Told {
     Action(Action),
 }
 
-/// One step of a flight: the body as the estimate had it, and what each node sent for it.
+/// One step of a flight: the body then, and what each node sent for the estimate it heard then.
 pub struct Moment {
     pub time: f64,
     pub body: Motion,
@@ -89,6 +97,7 @@ pub fn fly(
     let mut flight = Flight { moments: Vec::new(), touchdowns: Vec::new(), refused: Vec::new() };
     let steps = (seconds * rate_hz).round() as u64;
     let second = rate_hz.round() as u64;
+    let mut before = None;
     for step in 0..steps {
         let time = step as f64 * dt;
         match told(&flight, time) {
@@ -100,8 +109,10 @@ pub fn fly(
         if step % second == 0 {
             stack.send_mission(&mut flight.refused);
         }
-        let estimate = body.estimate(time);
-        let moment = stack.answer(&estimate, body.motion, &mut flight.refused);
+        let now = body.estimate(time);
+        let estimate = if delivery.estimate_a_step_late { before.unwrap_or(now) } else { now };
+        before = Some(now);
+        let moment = stack.answer(&estimate, time, body.motion, &mut flight.refused);
         let (wrench, rotors) = (moment.wrench, body.state.speeds.clone());
         flight.moments.push(Moment { rotors, ..moment });
         if let Some(speed) = body.step(wrench) {
@@ -111,7 +122,8 @@ pub fn fly(
     flight
 }
 
-/// The reference multirotor, which starts standing still on the ground with its rotors still.
+/// The reference multirotor, which starts still, with its rotors still, where its settings say:
+/// on the ground, if they put it lower than it rests there.
 struct Body {
     model: multirotor::Settings,
     state: State,
@@ -134,10 +146,10 @@ impl Body {
         let model = settings.model.clone();
         let blueprint = multirotor::blueprint(&model).expect("the reference multirotor is a body");
         let half = DVec3::from_array(model.size) / 2.0;
-        let [north, east, _] = settings.position;
+        let [north, east, down] = settings.position;
         let attitude = DQuat::from_rotation_z(settings.yaw);
         let motion = Motion {
-            position: DVec3::new(north, east, -half.z),
+            position: DVec3::new(north, east, down.min(-half.z)),
             attitude,
             specific_force: attitude.inverse() * DVec3::new(0.0, 0.0, -GRAVITY),
             ..Motion::default()
@@ -272,8 +284,8 @@ impl Stack {
         }
     }
 
-    /// What each node sends for `estimate`, of the body moving as `body` says.
-    fn answer(&mut self, estimate: &wire::Motion, body: Motion, refused: &mut Vec<String>) -> Moment {
+    /// What each node sends for `estimate`, heard at `time`, when the body moves as `body` says.
+    fn answer(&mut self, estimate: &wire::Motion, time: f64, body: Motion, refused: &mut Vec<String>) -> Moment {
         let (trajectory, navigation) = match self.route.step(estimate) {
             Ok(Some((trajectory, navigation))) => (Some(trajectory), Some(navigation)),
             Ok(None) => (None, None),
@@ -282,10 +294,8 @@ impl Stack {
                 (None, None)
             }
         };
-        let heard = match self.delivery {
-            Delivery::OnTime => trajectory,
-            Delivery::Late => std::mem::replace(&mut self.sent.0, trajectory),
-        };
+        let heard =
+            if self.delivery.nodes_a_step_late { std::mem::replace(&mut self.sent.0, trajectory) } else { trajectory };
         if let Some(heard) = heard {
             self.trajectory.hear(self.fault.map_or(heard, |fault| fault.on_trajectory(heard)));
         }
@@ -297,10 +307,8 @@ impl Stack {
             refused.push(format!("follower: {problem}"));
             None
         });
-        let heard = match self.delivery {
-            Delivery::OnTime => command,
-            Delivery::Late => std::mem::replace(&mut self.sent.1, command),
-        };
+        let heard =
+            if self.delivery.nodes_a_step_late { std::mem::replace(&mut self.sent.1, command) } else { command };
         if let Some(heard) = heard {
             self.command.hear(heard);
         }
@@ -313,7 +321,7 @@ impl Stack {
             None
         });
         let wrench = wrench.map(|wrench| self.fault.map_or(wrench, |fault| fault.on_wrench(wrench)));
-        Moment { time: estimate.time, body, trajectory, navigation, command, wrench, rotors: Vec::new() }
+        Moment { time, body, trajectory, navigation, command, wrench, rotors: Vec::new() }
     }
 }
 
