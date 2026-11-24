@@ -56,6 +56,15 @@ pub fn rotation(angles: &Vector3<f64>) -> Matrix3<f64> {
     z.turn * y.turn * x.turn
 }
 
+/// The roll, pitch and yaw of a turn from the body's axes to the world's: the inverse of
+/// [`rotation`], from where the turn puts the body's axes. Its front is turned by yaw and pitch
+/// to (cos ψ cos θ, sin ψ cos θ, −sin θ), and its right and down have sin φ cos θ and cos φ cos θ
+/// of the world's down.
+pub fn angles(turn: &Matrix3<f64>) -> Vector3<f64> {
+    let (front, right, down) = (turn.column(0), turn.column(1), turn.column(2));
+    Vector3::new(right.z.atan2(down.z), (-front.z).atan2(front.x.hypot(front.y)), front.y.atan2(front.x))
+}
+
 /// How R changes with roll, with pitch and with yaw: each elementary turn in R differentiated
 /// in its own angle.
 pub fn rotation_derivatives(angles: &Vector3<f64>) -> [Matrix3<f64>; 3] {

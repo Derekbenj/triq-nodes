@@ -2,17 +2,23 @@
 //! barometer's anchor it starts from.
 //!
 //! The vehicle may be moving when it starts. Where it is and how it moves come from the newest
-//! fix, carried to the start's time by the fix's velocity; its tilt from the mean specific force,
-//! which is right only if it is not accelerating; its heading from the mean field levelled with
-//! that tilt; and its gyroscope's bias is taken to be zero, since a gyroscope's mean reading is its
-//! bias only if the vehicle is not turning. What no sensor says, the tilt's and the heading's own
+//! fix, carried to the start's time by the fix's velocity. Its attitude comes from two pairs of
+//! vectors, each known in the body's axes and in the world's: the specific force, which the
+//! accelerometer reads in the body and the fixes' change of velocity, less gravity, gives in the
+//! world; and the magnetic field, which the magnetometer reads and the earth's model gives. A
+//! vehicle that accelerates does not mislead it, as it would a tilt taken from the accelerometer
+//! alone. Its gyroscope's bias is taken to be zero, since a gyroscope's mean reading is its bias
+//! only if the vehicle is not turning. What no sensor says, the tilt's and the heading's own
 //! error and the bias, has a deviation of its own; what a sensor says has its sensor's.
 use crate::filter::Filter;
 use crate::measurements::{self, PressureAnchor};
-use crate::model::{ANGLES, Covariance, ImuReading, PITCH, ROLL, State, VELOCITY, rotation, rotation_derivatives};
+use crate::model::{
+    ANGLES, Covariance, GYRO_BIAS, ImuReading, PITCH, ROLL, State, VELOCITY, angles, euler_rates, rotation,
+    rotation_derivatives,
+};
 use crate::readings::Reading;
-use nalgebra::{Matrix3, Vector3};
-use triq_models::earth::{self, Origin, Place};
+use nalgebra::{Matrix3, Rotation3, Vector3};
+use triq_models::earth::{self, GRAVITY, Origin, Place};
 
 /// What a start needs, and how far what it starts from may be from the truth.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -22,6 +28,8 @@ pub struct StartSettings<'a> {
     pub pressure_readings: u32,
     /// Radians, positive east of north.
     pub declination: f64,
+    /// The earth's field at the origin, north, east and down, in tesla, turned to `declination`.
+    pub field: Vector3<f64>,
     /// The deviation of a fix's north and east, and of its altitude, in metres.
     pub gnss_position: f64,
     pub gnss_altitude: f64,
@@ -54,12 +62,16 @@ struct Fix {
     velocity: Vector3<f64>,
 }
 
-/// What an estimator gathers while it starts: the means of the IMU's, the barometer's and the
-/// magnetometer's readings and of the fixes' altitudes, and the newest fix.
+/// What an estimator gathers while it starts: the means of the barometer's readings and of the
+/// fixes' altitudes, the first fix and the newest, and the means of the IMU's and the
+/// magnetometer's readings since the first fix, over the same time as the fixes' change of
+/// velocity.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Starting {
+    first: Option<Fix>,
     readings: u32,
     specific_force: Vector3<f64>,
+    rates: Vector3<f64>,
     fixes: u32,
     altitude: f64,
     fix_times: f64,
@@ -78,8 +90,11 @@ pub struct Starting {
 
 impl Starting {
     pub fn imu(&mut self, reading: &ImuReading) {
-        self.readings += 1;
-        self.specific_force += reading.specific_force;
+        if self.first.is_some() {
+            self.readings += 1;
+            self.specific_force += reading.specific_force;
+            self.rates += reading.rates;
+        }
     }
 
     /// Add a reading to what it gathers. A fix that is no place from the origin, or is above the
@@ -95,7 +110,9 @@ impl Starting {
                 self.fix_times += fix.time;
                 self.climbing += fix.velocity[2];
                 let velocity = Vector3::from(fix.velocity);
-                self.newest = Some(Fix { time: fix.time, north: position.x, east: position.y, velocity });
+                let fix = Fix { time: fix.time, north: position.x, east: position.y, velocity };
+                self.first.get_or_insert(fix);
+                self.newest = Some(fix);
                 self.fresh = true;
             }
             Reading::Barometer(barometer) => {
@@ -103,18 +120,19 @@ impl Starting {
                 self.pressure += barometer.pressure;
                 self.pressure_times += barometer.time;
             }
-            Reading::Magnetometer(magnetometer) => {
+            Reading::Magnetometer(magnetometer) if self.first.is_some() => {
                 self.fields += 1;
                 self.field += Vector3::from(magnetometer.field);
             }
+            Reading::Magnetometer(_) => {}
         }
         Ok(())
     }
 
-    /// The start at the IMU reading of `time`, once there are an IMU reading, a field, enough
-    /// pressures and a fix since the last IMU reading. When there are, but they make no start,
-    /// why not: a field with nothing level gives no heading, and a pitch past the filter's limit
-    /// no filter.
+    /// The start at the IMU reading of `time`, once there are enough pressures, two fixes, the
+    /// newest since the last IMU reading, and an IMU reading and a field between them. When there
+    /// are, but they make no start, why not: a field along the specific force gives no heading,
+    /// and a pitch past the filter's limit no filter.
     ///
     /// - North and east are the newest fix's, carried to `time` by its velocity.
     /// - The barometer is anchored at its mean pressure, at the down of the fixes' mean altitude
@@ -122,8 +140,15 @@ impl Starting {
     ///   slope there. Down is that, carried on to `time`. A steady climb is carried right; a
     ///   vehicle still is carried by the mean of its fixes' noise.
     /// - The velocity is the fix's, turned into the body's axes.
-    /// - Roll and pitch are those that turn gravity into the mean specific force, the yaw is the
-    ///   compass's from the mean field with them, and the bias is zero.
+    /// - The attitude is the one that turns the mean specific force and the mean field since the
+    ///   first fix into the world's, by TRIAD (Black, 1964): the fixes' change of velocity over
+    ///   that time, less gravity, and the earth's field. The specific force is the more precise,
+    ///   and is matched exactly; the field gives the turn about it. That is the attitude at the
+    ///   middle of that time, as the means are; it is carried on to `time` by the gyroscope's
+    ///   mean. Still, the specific force is gravity's and this is the tilt that turns gravity into
+    ///   what the accelerometer reads, with the compass's heading; in a steady turn the means
+    ///   agree to the second order of the turn over that time.
+    /// - The bias is zero.
     ///
     /// Its covariance is that of the start's errors: each thing it was made from with its own
     /// deviation (north, east, down, the fix's velocity, the tilt, the heading's own error and
@@ -132,16 +157,22 @@ impl Starting {
     /// attitude's, as turning the fix's velocity says.
     pub fn found(&mut self, time: f64, settings: &StartSettings) -> Result<Option<Start>, String> {
         let fresh = std::mem::take(&mut self.fresh);
-        let ready = self.readings > 0 && self.fields > 0 && fresh;
-        let Some(fix) = self.newest.filter(|_| ready && self.pressures >= settings.pressure_readings) else {
+        let ready = fresh && self.readings > 0 && self.fields > 0 && self.pressures >= settings.pressure_readings;
+        let (Some(first), Some(fix)) = (self.first, self.newest) else {
             return Ok(None);
         };
-        let force = self.specific_force / f64::from(self.readings);
-        // Not accelerating, the accelerometer reads g·(sin θ, −sin φ cos θ, −cos φ cos θ).
-        let roll = (-force.y).atan2(-force.z);
-        let pitch = force.x.atan2(force.y.hypot(force.z));
+        if !ready || fix.time <= first.time {
+            return Ok(None);
+        }
+        let readings = f64::from(self.readings);
+        let body_force = self.specific_force / readings;
         let field = self.field / f64::from(self.fields);
-        let yaw = measurements::compass(&field, roll, pitch, settings.declination)?;
+        let world_force = (fix.velocity - first.velocity) / (fix.time - first.time) - Vector3::new(0.0, 0.0, GRAVITY);
+        let middle = triad((&body_force, &field), (&world_force, &settings.field))?;
+        let since_middle = time - (first.time + fix.time) / 2.0;
+        let turned = middle * Rotation3::from_scaled_axis(self.rates / readings * since_middle).matrix();
+        let attitude = angles(&turned);
+        let (roll, pitch, yaw) = (attitude.x, attitude.y, attitude.z);
         let velocity = fix.velocity;
         let fixes = f64::from(self.fixes);
         let (climbing, fixes_time) = (self.climbing / fixes, self.fix_times / fixes);
@@ -167,7 +198,7 @@ impl Starting {
             .into_iter()
             .chain([0.0; 3]),
         );
-        let covariance = self.covariance(&state, &field, time - fixes_time, settings)?;
+        let covariance = self.covariance(&state, &field, time - fixes_time, since_middle, settings)?;
         // The anchor's down is the start's, and its pressure the mean of so many noisy ones.
         let pressures = f64::from(self.pressures);
         let pressure_down = settings.barometer / (pressures.sqrt() * slope.abs());
@@ -179,12 +210,15 @@ impl Starting {
 
     /// The covariance of the start `state`, J·E·Jᵀ, for E the variances of the errors it is made
     /// of and J how the state follows each. Down's error is the fixes' mean altitude's and their
-    /// mean climb's carried over `carried` seconds: each fix's deviation over √n.
+    /// mean climb's carried over `carried` seconds: each fix's deviation over √n. The attitude was
+    /// carried over `turned` seconds by the gyroscope, bias and all: its error follows the bias's
+    /// as −S·`turned`.
     fn covariance(
         &self,
         state: &State,
         field: &Vector3<f64>,
         carried: f64,
+        turned: f64,
         settings: &StartSettings,
     ) -> Result<Covariance, String> {
         let angles = state.fixed_rows::<3>(ANGLES).into_owned();
@@ -209,6 +243,9 @@ impl Starting {
         follows.fixed_view_mut::<3, 3>(ANGLES, ANGLES).copy_from(&angle_errors);
         follows.fixed_view_mut::<3, 3>(VELOCITY, VELOCITY).copy_from(&rotation(&angles).transpose());
         follows.fixed_view_mut::<3, 3>(VELOCITY, ANGLES).copy_from(&(turning * angle_errors));
+        let carry = -euler_rates(&angles) * turned;
+        follows.fixed_view_mut::<3, 3>(ANGLES, GYRO_BIAS).copy_from(&carry);
+        follows.fixed_view_mut::<3, 3>(VELOCITY, GYRO_BIAS).copy_from(&(turning * carry));
         let [north, east, vertical] = settings.gnss_velocity;
         let down = settings.gnss_altitude.hypot(vertical * carried) / f64::from(self.fixes).sqrt();
         let (position, tilt, bias) = (settings.gnss_position, settings.tilt, settings.bias);
@@ -218,4 +255,22 @@ impl Starting {
         let covariance = follows * errors * follows.transpose();
         Ok((covariance + covariance.transpose()) * 0.5)
     }
+}
+
+/// The turn from the body's axes to the world's that takes the first of `body` to the first of
+/// `world` exactly, and the second as near as it can: TRIAD. Each pair makes a triad of axes, the
+/// first along the first vector and the second square to both, and the turn takes one triad to
+/// the other. Two vectors along one line, or one of nothing, make no triad.
+fn triad(body: (&Vector3<f64>, &Vector3<f64>), world: (&Vector3<f64>, &Vector3<f64>)) -> Result<Matrix3<f64>, String> {
+    let axes = |(first, second): (&Vector3<f64>, &Vector3<f64>)| -> Result<Matrix3<f64>, String> {
+        let across = first.cross(second);
+        let length = across.norm();
+        if length.is_nan() || length <= 1e-6 * first.norm() * second.norm() {
+            return Err(format!("the field {second:?} is along the specific force {first:?}: they give no attitude"));
+        }
+        let along = first.normalize();
+        let across = across.normalize();
+        Ok(Matrix3::from_columns(&[along, across, along.cross(&across)]))
+    };
+    Ok(axes(world)? * axes(body)?.transpose())
 }

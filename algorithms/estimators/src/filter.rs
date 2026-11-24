@@ -105,6 +105,25 @@ impl Filter {
         noise: &SMatrix<f64, M, M>,
         gate: f64,
     ) -> Result<(), Refusal> {
+        self.correct_only(innovation, jacobian, noise, gate, &[true; 12])
+    }
+
+    /// Correct as [`Filter::correct`] does, but only the states `corrected` says: the gain's rows
+    /// of the others are zero, so the reading moves those states not at all, and their variances
+    /// only as their covariances with the corrected ones change.
+    ///
+    /// The innovation's covariance S keeps the whole H: the reading is gated, and the gain worked
+    /// out, knowing everything that moves what it reads. The covariance after is Joseph's, which
+    /// holds for any gain, so it stays the covariance of the error after this one. The filter is
+    /// told less than the reading could tell it, and is not told anything that is not so.
+    pub fn correct_only<const M: usize>(
+        &mut self,
+        innovation: &SVector<f64, M>,
+        jacobian: &SMatrix<f64, M, 12>,
+        noise: &SMatrix<f64, M, M>,
+        gate: f64,
+        corrected: &[bool; 12],
+    ) -> Result<(), Refusal> {
         let numbers = innovation.iter().chain(jacobian.iter()).chain(noise.iter());
         if !numbers.copied().all(f64::is_finite) {
             return Err(Refusal::Unusable(format!(
@@ -121,7 +140,12 @@ impl Filter {
         if distance > gate {
             return Err(Refusal::Improbable(distance));
         }
-        let gain = factor.solve(&(jacobian * self.covariance)).transpose();
+        let mut gain = factor.solve(&(jacobian * self.covariance)).transpose();
+        for (row, kept) in corrected.iter().enumerate() {
+            if !kept {
+                gain.row_mut(row).fill(0.0);
+            }
+        }
         let mut state = self.state + gain * innovation;
         wrap(&mut state);
         let residual = Covariance::identity() - gain * jacobian;

@@ -2,7 +2,7 @@
 //! noise, and the filter corrected by it.
 use crate::filter::{Filter, Refusal};
 use crate::measurements::{self, PressureAnchor};
-use crate::model::{ANGLES, POSITION, ROLL, VELOCITY, YAW, rotation, rotation_derivatives, wrapped};
+use crate::model::{ANGLES, GYRO_BIAS, POSITION, ROLL, VELOCITY, YAW, rotation, rotation_derivatives, wrapped};
 use crate::readings::Reading;
 use nalgebra::{Matrix3, SMatrix, SVector, Vector2, Vector3};
 use triq_message_types::{Barometer, Gnss, Magnetometer};
@@ -82,6 +82,21 @@ pub fn pressure(
 /// A field, as the heading it gives with the filter's roll and pitch, less the declination, the
 /// short way round from the filter's yaw. Its noise is the field's across the level field, and
 /// the heading's own besides.
+///
+/// It corrects the yaw and the gyroscope's bias about down, and nothing else. Its innovation's
+/// covariance has the whole J in it, tilt and all, so the gate and the gain know how far the
+/// tilt's uncertainty moves the compass. But the compass is levelled with the filter's own tilt:
+/// what it says of the tilt is the linearisation's, how far it would move were the tilt a little
+/// different, magnified by the field's dip, tan 65° = 2.2 at the default origin. Given the gain,
+/// the filter would take that for a reading of the tilt. With fixes holding the tilt through
+/// gravity it does little harm; without them nothing else holds it, the headings come fifty a
+/// second, and the tilt and its covariance run away: the mean NEES at rest, a half-minute after
+/// the fixes stop, is over a thousand. So the tilt is a consider state for the heading, as in the
+/// Schmidt filter, and as ROScopter's own `partial_measurement_update` allows for chosen states
+/// (`estimator_ekf.cpp:106-140`, after Brink, 2017): its uncertainty is counted, and it is not
+/// corrected. The bias about down is corrected with the yaw because, near level, it is what
+/// turns the yaw; the biases about front and right turn roll and pitch, and correcting them from
+/// the heading would ask the compass for the tilt again.
 pub fn heading(
     filter: &mut Filter,
     magnetometer: &Magnetometer,
@@ -93,7 +108,9 @@ pub fn heading(
     let innovation = SVector::<f64, 1>::new(wrapped(heading.heading - filter.state()[YAW]));
     let field = noise.magnetometer * heading.field_sensitivity;
     let covariance = SMatrix::<f64, 1, 1>::new(field * field + noise.heading.powi(2));
-    filter.correct(&innovation, &heading.jacobian, &covariance, noise.gate)
+    let mut corrected = [false; 12];
+    (corrected[YAW], corrected[GYRO_BIAS + 2]) = (true, true);
+    filter.correct_only(&innovation, &heading.jacobian, &covariance, noise.gate, &corrected)
 }
 
 /// Take a fix for where the vehicle is and how it moves: north, east and the velocity become the

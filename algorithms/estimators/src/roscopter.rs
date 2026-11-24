@@ -20,7 +20,7 @@ use crate::filter::{Filter, ProcessNoise};
 use crate::model::{ANGLES, GYRO_BIAS, ImuReading, PITCH, ROLL, State, VELOCITY, YAW, rotation};
 use crate::readings::{Kind, Reading, Refused};
 use crate::starting::{Start, StartSettings, Starting};
-use nalgebra::{UnitQuaternion, Vector3};
+use nalgebra::{Rotation3, UnitQuaternion, Vector3};
 use serde::{Deserialize, Serialize};
 use std::f64::consts::PI;
 use triq_message_types::{Barometer, EstimatorStatus, Gnss, Imu, Magnetometer, Motion, fixes};
@@ -80,8 +80,7 @@ pub struct RoscopterSettings {
     pub magnetometer_noise: f64,
     /// Radians: the heading's noise besides what the field's makes of it.
     pub heading_noise: f64,
-    /// Radians: how far the roll and the pitch it starts with may be off. The accelerometer gives
-    /// them only for a vehicle that is not accelerating.
+    /// Radians: how far the roll and the pitch it starts with may be off.
     pub tilt_deviation: f64,
     /// Radians: how far the heading it starts with may be off, besides what the tilt's error makes
     /// of the compass.
@@ -132,9 +131,10 @@ impl Default for RoscopterSettings {
             magnetometer_noise: 0.004 * 50.624e-6,
             // `sigma_tilt_mag`.
             heading_noise: 0.0035,
-            // A vehicle in flight may lean 0.2 rad, 11°, to accelerate, which the accelerometer
-            // does not see.
-            tilt_deviation: 0.2,
+            // Still, the start's tilt is good to a few milliradians. A vehicle that turns or
+            // accelerates steadily is matched by the means it starts from; one whose acceleration
+            // changes by 2 m/s² over the second they span leans 0.02 rad, about 1°, from them.
+            tilt_deviation: 0.02,
             // `psi_initial_cov` 1 and `bias_x_initial_cov` 1e-4, square-rooted.
             heading_deviation: 1.0,
             bias_deviation: 0.01,
@@ -221,12 +221,21 @@ impl RoscopterSettings {
         }
     }
 
-    /// What a start needs, with `declination` worked out.
-    fn start(&self, declination: f64) -> StartSettings<'_> {
+    /// The earth's field at the origin on `date`, north, east and down in tesla, turned about
+    /// down to the declination when the settings give one. For settings that have been checked.
+    pub fn field(&self) -> Result<Vector3<f64>, String> {
+        let field = earth::magnetic_field(Place::from(self.origin), self.date)?;
+        let turn = self.declination()? - earth::declination(field);
+        Ok(Rotation3::from_axis_angle(&Vector3::z_axis(), turn) * Vector3::new(field.x, field.y, field.z))
+    }
+
+    /// What a start needs, with the declination and the field worked out.
+    fn start(&self, declination: f64, field: Vector3<f64>) -> StartSettings<'_> {
         StartSettings {
             origin: &self.origin,
             pressure_readings: self.pressure_readings,
             declination,
+            field,
             gnss_position: self.gnss_position_noise,
             gnss_altitude: self.gnss_altitude_noise,
             gnss_velocity: self.gnss_velocity_noise,
@@ -258,6 +267,8 @@ pub struct Answer {
 pub struct Roscopter {
     settings: RoscopterSettings,
     declination: f64,
+    /// The earth's field at the origin, as the declination turns it.
+    field: Vector3<f64>,
     noise: ProcessNoise,
     sensors: SensorNoise,
     /// The time it has reached: of the last IMU reading, or of a correction made since.
@@ -280,7 +291,7 @@ pub struct Roscopter {
 
 #[derive(Debug, Clone)]
 enum Phase {
-    Starting(Starting),
+    Starting(Box<Starting>),
     Located(Box<Start>),
 }
 
@@ -299,13 +310,14 @@ impl Roscopter {
         settings.check()?;
         Ok(Self {
             declination: settings.declination()?,
+            field: settings.field()?,
             noise: settings.process(),
             sensors: settings.sensors(),
             settings,
             clock: None,
             last: None,
             usual: None,
-            phase: Phase::Starting(Starting::default()),
+            phase: Phase::Starting(Box::default()),
             held: Vec::new(),
             taken: [None; 3],
             refused: Refused::default(),
@@ -322,6 +334,7 @@ impl Roscopter {
             self.start_again();
         }
         self.declination = settings.declination()?;
+        self.field = settings.field()?;
         self.noise = settings.process();
         self.sensors = settings.sensors();
         self.settings = settings;
@@ -374,7 +387,7 @@ impl Roscopter {
     /// Start again: find itself again from the readings of this time on. What it refused stays
     /// counted, and what it holds stays held.
     fn start_again(&mut self) {
-        self.phase = Phase::Starting(Starting::default());
+        self.phase = Phase::Starting(Box::default());
         (self.refusing_fixes, self.refusing_fields) = (None, None);
     }
 
@@ -430,7 +443,7 @@ impl Roscopter {
         self.last = Some(reading);
         if let Phase::Starting(starting) = &mut self.phase {
             starting.imu(&reading);
-            match starting.found(time, &self.settings.start(self.declination)) {
+            match starting.found(time, &self.settings.start(self.declination, self.field)) {
                 Ok(Some(start)) => self.phase = Phase::Located(Box::new(start)),
                 Ok(None) => {}
                 Err(why) => notes.push(format!("it cannot find itself yet: {why}")),
