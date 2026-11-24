@@ -3,7 +3,7 @@
 use glam::{DMat3, DQuat, DVec3};
 use std::sync::mpsc;
 use std::time::Duration;
-use triq_models::mount::{self, Mount};
+use triq_models::mount::Mount;
 use triq_models::{
     Actuation, Blueprint, Freedom, Motion, Shape, Wrench, double_integrator, multirotor, single_integrator, unicycle,
 };
@@ -463,7 +463,7 @@ fn a_mount_on_a_body_that_spins_up_and_speeds_up_feels_what_that_place_does() {
         // |ω| dt under it.
         let turned = moving.rates.length() * DT * angular.length();
         assert!((spin_up - angular).length() <= 2.0 * turned + 1e-9, "{spin_up} at step {step}");
-        let mounted = mount::at(&place, &moving, spin_up);
+        let mounted = world.mount(body, &place).unwrap();
         if let Some(before) = before {
             // How the mount's own place and velocity change over the step. A difference over a
             // step is the mean over it, about half a step from its end. Here the mount's
@@ -476,17 +476,13 @@ fn a_mount_on_a_body_that_spins_up_and_speeds_up_feels_what_that_place_does() {
             // feels.
             let along = halfway(before.attitude, mounted.attitude);
             let felt = along.inverse() * ((mounted.velocity - before.velocity) / DT - DVec3::new(0.0, 0.0, G));
-            // But `mount::at` turns the mount's place at its body's rates for its velocity, and
-            // those are the mean over the step, where its turning at the step's end is wanted.
-            // rapier turns a body over a step at the rate it had 3/8 of a step before the end
-            // (see the multirotor's roll), so the mount's velocity lags its place's by
-            // (3/8) α dt × r. That is steady while the spin-up is, and jumps when the spin-up
-            // changes at once, as at step 200: a difference over that step reads (3/8)|Δα × r|,
-            // 0.16 m/s², more than the mount feels.
-            let lag = DVec3::new(-2.0, -0.3, 1.0).cross(DVec3::from_array(place.position)).length() * 3.0 / 8.0;
-            let jumped = if step == 200 { lag } else { 0.0 };
-            let off = (felt - mounted.specific_force).length();
-            assert!((off - jumped).abs() < bound, "{felt} against {} at step {step}", mounted.specific_force);
+            // So too at step 200, where the spin-up changes at once: a mount's velocity is of the
+            // moment, and does not lag its place's as the mean of the body's turning would.
+            assert!(
+                (felt - mounted.specific_force).length() < bound,
+                "{felt} against {} at step {step}",
+                mounted.specific_force
+            );
         }
         before = Some(mounted);
     }
@@ -1056,4 +1052,111 @@ fn a_body_put_somewhere_paused_or_made_again_shows_no_turn_it_did_not_make() {
     let held = world.add(&blueprint, Start { attitude: DQuat::from_rotation_y(0.3), ..at(10.0, 0.0, 0.0) });
     world.step();
     assert!(motion(&world, held).rates.length() < 1e-12, "{}", motion(&world, held).rates);
+}
+
+#[test]
+fn the_spin_up_a_mount_is_given_is_the_mean_over_the_step_of_its_bodys_along_the_bodys_axes() {
+    // A ball turning at 1 rad/s about its front is spun up at 10 rad/s² about its own right.
+    // rapier holds the torque still in the world over a step, as the ball faced when the step
+    // began, and the ball's inertia is the same about every axis: its turning in the world, ω,
+    // grows by R₀ (0, 10, 0) dt a step, exactly. Along its own axes its turning is R⁻¹ω, and
+    // the mean over a step of how fast that grows is its change over the step,
+    // (R₁⁻¹ω₁ − R₀⁻¹ω₀) / dt. R₁⁻¹(ω₁ − ω₀) / dt, the body turned under ω₀, is off from it by
+    // ⅝ dt ω × α with rapier's substeps: 0.016 rad/s² at 400 Hz, and 0.016 m/s² of what a mount
+    // a metre in front of the ball's centre feels.
+    let inertia = ball().inertia;
+    let mut world = World::new(DT);
+    let body = world.add(&Blueprint { weightless: true, ..ball() }, at(0.0, 0.0, -10.0));
+    world.actuate(body, &wrench(DVec3::ZERO, inertia * DVec3::new(1.0 / DT, 0.0, 0.0)));
+    world.step();
+    let place = Mount { position: [1.0, 0.0, 0.0], ..Mount::default() };
+    let (spin_up, front) = (DVec3::new(0.0, 10.0, 0.0), DVec3::X);
+    let mut turning = DVec3::new(1.0, 0.0, 0.0);
+    for step in 0..40 {
+        let before = motion(&world, body);
+        world.actuate(body, &wrench(DVec3::ZERO, inertia * spin_up));
+        world.step();
+        let after = motion(&world, body);
+        let along_before = before.attitude.inverse() * turning;
+        turning += before.attitude * spin_up * DT;
+        let mean = (after.attitude.inverse() * turning - along_before) / DT;
+        let given = world.angular_acceleration(body).unwrap();
+        assert!((given - mean).length() < 1e-9, "{given} against {mean} at step {step}");
+        // The mount faces the ball's way: it feels the ball's mean, its place swinging at the
+        // mean spin-up, and pulled in at the mean rates.
+        let felt = after.specific_force + mean.cross(front) + after.rates.cross(after.rates.cross(front));
+        let mounted = world.mount(body, &place).unwrap();
+        assert!((mounted.specific_force - felt).length() < 1e-9, "{} against {felt}", mounted.specific_force);
+    }
+}
+
+#[test]
+fn a_mounts_velocity_is_of_the_moment_as_its_bodys_is_and_does_not_jump_when_the_spin_up_changes() {
+    // A double integrator pushed north and spun up from rest about its down at 10 rad/s² for 40
+    // steps, and then at −10: level, its down is the world's, and it turns about it at what the
+    // spin-ups have come to, ω. A mount a metre in front of its centre goes at the body's
+    // velocity and ω × R r, its place turning at the step's end. Turned at the body's rates, the
+    // mean over the step, it would lag by ⅜ α dt × r, 9.4 mm/s, and swing by twice that when the
+    // spin-up turns about.
+    let settings = double_integrator::Settings::default();
+    let mut world = World::new(DT);
+    let body = world.add(&double_integrator::blueprint(&settings).unwrap(), at(0.0, 0.0, -10.0));
+    let place = Mount { position: [1.0, 0.0, 0.0], ..Mount::default() };
+    let (push, mut turning) = (DVec3::new(1.0, 0.0, 0.0), 0.0);
+    let mut moved = Vec::new();
+    for step in 0..80 {
+        let spin_up = if step < 40 { 10.0 } else { -10.0 };
+        let told = double_integrator::Command { linear: push, angular: DVec3::new(0.0, 0.0, spin_up) };
+        world.actuate(body, &double_integrator::drive(&settings, &motion(&world, body), Some(&told)));
+        world.step();
+        turning += spin_up * DT;
+        let (moving, mounted) = (motion(&world, body), world.mount(body, &place).unwrap());
+        let swinging = DVec3::new(0.0, 0.0, turning).cross(moving.attitude * DVec3::X);
+        assert!(
+            (mounted.velocity - (moving.velocity + swinging)).length() < 1e-12,
+            "{} at step {step}",
+            mounted.velocity
+        );
+        moved.push((moving, mounted, spin_up));
+    }
+    // So it is as near the derivative of its place as the body's velocity is to the derivative
+    // of its own. rapier's velocities at a step's end are those of its last substep, which a
+    // difference of places over two steps puts h/2 = dt/8 before the step's end: the body's is
+    // a dt/8 behind, and the mount's place's turning α dt/8 behind. Such a difference is the
+    // derivative to (dt²/6) of the place's third derivative, here under 3|ω||α||r| + |ω|³|r|,
+    // 31 m/s³ with ω up to 1 rad/s. Away from where the spin-up changes, it straddles no change.
+    let bound = DT * DT / 6.0 * 31.0;
+    for (step, three) in moved.windows(3).enumerate().filter(|(step, _)| !(37..=39).contains(step)) {
+        let [(_, earlier, _), (moving, mounted, spin_up), (_, later, _)] = three else { unreachable!() };
+        let derivative = (later.position - earlier.position) / (2.0 * DT);
+        let behind = DT / 8.0 * (push + DVec3::new(0.0, 0.0, *spin_up).cross(moving.attitude * DVec3::X));
+        let off = derivative - mounted.velocity - behind;
+        assert!(off.length() < bound, "{off} at step {}", step + 1);
+    }
+}
+
+#[test]
+fn a_spin_of_more_than_half_a_turn_a_step_is_read_at_the_rate_it_turns() {
+    // At 100 Hz half a turn a step is 314 rad/s. A ball spun at 500 rad/s turns as rapier turns
+    // it, 8 atan(500 dt / 8) = 4.47 rad a step, which the shorter way round is 1.81 rad the other
+    // way: its rates are 447 rad/s, not −181. Spun at 2000 rad/s it turns 9.52 rad a step, which
+    // is nearer 22.1 rad than 9.52 of the 20 rad its turning makes in a step: rapier's own turn is
+    // what the way round is taken nearest to, and its rates are 952 rad/s.
+    let dt = 1.0 / 100.0;
+    for spin in [500.0, 2000.0] {
+        let (mut world, spun) = spinning(dt, spin);
+        let turns = 8.0 * (spin * dt / 8.0).atan() / dt;
+        for step in 0..10 {
+            let before = motion(&world, spun);
+            world.step();
+            let after = motion(&world, spun);
+            assert!(
+                (after.rates - DVec3::new(0.0, 0.0, turns)).length() < 1e-9 * turns,
+                "{} at {spin} rad/s",
+                after.rates
+            );
+            let turned = before.attitude * DQuat::from_scaled_axis(after.rates * dt);
+            assert!(angle(turned, after.attitude) < 1e-12, "step {step} at {spin} rad/s");
+        }
+    }
 }
