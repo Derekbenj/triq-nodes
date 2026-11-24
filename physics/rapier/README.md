@@ -33,9 +33,9 @@ and cameras sit moves; each allows 32 inputs. Where a body is, how fast it goes 
 faces are of the end of the step; how it turned and what it felt are means over the step (see
 [What a body feels](#what-a-body-feels-and-how-it-turns)). `world` sends `bodies: [Body] + World`:
 every body, paused or not, with its name, its shape (the `shapes` constant of its kind), its size
-and where it is. Its size is the width of the smallest ball about its centre that holds its collider; a fixed
-wing's is the longer of its span and its length, as its wing is wider than the fuselage it collides
-as. An empty world sends an empty list.
+and where it is. Its size is the width of the smallest ball about its centre that holds its
+collider; a fixed wing's is the longer of its span and its length, as its wing is wider than the
+fuselage it collides as. An empty world sends an empty list.
 
 A body acts on the last thing each input heard, until it has heard nothing on it for its `timeout`.
 Then its model is told nothing: the single integrator stands still, the double integrator stops
@@ -181,9 +181,15 @@ rounding. rapier's turning at the end of the step, `R₁⁻¹ ω₁`, is not tha
 adds the substep's spin-up to `ω`, and then turns the body by `2 atan(|ω| h / 2)` about it. So a body
 turning steadily turns `(|ω| h)² / 12` of its turning slower than `ω` says, 8 · 10⁻⁹ of it at
 0.5 rad/s and 400 Hz, and at 496 rad/s for a spin of 500; and one spun up at `α` turns over the
-step at `ω₀ + ⅝ α dt`, `⅜ α dt` short of the turning it ends with: first order in the step. A body
-that turns more than half a turn in a step, `π / dt` (1257 rad/s at 400 Hz), shows the shorter way
-round: its attitudes cannot tell which way it went.
+step at `ω₀ + ⅝ α dt`, `⅜ α dt` short of the turning it ends with: first order in the step.
+
+An attitude says where a turn ends, not how many times round it went. So `θ` is taken the way round
+nearest the turn rapier makes over a step at the turning the body ends with, `2 atan(|ω₁| h / 2)` a
+substep about `ω₁`, from which the turn it made is no further than its turning changed in the step,
+`|ω₁ − ω₀| dt`: a fraction of a turn, unless its turning changes by `π / dt` within a step. A spin
+of more than half a turn a step, `π / dt` (314 rad/s at 100 Hz), reads its rate: 447 and 952 rad/s
+for spins of 500 and 2000 rad/s at 100 Hz, where the shorter way round reads −181 and −305
+(`tests/world.rs`).
 
 **What it feels.** Over the step its velocity changes by `v₁ − v₀ = ∫ (a + g) dt`, with `a` its
 acceleration less gravity's along the world's axes, so `ā = (v₁ − v₀) / dt − g` is the mean of `a`
@@ -226,14 +232,19 @@ upward. `g` is the world's whether gravity pulls the body or not: a weightless b
 something the world does not show, and feels what holds it up, as a hovering vehicle does. At rest
 it feels one g upward too, which is what an estimator riding a double integrator expects.
 
-**Its spin-up.** Its turning along its own axes is `ω_b = R⁻¹ ω`, with `ω` along the world's axes.
-With `Ṙ = R [ω_b]×`, the derivative of `R⁻¹` is `−[ω_b]× R⁻¹`, so
-`d/dt (R⁻¹ ω) = R⁻¹ ω̇ − ω_b × (R⁻¹ ω) = R⁻¹ ω̇`: turning along the body's axes changes as the
-world's does, turned into the body's. So its angular acceleration is
+**Its spin-up.** Its turning along its own axes is `ω_b = R⁻¹ ω`, with `ω` along the world's axes,
+and the mean over the step of how fast that grows is its change over the step:
 
 ```
-α = R₁⁻¹ ((ω₁ − ω₀) / dt)
+α = (R₁⁻¹ ω₁ − R₀⁻¹ ω₀) / dt
 ```
+
+With `Ṙ = R [ω_b]×`, the derivative of `R⁻¹` is `−[ω_b]× R⁻¹`, so
+`d/dt (R⁻¹ ω) = R⁻¹ ω̇ − ω_b × (R⁻¹ ω) = R⁻¹ ω̇`: turning along the body's axes changes as the
+world's does, turned into the body's. But the body turns under `ω₀` through the step, so
+`R₁⁻¹ (ω₁ − ω₀) / dt`, the world's change turned by the end's attitude, is that mean only to first
+order: they part by `⅝ dt ω × α` with rapier's substeps, 0.016 rad/s² for a ball turning at 1 rad/s
+and spun up at 10 rad/s² about another axis, at 400 Hz (`tests/world.rs`).
 
 All three are of the whole step, whatever made the change. A body that lands during a step feels
 the ground's whole stop in that step: dropped onto it at 5 m/s and stopped within the step, it feels
@@ -251,18 +262,29 @@ rapier holds a push still in the world over the step, as the body faced when the
 the body turns `|ω| dt` under it. So the push a body is given is not quite its model's: along the
 axes it turns through, it averages its model's turned back by half the step's turn, `|ω| dt / 2` of
 it across, 0.025 m/s² of a 10 m/s² push at 2 rad/s and 400 Hz. Its `state` says what it was given.
-And its angular acceleration, read at the end of the step, is `|ω| |α| dt` from what its model
-asked: a double integrator spun up about one axis while turning about another reads it to 2.5 mrad
-of it at 1 rad/s and 400 Hz (the test allows twice that).
+So does its spin-up: rapier adds a torque's in its substeps as the body turns under it, so over the
+step it is its model's turned back by ⅜ of the step's turn, `⅜ |ω| |α| dt` from what the model
+asked: a double integrator spun up about one axis while turning about another reads it to 0.94 mrad
+of it at 1 rad/s and 400 Hz (the test allows five times that).
 
-A mount's motion is `triq_models::mount::at` of the body's motion and this angular acceleration. Its
-rates are its body's along its own axes, and turn it from where it faced to where it faces exactly,
-as it is fixed to the body. What it feels is the body's `f + α × r + ω × (ω × r)` along its axes:
-`f` is the mean to second order, and so is `ω × (ω × r)` at the mean rates, but `α × r` is not, and
-nor is the mount's velocity, which is of the moment (see [What was checked and
-changed](#what-was-checked-and-changed)). `tests/world.rs` checks that a mount's velocity and
-specific force are those of its place by differences over a step, on a body spinning up about two
-axes.
+A mount's motion is `World::mount`: `triq_models::mount::at` of the body's motion and this spin-up,
+but for its velocity. Its rates are its body's along its own axes, and turn it from where it faced
+to where it faces exactly, as it is fixed to the body. What it feels is the body's
+`f + α × r + ω × (ω × r)` along its axes: `f` and `α` are the means over the step, and so is
+`ω × (ω × r)` at the mean rates, to second order. Its velocity is of the moment, as the body's is:
+the body's, and its place turning at the body's turning at the end of the step, `v + ω₁ × R r`.
+`mount::at` has only a motion, whose rates are the mean over the step, and would leave it
+`⅜ α dt × r` behind, 9.4 mm/s a metre out on a body spun up at 10 rad/s², jumping when the spin-up
+changes at once. rapier's velocities at a step's end are those of its last substep, half a substep
+before the end: a difference of places over two steps puts the body's velocity `a dt / 8` behind the
+derivative of its place, and so the mount's, and the mount's place's turning `α dt / 8` behind too,
+to second order (`tests/world.rs`). For the same reason what a mount feels and the change of its
+velocity over a step part by about `(dt / 4) |α × (ω × r)|`: in each substep rapier turns the body
+at the turning after the substep's spin-up, from a place whose velocity is of the turning before it.
+That is 4.4 · 10⁻³ m/s² a metre in front of a ball turning at 1 rad/s and spun up at 10 rad/s² about
+its right, at 400 Hz, where the end's spin-up and the mean rates made it 1.3 · 10⁻².
+`tests/world.rs` checks that a mount's velocity and specific force are those of its place by
+differences over a step, on a body spun up about its front and then, at once, about two other axes.
 
 ### rapier's settings, checked
 
@@ -348,7 +370,13 @@ Away from an equilibrium the order shows. Kicked from that trim by the same angu
 rate, J (0, 0.1, 0) over its first step, and flown 10 s on the trim's command, its speed at 100 Hz
 and at 200 Hz are at most 6.8 · 10⁻⁵ m/s apart; at 200 and 400, 3.2 · 10⁻⁵; at 400 and 800,
 1.5 · 10⁻⁵. Each halving of the step halves the gap, as it does for a step of first order
-(`tests/flight.rs`).
+(`tests/flight.rs`). One place that comes from is the push, which rapier holds still in the world as
+the body faced when the step began: on average its model's turned back by half the step's turn,
+0.025 m/s² of a 10 m/s² push on a body turning at 2 rad/s at 400 Hz (see [What a body
+feels](#what-a-body-feels-and-how-it-turns)). Pushed instead as it faces halfway through the step,
+the kicked flights' gaps are 3.7, 1.7 and 0.79 · 10⁻⁵ m/s, about half, and still halve with the
+step: the rest is rapier's semi-implicit substeps and the rates a model is told, the mean over the
+last step, which this does not part.
 
 **What it feels in trimmed flight.** Level and unaccelerated, an accelerometer feels only what
 holds it up: the weight's `(0, 0, g)` turned into its axes and reversed, which pitched by θ and
@@ -435,17 +463,22 @@ from the aileron, 0.415 to 0.417 rad/s; its kicked flights' speeds, 8.1 to 6.8 �
 100 and 200 Hz; and its landing, a knock that turns on where within a step the ground is met: its
 nose touches a step sooner, at 2.525 s, and its belly's knock is 372 m/s² where it was 350.
 
-**Left as they are, and first order in the step.** A mount's `α × r` takes this world's angular
-acceleration, `R₁⁻¹ (ω₁ − ω₀) / dt`, while the mean of the spin-up along the body's axes is
-`(R₁⁻¹ ω₁ − R₀⁻¹ ω₀) / dt`: they differ by `⅝ dt ω × α` with rapier's substeps (`½ dt ω × α` in a
-world that turned a body exactly), 0.016 m/s² of what a mount a metre out feels on a body turning
-at 1 rad/s and spinning up at 10 rad/s² about another axis, at 400 Hz. A mount's
-velocity, `v + R (ω × r)` in `triq_models::mount::at`, is of the moment but takes the body's mean
-rates for `ω`: it lags its place's by `⅜ α dt × r`, 9.4 mm/s for the same mount, and jumps when the
-spin-up changes at once (`tests/world.rs`). And a push, held still in the world as the body faced
-when the step began, is on average its model's turned back by half the step's turn; turned by the
-attitude halfway through the step it would be its model's to second order, which would change how
-every body flies.
+**A mount's spin-up and velocity, and a fast spin.** A mount's `α × r` took
+`R₁⁻¹ (ω₁ − ω₀) / dt`, `⅝ dt ω × α` off the mean spin-up: 0.016 m/s² a metre out on a body turning
+at 1 rad/s and spun up at 10 rad/s² about another axis, at 400 Hz. It takes the mean, to rounding.
+A mount's velocity turned its place at the body's mean rates, `mount::at`'s, 9.4 mm/s behind the
+moment for a mount a metre out on a body spun up at 10 rad/s², and swinging by twice that when the
+spin-up turned about: a difference over that step read 0.16 m/s² more than the mount felt in
+`tests/world.rs`. It turns at the body's turning at the step's end, to rounding. And rates of more
+than half a turn a step were the shorter way round, −181 rad/s for a spin of 500 at 100 Hz; they
+are the way round nearest rapier's own turn, 447.
+
+**Left as they are, first order in the step, and rapier's own.** A push is held still in the world
+as the body faced when the step began, and is on average its model's turned back by half the step's
+turn; pushed as it faces halfway through the step it would be its model's to second order, and the
+kicked flights above would be about twice as near each other, which would change how every body
+flies. And what a mount feels parts from the change of its velocity by about
+`(dt / 4) |α × (ω × r)|`, from how rapier orders a substep's spin-up and its turn (above).
 
 ## Left out
 
