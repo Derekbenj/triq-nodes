@@ -58,17 +58,24 @@ The depth node hears the rig's mounts as the cameras do, so it follows:
 triq set stereo-rig/rig1.rig '{"spacing": 0.5}'
 ```
 
-`triq set` gives a node all its settings, and those left out are their defaults: a rig whose other
-settings were changed is given them again with the new spacing. The depth node's `baseline_m` is
-for cameras that ride nothing that sends mounts; here it is used only until the rig's first mounts
-arrive. For a few frames after the
-cameras move apart, the depth of pictures already on their way is wrong by the ratio of the two
-spacings, as the depth crate's README says.
+`triq set` gives a node all its settings, and those left out are their defaults. So a person who
+has changed any other setting of the rig gives it again with the new spacing, in the same command,
+or it goes back to its default: until triq can change one setting alone, that is up to whoever
+sets it.
+
+For a moment after the cameras move apart, the depth of pictures already on their way is wrong by
+the ratio of the two spacings, as the depth crate's README says: a map or two, for as long as a
+picture takes to come back from the renderer. Going from 0.24 to 0.5 m, the blue block's face
+3.57 m away was seen once at 7.42 m, 0.5 / 0.24 times as far.
+The depth node's `baseline_m` is for cameras that ride nothing that sends mounts; here it is used
+only until the rig's first mounts arrive, and after the depth node is given its settings again,
+until the next mounts, a hundredth of a second later.
 
 ## More than one
 
 ```sh
 triq spawn stereo-rig stereo_rig rig2
+triq spawn xbox xbox pad2 --params '{"device": 4}'           # a second controller, of the id `triq list` shows
 triq connect xbox/pad2/state stereo-rig/rig2.rig/controller
 ```
 
@@ -77,6 +84,16 @@ and `rig2.depth`, in a group of that name, wired within it: one rig does not hea
 whole name is at most 32 characters, so a stereo rig's is at most 26. Every member takes the
 settings the group gives it, not those in the request, as every triq group does; change them on
 the nodes afterwards.
+
+A stereo rig is not removed as one: `triq remove stereo-rig/rig2` finds no node of that name.
+Remove its four nodes, by name:
+
+```sh
+triq remove stereo-rig/rig2.rig
+triq remove stereo-rig/rig2.left
+triq remove stereo-rig/rig2.right
+triq remove stereo-rig/rig2.depth
+```
 
 ## What each part is
 
@@ -89,9 +106,11 @@ the nodes afterwards.
 
 Each node keeps its crate's own settings, which agree with each other: two mounts 0.24 m apart, and
 the cameras' field of view the depth node's. The group says only which mount each camera rides, and
-that both send every frame: asked for fewer pictures than the program draws, two cameras can settle
-on alternate frames, and their pictures never pair. Every frame is so up to 120 frames a second, as
-the program draws without a window or on a display of up to 120 Hz.
+that both send every frame the program draws, so that the two pictures of a frame always pair.
+Asked for fewer pictures than there are frames, each camera picks its frames by its own clock: two
+made together start in step and pair, but two that fall out of step can settle on alternate
+frames and never pair again. The cameras ask for 1000 a second, the most a camera's pacing takes,
+which is every frame however fast the program draws.
 
 Bevy keeps the program's main thread, and the rig and the cameras are nodes it runs in its own loop;
 the depth nodes run on the runtime's threads. The messages (`XboxState`, `Mounts`, `Frame`,
@@ -99,14 +118,21 @@ the depth nodes run on the runtime's threads. The messages (`XboxState`, `Mounts
 
 ## In a program of your own
 
-The stereo rig is made of the kinds the scene and the depth crate offer, and a group can only be
-made of kinds its runtime already offers. The scene offers its own as it is built, on the runtime it
-keeps, and hands that runtime back:
+`program` builds this program on a runtime of your own, which may offer other crates' kinds first:
 
 ```rust
 let runtime = Runtime::new("robot")?;
-triq_algorithm_stereo_depth::offer(&runtime)?;
 // ... what other crates offer on the same runtime ...
+triq_stack_stereo_rig::program(runtime, false, 120.0)?.run();   // Bevy keeps the main thread
+```
+
+It is the depth crate's `offer`, the scene, this crate's `offer` and `rig1`, in that order. The
+stereo rig is made of the kinds the scene and the depth crate offer, and a group can only be made
+of kinds its runtime already offers; the scene offers its own as it is built, on the runtime it
+keeps, and hands that runtime back. A program that wants no `rig1` makes the same calls itself:
+
+```rust
+triq_algorithm_stereo_depth::offer(&runtime)?;
 let mut app = triq_simulator_bevy::app(runtime, false, 120.0)?;
 triq_stack_stereo_rig::offer(triq_simulator_bevy::runtime(&app))?;
 app.run();
@@ -114,8 +140,8 @@ app.run();
 
 | File | Lines | What to read it for |
 | --- | ---: | --- |
-| `src/lib.rs` | 50 | `offer`, and the group: its nodes, their settings and its wires |
-| `src/bin/triq-stack-stereo-rig.rs` | 42 | the program: one runtime of the scene, the depth node and the group, and `rig1` |
+| `src/lib.rs` | 74 | `program`, `offer`, and the group: its nodes, their settings and its wires |
+| `src/bin/triq-stack-stereo-rig.rs` | 32 | the program's arguments, and the one wire it says to make |
 
 ## Tests
 
@@ -123,12 +149,19 @@ app.run();
 cargo test -p triq-stack-stereo-rig
 ```
 
-`tests/group.rs` builds the program as its `main` does, without running it, and checks what it
-offers and what a stereo rig is made of and wired to. `tests/program.rs` runs the program without a
-window, flies a stereo rig with a pretend controller, and holds its depth to the blue block's face
-in the scene, 6.3 m ahead of where a rig starts: at rest, after the rig has flown two and a half
-metres towards it, and with the cameras moved half a metre apart by the rig's `spacing` alone. A
-second stereo rig hears none of it. The bound is a pixel and a half of disparity: Bevy draws
-without smoothing, so the two pictures show the face's edges a whole number of pixels apart, less
-than a pixel from the truth, and the matcher places its answer at most half a pixel from that.
-It renders, and so needs a GPU, as triq-simulator-bevy's own `tests/pipeline.rs` does.
+`tests/group.rs` builds the program with `program`, as its `main` does, without running it, and
+checks what it offers, that it has made `rig1`, and what a stereo rig is made of and wired to.
+
+`tests/program.rs` runs the program without a window, flies a stereo rig with a pretend
+controller, and holds its depth to the blue block's face in the scene, 6.3 m ahead of where a rig
+starts. Bevy draws without smoothing: a pixel is the face's when the face covers its middle, so
+the test works out at which pixels each picture has the face's edges, and so how many whole pixels
+apart the two pictures show it. The matcher places its answer at most half a pixel from that,
+with the parabola through its costs, and that is all each check allows. To make half a pixel worth
+little, the rig flown has its cameras made 640 x 480 and its mounts half a metre apart before
+anything is measured, and the face is measured 33 pixels apart or more: no check allows more than
+5% of the face's distance, and one that would fails at once. The face is checked at rest where the
+rig starts; after it has flown two metres towards it; and with the rig's `spacing` set to 0.4 m
+and nothing else touched, when the depth says the new baseline. A second stereo rig hears none of
+it. A depth node set to see 58 or 62 degrees, or cameras that see 64, fail it. It renders, and so
+needs a GPU, as triq-simulator-bevy's own `tests/pipeline.rs` does.
