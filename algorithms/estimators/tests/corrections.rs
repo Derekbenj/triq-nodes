@@ -77,3 +77,32 @@ fn a_fix_corrects_each_velocity_by_its_own_noise() {
         assert!((covariance[(axis, axis)] - 0.25 / 1.25).abs() < 1e-12, "{covariance}");
     }
 }
+
+#[test]
+fn a_fix_taken_for_the_truth_has_its_own_variances_and_what_the_attitude_makes_of_turning_it() {
+    // Facing north, unsure of the yaw by 0.01 rad², a fix of 5 m/s north is taken for where it is
+    // and how it moves. The body's velocity is the fix's turned into its axes: 5 m/s forward. Its
+    // variance is the fix's, and what the yaw's error makes of turning it: a yaw off by ε puts
+    // −5·ε m/s along the body's right, so the right velocity's variance is 0.2² + 25·0.01. What
+    // the velocity held of how it goes with the yaw is let go.
+    let mut filter = facing_north(0.01);
+    let origin = Origin::default();
+    let fix = Gnss {
+        time: 0.0,
+        latitude: origin.latitude,
+        longitude: origin.longitude,
+        altitude: origin.altitude,
+        velocity: [5.0, 0.0, 0.0],
+        fix: fixes::FULL,
+    };
+    corrections::take_fix(&mut filter, &fix, &origin, &noise()).unwrap();
+    let (state, covariance) = (filter.state(), filter.covariance());
+    assert!((state[VELOCITY] - 5.0).abs() < 1e-12 && state[VELOCITY + 1].abs() < 1e-12, "{state}");
+    let expected = [0.1f64 * 0.1, 0.2 * 0.2 + 25.0 * 0.01, 0.4 * 0.4];
+    for (axis, variance) in expected.into_iter().enumerate() {
+        let got = covariance[(VELOCITY + axis, VELOCITY + axis)];
+        assert!((got - variance).abs() < 1e-9, "{axis}: {got} against {variance}");
+    }
+    assert_eq!(covariance[(VELOCITY + 1, YAW)], 0.0);
+    assert!((covariance[(0, 0)] - 0.25).abs() < 1e-12, "{covariance}");
+}
