@@ -338,7 +338,7 @@ fn with_the_rotors_drag_fed_forward_each_track_follows_the_figure_of_eight_close
     // cascade's tilt lags 0.18 s, which misses 0.18 s times the jerk: 0.18 m/s² east at 1 rad/s,
     // where the gain is 1/|0.5 + 1.48i| = 0.64, and 0.045 north at 0.5 rad/s, where it is 0.69:
     // with the air left, within 0.18 m. Without it fed forward they are 0.41 m and 0.50 m off;
-    // fed forward the wrong way round, twice as far as that.
+    // fed forward the wrong way round, the cascade track is 0.89 m off. Flown: 0.144 m and 0.017 m.
     let [(cascade, cascade_off), (quaternion, quaternion_off)] = worst(fed_forward(), &eight(2.0, 0.5, 0.3));
     assert!(cascade_off < 0.2, "{cascade} was {cascade_off} m off");
     assert!(quaternion_off < 0.04, "{quaternion} was {quaternion_off} m off");
@@ -351,8 +351,9 @@ fn with_the_rotors_drag_fed_forward_each_track_follows_a_fast_circle_closely() {
     // tilt of 11.5°, by 2% of c·v, 0.020 m/s²: 0.078 m/s², both against the velocity, at 1 rad/s,
     // where the gain is 0.64: within 0.05 m for the quaternion track. The cascade's lag misses
     // 0.18 s times the jerk, 2 m/s³, along the velocity: with the air left, (0.36 + 0.08)·0.64 =
-    // 0.28 m at most. Without it fed forward, c·v = 0.98 m/s² is left, and they are 0.45 m and
-    // 0.68 m off; fed forward the wrong way round, twice that.
+    // 0.28 m at most, and less, as the two are of opposite signs. Without it fed forward, c·v =
+    // 0.98 m/s² is left, some 0.45 m and 0.68 m off, and flown 0.55 m and 0.70 m; fed forward the
+    // wrong way round, the cascade track is 1.22 m off. Flown: 0.127 m and 0.048 m.
     let [(cascade, cascade_off), (quaternion, quaternion_off)] = worst(fed_forward(), &circle(2.0, 1.0, 0.3));
     assert!(cascade_off < 0.28, "{cascade} was {cascade_off} m off");
     assert!(quaternion_off < 0.07, "{quaternion} was {quaternion_off} m off");

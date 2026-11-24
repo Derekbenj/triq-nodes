@@ -485,7 +485,7 @@ fn with_drag_the_yaw_rate_asked_is_still_how_fast_the_attitude_asked_turns() {
     // acceleration say. Along a trajectory whose velocity, acceleration and jerk are each the
     // derivative of the one before, rolling, with its heading turning right at 0.8 rad/s, the
     // yaw rate asked is checked against the turn about its own down of the attitudes asked either
-    // side, as above. Without c times the acceleration, it is off by some 0.1 rad/s.
+    // side, as above. Without c times the acceleration, it is off by some 0.03 rad/s.
     let heading = |t: f64| 0.3 + 0.8 * t;
     let trajectory = |t: f64| Trajectory {
         velocity: [-3.0 * (0.7 * t).cos() / 0.7, 4.0 * (0.5 * t).sin() / 0.5, t],

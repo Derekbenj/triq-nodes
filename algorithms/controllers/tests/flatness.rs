@@ -493,7 +493,7 @@ fn with_drag_the_rates_and_angular_acceleration_are_still_how_the_attitude_built
     // and that as c times the level jerk: fed forward into the jerk and the snap, the reference's
     // rates and angular acceleration are still, by central differences as above, how the attitude
     // it builds turns. Without c times the level acceleration in the jerk, the rates are off by
-    // some 0.05 rad/s.
+    // some 0.1 rad/s.
     let reference = |t: f64| {
         let command =
             FlatnessFollower::new(dragged()).unwrap().step(&Motion::ORIGIN, &waving_with_velocity(t), DT).unwrap();
