@@ -273,3 +273,31 @@ fn a_step_of_yaw_rate_is_the_yaw_rate_the_vehicle_turns_at() {
     // second it took to reach it.
     assert!((heading - 4.88).abs() < 0.05, "it turned {heading} rad");
 }
+
+#[test]
+fn however_high_the_frequency_or_long_the_time_it_sends_a_number_on_the_signal() {
+    // A frequency times the seconds since the start can be more than any f64: at 10³⁰⁸ Hz after
+    // 2 s, at 10³⁰⁰ Hz after 10⁹ s. The signal is still within its default and its top.
+    for (frequency, elapsed) in [(1e308, 2.0), (1e308, 1e9), (1e300, 1e9), (f64::MAX, 3.5)] {
+        for waveform in [Waveform::Square, Waveform::Sawtooth, Waveform::Triangle, Waveform::Sine] {
+            let value = signal_at(SignalSettings { frequency, ..settings(waveform) }, elapsed);
+            assert!((-2.0..=2.0).contains(&value), "{waveform:?} at {frequency} Hz after {elapsed} s: {value}");
+        }
+    }
+    // A time so far from the start that the seconds between are no number is refused, by name,
+    // and changes nothing.
+    let mut generator = SignalGenerator::new(settings(Waveform::Sine)).unwrap();
+    generator.answer(-1e308).unwrap();
+    let before = generator.clone();
+    let reason = generator.answer(1e308).expect_err("refused");
+    assert!(reason.contains("time"), "{reason}");
+    assert_eq!(generator, before);
+}
+
+/// What a new generator of `settings`, started at 3 s, sends on its second value `elapsed`
+/// seconds later.
+fn signal_at(settings: SignalSettings, elapsed: f64) -> f64 {
+    let mut generator = SignalGenerator::new(settings).unwrap();
+    generator.answer(START).unwrap();
+    generator.answer(START + elapsed).unwrap().expect("an estimate is answered").values[1]
+}
