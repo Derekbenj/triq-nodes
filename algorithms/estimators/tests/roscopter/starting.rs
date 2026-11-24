@@ -16,14 +16,15 @@ fn exact(truth: Truth, hz: u64) -> Run {
 
 #[test]
 fn a_status_goes_with_every_reading_and_an_estimate_once_it_has_a_fix_a_field_and_a_hundred_pressures() {
-    // From 0 s the barometer reads every 0.01 s, so its hundredth reading is at 0.99 s. The fix
-    // and the field came at 0 s. With the IMU reading of 0.99 s it has found itself, and from then
-    // on every IMU reading has an estimate. Every one, from the first, has a status with its time:
-    // until then not located, with no bias and no variance it can name.
+    // From 0 s the barometer reads every 0.01 s, so its hundredth reading is at 0.99 s. The field
+    // came at 0 s, and the fixes come every 0.1 s: it finds itself with the IMU reading of the
+    // first fix after that, at 1 s, so that the fix it starts from is as new as it can be. From
+    // then on every IMU reading has an estimate. Every one, from the first, has a status with its
+    // time: until then not located, with no bias and no variance it can name.
     let mut run = exact(standing(), 400);
     let flown = run.fly(2.0);
     let first = flown.iter().position(|(_, answer)| answer.estimate.is_some()).unwrap();
-    assert_eq!(flown[first].0.time, 0.99);
+    assert_eq!(flown[first].0.time, 1.0);
     for (truth, answer) in &flown[..first] {
         assert_eq!(answer.status.time, truth.time);
         assert!(!answer.status.located);
@@ -54,8 +55,8 @@ fn standing_pitched_past_80_degrees_it_cannot_find_itself_and_says_why() {
     let mut run = exact(steep, 400);
     let flown = run.fly(1.5);
     assert!(flown.iter().all(|(_, answer)| answer.estimate.is_none()));
-    let (_, last) = flown.last().unwrap();
-    assert!(last.notes.iter().any(|note| note.contains("pitch") && note.contains("80")), "{:?}", last.notes);
+    let notes: Vec<&String> = flown.iter().flat_map(|(_, answer)| &answer.notes).collect();
+    assert!(notes.iter().any(|note| note.contains("pitch") && note.contains("80")), "{notes:?}");
 }
 
 #[test]
@@ -80,10 +81,8 @@ fn without_a_fix_or_a_field_it_does_not_find_itself_until_one_comes() {
             assert!(answer.estimate.is_none(), "{missing} missing at {} s", truth.time);
         }
         truth.time = 2.0;
-        match missing {
-            "fix" => estimator.gnss(&sensors.gnss(&truth)),
-            _ => estimator.magnetometer(&sensors.magnetometer(&truth)),
-        }
+        estimator.gnss(&sensors.gnss(&truth));
+        estimator.magnetometer(&sensors.magnetometer(&truth));
         assert!(estimator.step(&sensors.imu(&truth)).unwrap().unwrap().estimate.is_some(), "{missing} came at 2 s");
     }
 }
@@ -121,22 +120,40 @@ fn standing_on_a_slope_it_starts_with_the_tilt_its_accelerometer_reads() {
     // turned into the body, which gives the tilt, and the compass is levelled with it.
     let sloped = Truth::still(DVec3::new(3.0, 4.0, 0.0), attitude(0.1, -0.15, -2.5));
     let mut run = exact(sloped, 400);
-    let (truth, motion, _) = run.estimates(1.0)[0];
+    let (truth, motion, _) = run.estimates(1.0025)[0];
     let estimated = DQuat::from_array(motion.attitude);
-    assert!(estimated.angle_between(truth.attitude) < 1e-12, "{estimated} against {}", truth.attitude);
+    // Within what an angle between two quaternions resolves, √(2ε) = 2e-8 rad.
+    assert!(estimated.angle_between(truth.attitude) < 1e-7, "{estimated} against {}", truth.attitude);
 }
 
 #[test]
-fn a_constant_gyroscope_bias_is_its_mean_reading_while_it_starts() {
-    // Still, the gyroscope reads its bias alone. The estimate's rates are the reading less it,
-    // and the attitude does not drift with it.
-    let bias = DVec3::new(0.02, -0.03, 0.05);
+fn it_starts_with_no_bias_and_finds_a_constant_one() {
+    // The vehicle may be turning as it starts, so the gyroscope's mean reading is not taken for
+    // its bias: the bias starts at zero. A constant one, 0.4 of the bias's starting deviation
+    // about each axis, is found within 2% in 30 s.
+    let bias = DVec3::new(0.004, -0.004, 0.004);
     let mut run = exact(standing(), 400);
     run.sensors.gyroscope_bias = bias;
-    for (truth, motion, status) in run.estimates(10.0) {
-        assert!((DVec3::from_array(status.gyro_bias) - bias).abs().max_element() < 1e-15);
-        assert!(DVec3::from_array(motion.rates).abs().max_element() < 1e-15);
-        assert!(DQuat::from_array(motion.attitude).angle_between(truth.attitude) < 1e-12);
+    let estimates = run.estimates(31.0);
+    assert_eq!(estimates[0].2.gyro_bias, [0.0; 3]);
+    let found = DVec3::from_array(estimates[estimates.len() - 1].2.gyro_bias);
+    assert!((found - bias).abs().max_element() < 8e-5, "{found} against {bias}");
+}
+
+#[test]
+fn moving_at_5_m_s_it_starts_with_the_fixs_velocity_and_refuses_no_fix() {
+    // Flying north at 5 m/s, level, as it starts. Its velocity is the newest fix's, and where it
+    // is the fix's carried on to the start's time: the estimate is the truth from the first, and
+    // stays it, every fix taken.
+    let cruising = Truth { velocity: DVec3::new(5.0, 0.0, 0.0), ..standing() };
+    let mut run = exact(cruising, 400);
+    let estimates = run.estimates(11.0);
+    let (truth, first, _) = estimates[0];
+    assert!((DVec3::from_array(first.velocity) - truth.velocity).length() < 1e-9, "{first:?}");
+    for (truth, motion, status) in &estimates {
+        assert!((DVec3::from_array(motion.position) - truth.position).length() < 1e-6, "{motion:?}\n{truth:?}");
+        assert!((DVec3::from_array(motion.velocity) - truth.velocity).length() < 1e-9, "{motion:?}");
+        assert_eq!(status.rejected_gnss, 0);
     }
 }
 
@@ -145,7 +162,9 @@ fn its_down_is_the_origins_altitude_less_the_fixes_mean_and_its_north_and_east_t
     // 10 m above the origin. Its fixes while it starts, at 0, 0.1, ... 0.9 s, put it 0.4 m above
     // and below that in turn, and 0.2 m north and south: their mean altitude is the truth, and
     // the newest, the tenth, is 0.2 m south.
-    let mut estimator = Roscopter::new(RoscopterSettings::default()).unwrap();
+    // Ninety pressures, so that it finds itself at the fix of 0.9 s, the tenth.
+    let settings = RoscopterSettings { pressure_readings: 90, ..RoscopterSettings::default() };
+    let mut estimator = Roscopter::new(settings).unwrap();
     let mut sensors = Sensors::exact(Origin::default());
     let mut truth = Truth::still(DVec3::new(0.0, 0.0, -10.0), attitude(0.0, 0.0, 0.0));
     let mut first = None;

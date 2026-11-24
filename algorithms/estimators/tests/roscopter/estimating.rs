@@ -38,7 +38,8 @@ fn yaw(estimate: &Motion) -> f64 {
 #[test]
 fn a_gyroscope_bias_that_comes_after_it_starts_is_found() {
     // 2 s in, a second after it has found itself, the gyroscope's bias steps to half the bias's
-    // starting deviation about each axis. Twenty seconds on, it has found it to within 2%.
+    // starting deviation about two axes, and to all of it about down. Twenty seconds on, it has
+    // found it to within 2%.
     let bias = DVec3::new(0.005, -0.005, 0.01);
     let mut run =
         Run::new(RoscopterSettings::default(), Sensors::exact(Origin::default()), Flight::still(standing()), 400);
@@ -64,7 +65,7 @@ fn a_wrong_starting_heading_is_put_right_the_short_way() {
     );
     let field = run.sensors.field;
     run.sensors.field = DQuat::from_rotation_z(-1.0) * field;
-    let started = run.estimates(1.0);
+    let started = run.estimates(1.0025);
     let (_, first, _) = started[started.len() - 1];
     assert!((wrapped(yaw(&first) - 3.0) - 1.0).abs() < 1e-9, "{}", yaw(&first));
     run.sensors.field = field;
@@ -78,11 +79,13 @@ fn a_wrong_starting_heading_is_put_right_the_short_way() {
 
 #[test]
 fn a_heading_correction_that_goes_part_of_the_way_goes_the_short_way() {
-    // The same start, 1 rad east of the truth across ±π, with a magnetometer trusted to 0.5 rad,
-    // so that the first correction moves the yaw P/(P + R) = 1/1.25 = 0.8 of the way. The short way
-    // that is 0.8 rad back, to 0.2 rad from the truth. The long way, 0.8 of 2π − 1 = 5.28 rad
-    // forward, would put it 1.06 rad from the truth, further than it started.
-    let settings = RoscopterSettings { heading_noise: 0.5, ..RoscopterSettings::default() };
+    // The same start, 1 rad east of the truth across ±π, with a magnetometer trusted to 0.8 rad,
+    // so that the first correction moves the yaw only part of the way: P/(P + R), with P the
+    // heading's deviation squared, 1, and what the tilt's 0.2 rad makes of the compass, tan 65.2°
+    // times that, squared: 1.19; and R 0.64. That is 0.65. The short way it is 0.65 rad back, to
+    // 0.35 rad from the truth. The long way, 0.65 of 2π − 1 = 5.28 rad forward, would put it 1.85
+    // rad from the truth, further than it started.
+    let settings = RoscopterSettings { heading_noise: 0.8, ..RoscopterSettings::default() };
     let mut run = Run::new(
         settings,
         Sensors::exact(Origin::default()),
@@ -91,35 +94,61 @@ fn a_heading_correction_that_goes_part_of_the_way_goes_the_short_way() {
     );
     let field = run.sensors.field;
     run.sensors.field = DQuat::from_rotation_z(-1.0) * field;
-    run.fly(1.0);
+    run.fly(1.0025);
     run.sensors.field = field;
-    let flown = run.estimates(2.0);
+    let flown = run.estimates(4.0);
     for (_, estimate, _) in &flown {
         assert!(wrapped(yaw(estimate) - 3.0).abs() <= 1.0 + 1e-9, "{}", yaw(estimate));
     }
     let (_, last, _) = flown[flown.len() - 1];
-    assert!(wrapped(yaw(&last) - 3.0).abs() < 0.02, "{}", yaw(&last));
+    assert!(wrapped(yaw(&last) - 3.0).abs() < 0.03, "{}", yaw(&last));
 }
 
 #[test]
-fn a_wrong_starting_position_is_put_right_when_its_starting_deviation_allows_it() {
-    // A receiver that settles as the estimator starts: its fixes put the body 20 m east until
-    // 1 s, and then where it is. Told that its starting north and east may be 30 m out, the
-    // estimator takes the right fixes when they come, and is within 5 cm of the truth a second on.
-    let mut settings = RoscopterSettings::default();
-    settings.starting_deviation[0] = 30.0;
-    settings.starting_deviation[1] = 30.0;
-    let mut run = Run::new(settings, Sensors::exact(Origin::default()), Flight::still(standing()), 400);
-    run.sensors.gnss_offset = DVec3::new(0.0, 20.0, 0.0);
-    let started = run.estimates(1.0);
-    let (_, first, _) = started[started.len() - 1];
-    assert!((first.position[1] - 22.0).abs() < 1e-9, "{:?}", first.position);
-    run.sensors.gnss_offset = DVec3::ZERO;
-    let flown = run.estimates(1.0);
-    let (truth, last, status) = flown[flown.len() - 1];
-    let error = DVec3::from_array(last.position) - truth.position;
-    assert!(error.length() < 0.05, "{error}");
-    assert_eq!(status.rejected_gnss, 0);
+fn a_receiver_that_steps_10_m_is_followed_again_when_every_fix_has_been_refused_for_lost_after() {
+    // At rest, from 3 s the receiver puts the body 10 m east of where it was, and keeps it there.
+    // Each fix is 10 m from what the filter expects, within a centimetre: refused by the gate.
+    // When every fix has been refused for `lost_after`, 5 s, the fix of that time is taken for
+    // where the body is, and the answer says so. From then the fixes agree with it.
+    let mut run =
+        Run::new(RoscopterSettings::default(), Sensors::exact(Origin::default()), Flight::still(standing()), 400);
+    run.fly(3.0);
+    run.sensors.gnss_offset = DVec3::new(0.0, 10.0, 0.0);
+    let flown = run.fly(5.0);
+    assert!(flown.iter().all(|(_, answer)| answer.notes.is_empty()), "nothing is taken before 8 s");
+    assert!(flown.iter().all(|(_, answer)| (answer.estimate.unwrap().position[1] - 2.0).abs() < 1e-6));
+    let (_, taken) = run.fly(0.0025).pop().unwrap();
+    assert!(taken.notes.iter().any(|note| note.contains("fix")), "{:?}", taken.notes);
+    // The fixes of 3 s to 7.9 s, fifty, were refused, and the fix of 8 s taken.
+    assert_eq!(taken.status.rejected_gnss, 50);
+    let (truth, motion, status) = run.estimates(3.0).pop().unwrap();
+    let off = DVec3::from_array(motion.position) - (truth.position + DVec3::new(0.0, 10.0, 0.0));
+    assert!(off.length() < 0.01, "{off}");
+    assert_eq!(status.rejected_gnss, 50);
+}
+
+#[test]
+fn a_heading_refused_for_lost_after_is_taken_from_the_compass() {
+    // At rest, from 3 s the declination it is told is 0.3 rad more than the field's: every
+    // heading is 0.3 rad from its yaw, past the gate. After 5 s of refusing them it takes the
+    // compass's, as the answer says, and goes on with the fields it then agrees with.
+    let mut run =
+        Run::new(RoscopterSettings::default(), Sensors::exact(Origin::default()), Flight::still(standing()), 400);
+    run.fly(3.0);
+    let field = run.sensors.field;
+    let declination = field.y.atan2(field.x);
+    run.estimator
+        .set_settings(RoscopterSettings { declination: Some(declination + 0.3), ..RoscopterSettings::default() })
+        .unwrap();
+    // The fields of 3 s to 7.98 s are refused, and the one of 8 s taken.
+    let flown = run.fly(5.0025);
+    let notes: Vec<&String> = flown.iter().flat_map(|(_, answer)| &answer.notes).collect();
+    assert!(notes.iter().any(|note| note.contains("heading")), "{notes:?}");
+    let (_, last, status) = run.estimates(1.0).pop().unwrap();
+    assert!((wrapped(yaw(&last) - (0.7 + 0.3))).abs() < 1e-3, "{}", yaw(&last));
+    let refused = status.rejected_magnetometer;
+    let (_, _, later) = run.estimates(1.0).pop().unwrap();
+    assert_eq!(later.rejected_magnetometer, refused);
 }
 
 #[test]
@@ -140,22 +169,26 @@ fn in_flight_with_exact_readings_the_estimate_follows_the_truth_in_the_worlds_ax
 }
 
 /// The settings for a still start, read at 400 Hz for its first second, with sensors as noisy as
-/// the settings say, a fix's altitude exact, and nothing moving the truth that its readings do
-/// not say. Each deviation is what that start finds:
+/// the settings say, a fix's altitude exact, a bias drawn as `bias_deviation` says, and nothing
+/// moving the truth that its readings do not say. Where, how fast and how high come from what the
+/// sensors' noise settings say of a fix. What has a deviation of its own is set to what that
+/// start finds:
 ///
-/// - north and east, the newest fix's: 0.01 m;
-/// - down, from exact altitudes, and the velocity, still: nothing, held to 1 mm and 1 mm/s;
-/// - roll and pitch, from the mean of about 400 accelerometer readings of 0.0123 m/s² per √Hz,
-///   each 0.245 m/s² at 400 Hz: 0.0123 m/s², or 1.25e-3 rad of g;
-/// - yaw, from the mean of 50 fields of 4e-7 T on each axis, across the level 21 µT of the
-///   field: 4e-7/(21e-6·√50) = 2.7e-3 rad; and from the tilt, 1.25e-3 rad times tan 66° of the
-///   field's dip: 2.8e-3. About 4e-3 rad in all;
-/// - the gyroscope's bias, the mean of about 400 readings of 1.13e-4 rad/s per √Hz: 1.13e-4.
+/// - roll and pitch, from the mean of 400 accelerometer readings of 0.0123 m/s² per √Hz, each
+///   0.245 m/s² at 400 Hz: 0.0123 m/s², or 1.25e-3 rad of g;
+/// - the heading's own error, from the mean of 50 fields of 2.0e-7 T on each axis, across the
+///   level 21.2 µT of the field: 2.0e-7/(21.2e-6·√50) = 1.35e-3 rad. What the tilt makes of it
+///   the start works out for itself;
+/// - the gyroscope's bias: what it is drawn from, 0.005 rad/s, a calibrated gyroscope's;
+/// - the fix's altitude, exact here: held to a millimetre.
 ///
 /// The process noise is none, since the truth has none.
 fn as_its_start_finds() -> RoscopterSettings {
     RoscopterSettings {
-        starting_deviation: [0.01, 0.01, 0.001, 0.001, 0.001, 0.001, 1.25e-3, 1.25e-3, 4e-3, 1.13e-4, 1.13e-4, 1.13e-4],
+        tilt_deviation: 1.25e-3,
+        heading_deviation: 1.35e-3,
+        bias_deviation: 0.005,
+        gnss_altitude_noise: 1e-3,
         process_noise: [0.0; 12],
         ..RoscopterSettings::default()
     }
@@ -177,10 +210,12 @@ fn mean_nees(flight: fn(Truth) -> Flight, times: &[f64]) -> Vec<f64> {
                     let mut noise = Noise::as_settings_say(&settings, 400.0, 0.0, seed + 1);
                     let barometer = noise.barometer;
                     noise.barometer = 0.0;
+                    let bias = noise.normal.three() * settings.bias_deviation;
                     let mut run = Run::new(settings, Sensors::noisy(Origin::default(), noise), flight(standing()), 400);
-                    run.fly(1.0);
+                    run.sensors.gyroscope_bias = bias;
+                    while run.step().estimate.is_none() {}
                     run.sensors.noise.as_mut().unwrap().barometer = barometer;
-                    let mut now = 1.0;
+                    let mut now = run.time(run.tick);
                     times
                         .iter()
                         .map(|time| {

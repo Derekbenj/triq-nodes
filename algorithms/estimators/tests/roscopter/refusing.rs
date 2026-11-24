@@ -156,8 +156,6 @@ fn settings_that_make_no_estimator_are_refused_by_name() {
     assert_eq!(RoscopterSettings::default().check(), Ok(()));
     let mut process = RoscopterSettings::default();
     process.process_noise[3] = f64::NAN;
-    let mut starting = RoscopterSettings::default();
-    starting.starting_deviation[8] = 0.0;
     let mut velocity = RoscopterSettings::default();
     velocity.gnss_velocity_noise[2] = -0.1;
     let bad = [
@@ -166,7 +164,12 @@ fn settings_that_make_no_estimator_are_refused_by_name() {
         (RoscopterSettings { accelerometer_noise: -1.0, ..Default::default() }, "accelerometer_noise"),
         (RoscopterSettings { magnetometer_noise: f64::INFINITY, ..Default::default() }, "magnetometer_noise"),
         (process, "process_noise[3]"),
-        (starting, "starting_deviation[8]"),
+        (RoscopterSettings { tilt_deviation: 0.0, ..Default::default() }, "tilt_deviation"),
+        (RoscopterSettings { heading_deviation: f64::NAN, ..Default::default() }, "heading_deviation"),
+        (RoscopterSettings { bias_deviation: -0.01, ..Default::default() }, "bias_deviation"),
+        (RoscopterSettings { longest_gap: 0.0, ..Default::default() }, "longest_gap"),
+        (RoscopterSettings { lost_after: -1.0, ..Default::default() }, "lost_after"),
+        (RoscopterSettings { gnss_altitude_noise: 0.0, ..Default::default() }, "gnss_altitude_noise"),
         (velocity, "gnss_velocity_noise[2]"),
         (RoscopterSettings { date: 2031.0, ..Default::default() }, "2031"),
         (RoscopterSettings { date: 2031.0, declination: Some(0.1), ..Default::default() }, "2031"),
