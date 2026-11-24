@@ -1,0 +1,13 @@
+[package]
+name = "triq-stack-stereo-rig"
+description = "A rig flown with a game controller, two cameras on it and the depth they see, in one program, which makes the lot as one kind"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+triq.workspace = true
+triq-message-types.workspace = true
+triq-simulator-bevy = { workspace = true, features = ["engine"] }
+triq-algorithm-stereo-depth.workspace = true
+serde_json.workspace = true
