@@ -37,7 +37,9 @@ use serde::{Deserialize, Serialize};
 use triq_message_types::{ControlCommand, Motion, XboxState, modes};
 
 /// Per second: let go of the left stick, it asks for this times how far the place to stop at is
-/// from where the vehicle will be [`LOOKING_AHEAD`] on, at the velocity it has.
+/// from where the vehicle will be [`LOOKING_AHEAD`] on, at the velocity it has, no faster over the
+/// ground than `max_speed`, the way that points. So an estimate that jumps away from the place, as
+/// one may when a fix comes back, brings the vehicle back no faster than the stick could fly it.
 ///
 /// The place is taken where that asks for the velocity the vehicle has as it is let go, so that
 /// nothing jumps: `1/STOPPING + LOOKING_AHEAD` of that velocity on, 4/3 s of it. The two are
@@ -47,6 +49,13 @@ use triq_message_types::{ControlCommand, Motion, XboxState, modes};
 /// what it does must come to −5 s·v. Asked as here, that integral is −k∫(p − place) dt less
 /// (1 + kτ) times the way it goes, (1/k + τ)·v; with k = 3/s and τ = 1 s that is 5.3 s·v, so the
 /// vehicle need never pass the place, and it stops 4/3 s of its speed on: 4 m from 3 m/s.
+///
+/// The two go with the cascade's default north and east velocity loops, 0.1 g per m/s, 0.01 g per
+/// metre and less 0.1 g per m/s², on the reference vehicle: a cascade tuned otherwise needs them
+/// chosen again. Of k at 0.5, 1, 1.5, 2 and 3/s, each with τ at 0, 0.5, 1, 1.5 and 2 s, flown from
+/// 1, 2 and 3 m/s held for 30 s and for 2 s, only k = 2/s and 3/s with τ = 1 s stopped within 8 s,
+/// no more than 5/3 s of the speed on and no more than half a metre back, every time; 3/s has the
+/// margin (4.1 m, 0.26 m and 3.2 s from 3 m/s, against 4.8 m, 0.44 m and 3.6 s).
 const STOPPING: f64 = 3.0;
 /// Seconds: see [`STOPPING`].
 const LOOKING_AHEAD: f64 = 1.0;
@@ -235,12 +244,13 @@ impl Pilot {
     }
 
     /// North and east, the velocity to ask for: the left stick's, turned by the heading; or, let
-    /// go, toward the place to stop at.
+    /// go, toward the place to stop at, no faster than the stick's most.
     fn level_velocity(&mut self, sticks: &Sticks, body: &Body) -> DVec2 {
         let (here, going) = (body.position.truncate(), body.velocity.truncate());
         if sticks.forward == 0.0 && sticks.right == 0.0 {
             let place = *self.place.get_or_insert(here + (1.0 / STOPPING + LOOKING_AHEAD) * going);
-            return STOPPING * (place - (here + LOOKING_AHEAD * going));
+            let toward = STOPPING * (place - (here + LOOKING_AHEAD * going));
+            return toward.clamp_length_max(self.settings.max_speed);
         }
         self.place = None;
         let (sin, cos) = heading(body.attitude).sin_cos();

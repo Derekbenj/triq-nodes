@@ -301,9 +301,20 @@ more than half a metre. Tried from 3 m/s after 30 s: the place where the stick w
 k·(place − p), k = 1/s, goes 2.9 m on and comes all of that back; `POSITION_YAW` there goes 3.4 m
 on (both the review's); with the place ahead but no look ahead, k·(place − p) goes 5.2 m on and
 comes 2.3 m back at k = 1/s, 3.5 m and 2.4 m at 2/s, as the integrals can then be unlearned only past
-the place. Of the laws tried with a look ahead of 0 to 2 s and k from 0.5/s to 3/s, two met every
-bound from every speed: k = 2/s and 3/s with a second's look ahead; 3/s has the margin. The place is held while the stick is let go: a vehicle
-pushed off it is brought back, at 3 m/s per metre it was pushed, which nothing limits.
+the place. Of k at 0.5, 1, 1.5, 2 and 3/s, each with τ at 0, 0.5, 1, 1.5 and 2 s, two met every
+bound from every speed: k = 2/s and 3/s with τ = 1 s; 3/s has the margin (4.1 m, 0.26 m back and
+3.2 s from 3 m/s, against 4.8 m, 0.44 m and 3.6 s). They go with the cascade's default north and
+east velocity loops, 0.1 g per m/s, 0.01 g per metre and less 0.1 g per m/s², which hold the drag
+that is unlearned: a cascade tuned otherwise needs k and τ chosen again. They are constants,
+`STOPPING` and `LOOKING_AHEAD` in `src/pilot.rs`. The place is held while the stick is let go: a vehicle
+pushed off it, or an estimate that jumps away from it, as one may when a fix comes back after
+fixes were lost, is brought back at 3 m/s a metre, but no faster over the ground than `max_speed`,
+the way the law points; with `max_speed` 0, not at all. Moved 10 m off its place, it comes back at
+no more than 2.25 m/s (the velocity loops never reach the 3 m/s asked in that time), within 0.1 m
+after 6.9 s, past the place by 0.08 m; with no limit it was asked for 30 m/s, tilted to the
+cascade's 25°, went at 4.4 m/s and was back only after 9.1 s. The limit changes none of the stops
+above: from 3 m/s the most asked while stopping is the 2.90 m/s it was let go at, and the
+numbers are as they were.
 
 **Before a pilot, and without one.** Until it has heard a controller that is connected it sends
 nothing, so a vehicle on the ground stays still and one a path manager flies stays the path
