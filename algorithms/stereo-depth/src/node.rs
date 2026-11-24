@@ -4,13 +4,20 @@
 //! of a camera at once, and grey is all the matching needs, at a quarter of the bytes. The newest
 //! pair is matched and anything older is dropped, never queued: a queue cannot make a matcher
 //! that is slower than the cameras catch up, it only makes every answer later.
+//!
+//! The baseline is what the newest mounts heard say when a pair is matched. Mounts arrive
+//! sooner than pictures, which a renderer hands back a frame or more after it drew them, so
+//! the few pairs in flight when the cameras are moved apart are matched with the new baseline:
+//! their depths are off by the ratio of the new to the old. That lasts a few frames, and the
+//! maps after them are right. A rig keeps its baseline as it moves and turns, so only a change
+//! of spacing does it, which is made by hand and seldom.
 use crate::grey::Grey;
 use crate::pairing::{Pair, Pairing, Side};
 use crate::post::clean;
-use crate::{INVALID, MatchParams, SUBPIXEL, StereoParams, focal_px};
+use crate::{INVALID, MatchParams, SUBPIXEL, StereoParams, Unusable, baseline_m, focal_px};
 use std::time::{Duration, Instant};
 use triq::prelude::*;
-use triq_message_types::{Depth, Frame};
+use triq_message_types::{Depth, Frame, Mounts};
 
 /// What a matcher gives back: the disparity of every left pixel, or why it could not.
 pub type Matched = std::result::Result<Vec<u16>, String>;
@@ -37,9 +44,13 @@ pub struct Stage {
 
 #[derive(Ports)]
 pub struct StereoPorts {
-    /// triq-simulator-bevy's `camera` on mount 0, and the one on mount 1.
+    /// The left camera and the right one: triq-simulator-bevy's `camera` on mount `left_mount`,
+    /// and the one on `right_mount`.
     pub left: Input<[u8], Frame>,
     pub right: Input<[u8], Frame>,
+    /// The mounts the two cameras ride, as they hear them. While mounts are heard, the distance
+    /// between the two cameras' mounts is the baseline.
+    pub mounts: Input<Mounts>,
     /// Maps are large: each listener keeps only the newest two.
     #[port(queue = 2)]
     pub depth: Output<[f32], Depth>,
@@ -66,14 +77,18 @@ pub struct Stereo<M: Matcher> {
     paired_at: Instant,
     /// When a picture last came from the left camera and from the right one.
     heard: [Option<Instant>; 2],
+    /// The newest mounts heard, and the baseline of the last that gave one.
+    mounts: Option<Mounts>,
+    mounted_m: Option<f32>,
 }
 
 impl<M: Matcher> Stereo<M> {
     /// A node that matches with `matcher`.
     pub fn with(matcher: M, params: StereoParams) -> triq::Result<Self> {
-        params.matching.check().map_err(Error::Mismatch)?;
+        params.check().map_err(Error::Mismatch)?;
         let pairing = Pairing::new(KEEP, within(&params));
-        Ok(Self { matcher, params, pairing, sent: 0, paired_at: Instant::now(), heard: [None; 2] })
+        let heard = [None; 2];
+        Ok(Self { matcher, params, pairing, sent: 0, paired_at: Instant::now(), heard, mounts: None, mounted_m: None })
     }
 
     /// Match a pair and send its depth map.
@@ -87,9 +102,26 @@ impl<M: Matcher> Stereo<M> {
             );
             return Err(Error::Other(problem));
         }
+        let (left_mount, right_mount) = (self.params.left_mount, self.params.right_mount);
+        let mut unusable = None;
+        let baseline = match self.mounts.map(|mounts| baseline_m(&mounts, left_mount, right_mount)) {
+            None => self.params.baseline_m,
+            Some(Ok(baseline)) => {
+                self.mounted_m = Some(baseline);
+                baseline
+            }
+            // The pair is matched as the last mounts that gave a baseline said, and what is wrong
+            // with these is said on the node.
+            Some(Err(Unusable::NoDistance(problem))) => {
+                unusable = Some(problem);
+                self.mounted_m.unwrap_or(self.params.baseline_m)
+            }
+            // What two cameras that are not side by side see means nothing to the matching.
+            Some(Err(Unusable::NotSideBySide(problem))) => return Err(Error::Other(problem)),
+        };
         let disparity = self.matcher.disparities(left, right, &self.params.matching).map_err(Error::Other)?;
         let disparity = clean(disparity, left, &self.params);
-        let (focal, baseline) = (focal_px(left.height as u32, self.params.fov_degrees), self.params.baseline_m);
+        let focal = focal_px(left.height as u32, self.params.fov_degrees);
         let scale = focal * baseline * SUBPIXEL as f32;
         let mut map = depth.loan(disparity.len())?;
         let mut known = 0;
@@ -112,7 +144,7 @@ impl<M: Matcher> Stereo<M> {
             baseline_m: baseline,
         };
         map.send()?;
-        Ok(())
+        unusable.map_or(Ok(()), |problem| Err(Error::Other(problem)))
     }
 }
 
@@ -128,8 +160,11 @@ impl<M: Matcher + Default> Node for Stereo<M> {
         Self::with(M::default(), params)
     }
 
-    /// Called when a picture arrives from either camera.
+    /// Called when a picture arrives from either camera, or mounts from what they ride.
     fn run(&mut self, ports: &mut StereoPorts) -> triq::Result {
+        if let Some(mounts) = ports.mounts.latest()? {
+            self.mounts = Some(*mounts);
+        }
         let mut refused = None;
         for (side, input) in [(Side::Left, &ports.left), (Side::Right, &ports.right)] {
             while let Some(sample) = input.recv()? {
@@ -187,7 +222,7 @@ impl<M: Matcher + Default> Node for Stereo<M> {
     }
 
     fn set_params(&mut self, params: StereoParams) -> triq::Result {
-        params.matching.check().map_err(Error::Mismatch)?;
+        params.check().map_err(Error::Mismatch)?;
         self.pairing.set_within(within(&params));
         self.params = params;
         Ok(())
