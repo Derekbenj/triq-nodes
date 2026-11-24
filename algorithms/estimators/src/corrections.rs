@@ -91,11 +91,14 @@ pub fn pressure(
 /// the filter would take that for a reading of the tilt. With fixes holding the tilt through
 /// gravity it does little harm; without them nothing else holds it, the headings come fifty a
 /// second, and the tilt and its covariance run away: at rest, five, twenty and thirty seconds
-/// after the fixes stop, the mean NEES of sixteen runs is 15, 35 and 105, and grows on; kept to
-/// the yaw it is 14, 13 and 12. So the tilt is a consider state for the heading, as in the
-/// Schmidt filter, and as ROScopter's own `partial_measurement_update` allows for chosen states
-/// (`estimator_ekf.cpp:106-140`, after Brink, 2017): its uncertainty is counted, and it is not
-/// corrected. The bias about down is corrected with the yaw because, near level, it is what
+/// after the fixes stop, the mean NEES of sixteen runs is 15, 35 and 105, and 358 ten seconds
+/// later; kept to the yaw and the bias about down it is 13.9, 12.5 and 12.3. So the tilt is a
+/// consider state for the heading, as in the Schmidt filter, and as ROScopter's own
+/// `partial_measurement_update` allows for chosen states (`estimator_ekf.cpp:106-140`, after
+/// Brink, 2017): its uncertainty is counted, and it is not corrected. The gain's rows for the
+/// states it corrects are the whole gain's, P_s·Jᵀ·S⁻¹, which are the best for them given that the
+/// rest is not corrected, and Joseph's form keeps the covariance right for any gain: the README
+/// works it through. The bias about down is corrected with the yaw because, near level, it is what
 /// turns the yaw; the biases about front and right turn roll and pitch, and correcting them from
 /// the heading would ask the compass for the tilt again.
 pub fn heading(

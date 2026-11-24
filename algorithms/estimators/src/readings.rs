@@ -11,7 +11,8 @@ pub enum Reading {
 }
 
 /// The kinds of reading, in the order ROScopter puts in readings of one time: the magnetometer,
-/// then the barometer, then the fix.
+/// then the barometer, then the fix. Each kind's place in that order is also where the estimator
+/// keeps the time of the last of it taken.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Kind {
     Magnetometer,

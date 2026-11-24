@@ -284,7 +284,7 @@ pub struct Roscopter {
     /// Readings of the other sensors, in time order, waiting for an IMU reading that reaches them.
     held: Vec<Reading>,
     /// The time of the last reading of each kind taken, to pass over one that comes twice: the
-    /// magnetometer's, the barometer's and the receiver's.
+    /// magnetometer's, the barometer's and the receiver's, at each kind's place in [`Kind`].
     taken: [Option<f64>; 3],
     refused: Refused,
     /// Since when every fix, and every field, has been refused, if each has.

@@ -58,10 +58,9 @@ impl Filter {
     /// The state takes a step of Heun's method, x + (f(x, u) + f(x + f(x, u)·dt, u))·dt/2, which
     /// is right to the second order in dt for an input held over the step, where Euler's
     /// x + f(x, u)·dt is right to the first: halving dt quarters what it leaves out, where
-    /// Euler's halves it. Its covariance is carried by the
-    /// linearised motion's transition to second order, Ad = I + A·dt + A²·dt²/2, with A at the
-    /// state the step starts from, and gains (Q + G·N·Gᵀ)·dt, for Q the states' densities and N
-    /// the IMU's. The IMU's error over a step is that of its reading, held: white noise read at
+    /// Euler's halves it. Its covariance is carried by the linearised motion's transition to
+    /// second order, Ad = I + A·dt + A²·dt²/2, with A at the state the step starts from, and gains
+    /// (Q + G·N·Gᵀ)·dt, for Q the states' densities and N the IMU's. The IMU's error over a step is that of its reading, held: white noise read at
     /// 1/dt has the variance N/dt, and moves the state by G·e·dt, of variance G·N·Gᵀ·dt.
     pub fn predict(&mut self, reading: &ImuReading, dt: f64, noise: &ProcessNoise) -> Result<(), String> {
         if !(dt.is_finite() && dt > 0.0) {

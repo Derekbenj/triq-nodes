@@ -37,7 +37,8 @@ pub struct StartSettings<'a> {
     pub gnss_velocity: [f64; 3],
     /// The deviation of a pressure, in pascals.
     pub barometer: f64,
-    /// The deviation of the roll and of the pitch the accelerometer gives, in radians.
+    /// The deviation of the roll and of the pitch it starts with, in radians: how far the means it
+    /// starts from may lean from the attitude at their middle.
     pub tilt: f64,
     /// The deviation of the heading the field gives besides what the tilt's makes of it, in radians.
     pub heading: f64,
