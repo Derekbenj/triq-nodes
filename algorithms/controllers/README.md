@@ -267,37 +267,82 @@ going on to where the height held had got to.
 
 The velocity is along the world's axes, turned from the stick by the estimate's heading: the level
 direction of the body's front, the yaw the cascade takes. Pitched straight up or down the front
-has no level part; the right axis then is level, and the heading is a quarter turn to the left of
-it, the way the body faced before it pitched. (The cascade refuses its velocity modes there, as it
-refuses every mode with angles.)
+has no level part; the right axis, square to it, is then level, and the heading is a quarter turn
+to the left of the right axis. For a body that only pitched, that is the way it faced before; a
+roll as well turns its right about the vertical front, and the heading with it. (The cascade
+refuses its velocity modes there, as it refuses every mode with angles.)
 
-**No pilot.** A controller that says it is not connected (the xbox node sends one all-zero state
-when its controller is unplugged), one never heard, and one not heard for `timeout` seconds of the
-estimates' time, counted from the first estimate after it, is taken as one whose sticks are let go:
-it sends no velocity and no turn, and the height it held, or, if the triggers were moving that,
-where the vehicle is. A vehicle in the air must not
-fall because a controller's battery died, and one that heard nothing would: the cascade lets go
-after its timeout, and the body stops its rotors. A controller let go of for its age stays let go
-of, as everything followed here is, until a new state is heard.
+**Letting go of the left stick.** Asked for no velocity, a vehicle on the cascade's defaults does
+not stop: its north and east velocity loops hold the rotors' drag in their integrals of the
+velocity error, and unlearn it only as the vehicle goes, as many metres as they learned (14.3 m
+after 30 s at 3 m/s, 4.7 m at 1 m/s, still within 0.1 m of where it ends only after a minute). So,
+let go, it takes a place to stop at and asks for 3/s times how far that is from where the vehicle
+will be a second on, at the velocity it has, k·(place − (p + τ·v)), until the stick moves again;
+the triggers and the turn go on working meanwhile. The place is taken where that asks for the
+velocity the vehicle has as it is let go, (1/k + τ)·v on, so nothing jumps. Why those two: to
+unlearn what the integrals hold, c·v/(g·0.01) = 5 s times v after a long flight, the integral of
+what the vehicle is asked less what it does must come to −5 s·v; asked as here it is
+−k∫(p − place) dt less (1 + kτ)(1/k + τ)·v, and with k = 3/s and τ = 1 s the second part alone is
+5.3 s·v. So the vehicle need not pass the place to unlearn it, and stops 4/3 s of its speed on.
 
-On time it is as the other nodes are, but for two things. It answers every estimate, the first
-too, and goes on answering with no pilot. The first estimate, time that goes back and a gap of more
-than 0.1 s start the height held again, where the vehicle is. An estimate of the same moment as the
-last is passed over; one with a number that is not one is refused, reported, and changes nothing.
-New settings start it again: the height held is where the vehicle is at the next estimate, and
-the controller is listened to afresh.
+| Let go from | after | goes on | comes back | slower than 0.1 m/s after |
+| --- | --- | --- | --- | --- |
+| 3 m/s (2.90 reached) | 30 s | 4.12 m | 0.26 m | 3.2 s |
+| 3 m/s (1.66 reached) | 2 s | 2.26 m | 0.04 m | 2.9 s |
+| 2 m/s (1.93) | 30 s | 2.75 m | 0.17 m | 3.0 s |
+| 2 m/s (1.11) | 2 s | 1.51 m | 0.03 m | 2.6 s |
+| 1 m/s (0.97) | 30 s | 1.37 m | 0.08 m | 2.6 s |
+| 1 m/s (0.56) | 2 s | 0.75 m | 0.01 m | 2.1 s |
+
+It goes on past the place by its attitude's lag, and creeps back onto it at no more than 3 cm/s as
+the integrals unlearn what is left. The bounds asked of it (`tests/pilot.rs`) are slower than
+0.1 m/s within 8 s, no more than 5 m on from 3 m/s and as much less from less, and never back by
+more than half a metre. Tried from 3 m/s after 30 s: the place where the stick was let go and
+k·(place − p), k = 1/s, goes 2.9 m on and comes all of that back; `POSITION_YAW` there goes 3.4 m
+on (both the review's); with the place ahead but no look ahead, k·(place − p) goes 5.2 m on and
+comes 2.3 m back at k = 1/s, 3.5 m and 2.4 m at 2/s, as the integrals can then be unlearned only past
+the place. Of the laws tried with a look ahead of 0 to 2 s and k from 0.5/s to 3/s, two met every
+bound from every speed: k = 2/s and 3/s with a second's look ahead; 3/s has the margin. The place is held while the stick is let go: a vehicle
+pushed off it is brought back, at 3 m/s per metre it was pushed, which nothing limits.
+
+**Before a pilot, and without one.** Until it has heard a controller that is connected it sends
+nothing, so a vehicle on the ground stays still and one a path manager flies stays the path
+manager's. From then on it answers every estimate. A controller that says it is not connected (the
+xbox node sends one all-zero state when its controller is unplugged), and one not heard for
+`timeout` seconds of the estimates' time, counted from the first estimate after it, is taken as one
+whose sticks are let go: the vehicle stops as above, and keeps the height it held, or, if the
+triggers were moving that, the height it is at. A vehicle in the air must not fall because a
+controller's battery died, and one that heard nothing would: the cascade lets go after its timeout,
+and the body stops its rotors. Lost at 3 m/s it stops 4.1 m on, as if let go. A controller let go
+of for its age stays let go of, as everything followed here is, until a new state is heard. With
+a pilot heard and the sticks at rest on the ground, the cascade is asked to hold the vehicle where
+it is, and its rotors carry the weight; the right trigger then lifts it off.
+
+**Heard, and not.** What it holds, the height and the place, it holds while something hears it:
+`Output::send` says how many inputs took a command, and when none did it holds nothing, and takes
+both afresh at the next estimate. So wired late to a vehicle something else lifted, or handed back
+after something else flew it, its first command heard holds the vehicle where it is then. Anything
+that hears it counts, a recorder as much as a cascade.
+
+On time it is as the other nodes are, but for two things: it answers every estimate, the first too,
+once it has heard a pilot, and goes on answering without one. The first estimate, time that goes
+back and a gap of more than 0.1 s take the height and the place afresh, where the vehicle is. An
+estimate of the same moment as the last is passed over; one with a number that is not one is
+refused, reported, and changes nothing. New settings are taken from the next estimate; what it
+holds and heard stays.
 
 **Getting into the air, and back.** Taking off and landing are not this node's: it flies a vehicle
 that is in the air. Today a vehicle gets there on the first track, from a path manager's mission:
 one that begins below the path manager's `takeoff_height` climbs there first, and
 `"action": "hold"` holds it where it is. Then the follower's `command` is disconnected from the
 cascade, and this node's connected; to land, the other way round, and `"action": "land"`. A cascade
-wired to both hears both, and does not follow the newer: each time it runs it takes the last of
-the commands waiting (`Input::latest`), and triq's input hands it those in turn, one from each
-sender, starting after the sender it last took from. Which sender's is last changes from one run to
-the next with when each arrived; and the two are different modes, the follower's
-`ATTITUDE_YAW_RATE_THRUST` and this one's, so each change starts the history of every loop in the
-cascade again. Neither flies the vehicle. Wire one at a time.
+wired to both hears both, and follows neither: each time it runs it takes the last of the commands
+waiting (`Input::latest`), and triq's input hands it those in turn, one from each sender, starting
+after the sender it last took from. Which sender's is last changes from one run to the next with
+when each arrived; the two are different modes, the follower's `ATTITUDE_YAW_RATE_THRUST` and this
+one's, and each change starts the history of every loop in the cascade again. In the review's run
+over triq the cascade took the follower's command for 706 of 965 wrenches and this node's for 259:
+it held its height and stayed upright, but went where neither asked. Wire one at a time.
 
 ## `signal_generator`
 
@@ -442,6 +487,13 @@ The speed and the yaw rate are flightstack's `VelocityLimits`; it has no rate of
 and those are chosen here, slower down than up as is usual, for a rotor coming down into its own
 wash. Each limit may be 0, which keeps that still. The timeout may not: a controller that has gone
 quiet is never believed for ever, as a command or a trajectory may be.
+
+The limits are what the sticks ask for, and nothing here knows what the vehicle makes. A climb is
+braked at no more than the cascade's least throttle gives, 0.38 g, and a descent at its most, 0.31 g,
+so let go the vehicle goes on about v²/(2·3.8 m/s²) and its lag, 0.18 s of v: 0.6 m from 2 m/s,
+3.3 m from 5 m/s. At `max_climb` 10 the held height runs 19 m ahead, the vehicle climbs faster than
+asked as it closes on it, to 11.9 m/s, and goes on 11.5 m when let go: a climb limit is worth what
+the vehicle can brake from.
 
 ### `signal_generator`
 
@@ -905,7 +957,9 @@ is as it was.
 ### The velocity commander
 
 The sources are flightstack's `crates/control/src/velocity.rs` and the rig's `rig.rs`. ROScopter
-has no stick commander: its `velocity_manager.py` flies waypoints. flightstack's `TimedVelocity` is
+has no stick commander: its `velocity_manager.py` flies waypoints, and its `velocity_commander.py`
+is a script that sends three velocities five seconds apart in `MODE_XVEL_YVEL_YAWRATE_ALTITUDE`,
+this node's mode, with a height of 10 m held. flightstack's `TimedVelocity` is
 not a stick either: a velocity north and east with an absolute down and a yaw rate, held for a time
 and then zero velocity at that down, sent as `VelocityAltitudeYawRate`. Its limits, 3 m/s over the
 ground and 1 rad/s, are the defaults here; its `max_abs_down` of 100 m is a bound on where it may
@@ -919,20 +973,20 @@ drag c = 0.49 m/s² per m/s and the body's 0.0144 m/s² per (m/s)²:
 | Flight | Worked out | Flown | Bound |
 | --- | --- | --- | --- |
 | held forward, 3 m/s asked | V/V* has poles at −0.074 and −0.67 rad/s: 1.3% short at 45 s, never over | 2.965 m/s at 45 s, never over | 2.5% short after 45 s, 1% over |
-| let go after 30 s of that | comes to rest 14.7 m on | 14.3 m; slower than 5 mm/s by 100 s | 14.7 ± 1.5 m, 1 cm/s |
+| let go after 30 s of that | a place 4/3 s of its speed on, never passed to unlearn the integrals | 4.12 m on, 0.26 m back, slower than 0.1 m/s after 3.2 s | 5 m, 0.5 m, 8 s; on the place within 5 cm after 30 s |
 | forward and turning at 0.25 rad/s | its heading turns at 0.252, 1/cos 7° of it; 0.70 of 3 m/s, 2.11 m/s, round 8.4 m | 2.11 m/s round 8.37 m | 3%, 2% |
 | climbing at 2 m/s, let go | 2.8 m behind; goes on 0.8 m, then back | 0.61 m, within 1.2 cm after 6 s | 0.9 m, 5 cm |
 
-**Let go, it goes on.** In the velocity modes the cascade's north and east velocity loops hold the
-drag with their integrals: at 3 m/s they ask 0.15 g of tilt, from 14.7 m of error integrated, at
-0.01 g per metre. Asked for no speed, the vehicle goes on until that is unlearned, and an integral
-of the velocity error is distance: ∫(0 − v) dt is what was learned, less. So let go at v it comes to
-rest c·v/(g·ki) on, 15 m from 3 m/s, closing at the slow pole's 13.5 s. It does stay there. That is
-the cascade's tuning in the reference vehicle's air, which this node cannot change: only a position
-held would bring it back to where it was let go, and none of the cascade's modes with a velocity
-holds one across. Nor can it make the cascade quicker to a speed: 0.70 of a velocity turning at
-0.25 rad/s, so a circle flown with both sticks over is smaller than the stick's speed over its yaw
-rate.
+**Let go, it would go on.** In the velocity modes the cascade's north and east velocity loops hold
+the drag with their integrals, at 0.01 g per metre of velocity error integrated: after 30 s at
+3 m/s they have learned 14.7 m of it, 0.15 g of tilt. Asked for no speed, the vehicle goes on until
+that is unlearned, and an integral of the velocity error is distance: ∫(0 − v) dt is what was
+learned, less. So asked for nothing it comes to rest what was learned on: c·v/(g·ki), 15 m from
+3 m/s, only after a long flight, when the integral has all of the drag; less after a short one,
+4.7 m after 30 s at 1 m/s, and in either case closing at the slow pole's 13.5 s. The cascade is
+left as it is, and the node holds a place instead (above). Nor can it make the cascade quicker to
+a speed: 0.70 of a velocity turning at 0.25 rad/s, so a circle flown with both sticks over is
+smaller than the stick's speed over its yaw rate.
 
 ### The signal generator
 

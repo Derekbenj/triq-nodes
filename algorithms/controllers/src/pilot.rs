@@ -12,19 +12,44 @@
 //! height held at the rate they ask, and let go of, the height held is where the vehicle is then,
 //! so that it stops there rather than going on to where the height held had got to.
 //!
-//! A controller that says it is not connected, one never heard, and one not heard for `timeout`
-//! seconds of the estimates' time, is no pilot, and is taken as one whose sticks are let go: the
-//! vehicle is held where it is. It is not left to fall: a vehicle in the air that heard nothing
-//! would stop its rotors.
+//! Let go of the left stick, it takes a place to stop at, and asks for a velocity toward it
+//! (below, [`STOPPING`]), until the stick moves again. Asked for no velocity, the vehicle would
+//! go on: the cascade's velocity loops hold the rotors' drag with what they have learned, and
+//! unlearn it only as the vehicle goes, some 15 m after a long flight at 3 m/s.
+//!
+//! Until it has heard a controller that is connected it sends nothing, so that a vehicle on the
+//! ground stays still and one something else flies stays that one's. From then on it answers
+//! every estimate: a controller that says it is not connected, or is not heard for `timeout`
+//! seconds of the estimates' time, is no pilot, and is taken as one whose sticks are let go. A
+//! vehicle in the air is not left to fall: one that heard nothing would stop its rotors.
+//!
+//! What it holds, the height and the place, it holds only while something hears it. Its commands
+//! heard by nothing, it takes them afresh at the next estimate: wired late, or again, it holds
+//! the vehicle where it is then, not where it was when it last was heard.
 mod node;
 
 pub use node::{PilotNode, PilotPorts};
 
 use crate::following::LONGEST_STEP;
 use crate::position::Body;
-use glam::{DMat3, DQuat};
+use glam::{DMat3, DQuat, DVec2};
 use serde::{Deserialize, Serialize};
 use triq_message_types::{ControlCommand, Motion, XboxState, modes};
+
+/// Per second: let go of the left stick, it asks for this times how far the place to stop at is
+/// from where the vehicle will be [`LOOKING_AHEAD`] on, at the velocity it has.
+///
+/// The place is taken where that asks for the velocity the vehicle has as it is let go, so that
+/// nothing jumps: `1/STOPPING + LOOKING_AHEAD` of that velocity on, 4/3 s of it. The two are
+/// chosen for the cascade on its defaults. Its north and east velocity loops hold the rotors' drag
+/// in their integrals, at 0.01 g per metre of velocity error integrated: after a long flight at v,
+/// c·v/(g·0.01) = 5 s times v. To unlearn that, the integral of what the vehicle is asked less
+/// what it does must come to −5 s·v. Asked as here, that integral is −k∫(p − place) dt less
+/// (1 + kτ) times the way it goes, (1/k + τ)·v; with k = 3/s and τ = 1 s that is 5.3 s·v, so the
+/// vehicle need never pass the place, and it stops 4/3 s of its speed on: 4 m from 3 m/s.
+const STOPPING: f64 = 3.0;
+/// Seconds: see [`STOPPING`].
+const LOOKING_AHEAD: f64 = 1.0;
 
 /// A velocity commander's settings.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -81,15 +106,27 @@ impl PilotSettings {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Pilot {
     settings: PilotSettings,
-    /// The newest state of the controller, and the time of the first estimate after it came.
-    heard: Option<(XboxState, Option<f64>)>,
-    /// The time of the last estimate answered.
+    /// The controller's newest state, until it is let go of.
+    controller: Option<Heard>,
+    /// Whether a connected controller has been heard: until one is, it says nothing.
+    flown: bool,
+    /// The time of the last estimate taken.
     last: Option<f64>,
-    /// The height it holds, as a down in metres, and whether the triggers moved it at the last
-    /// estimate.
+    /// The height it holds, while something hears it.
     height: Option<Height>,
+    /// Where it stops, north and east, once the left stick is let go, while something hears it.
+    place: Option<DVec2>,
 }
 
+/// A controller's state, and the time of the first estimate after it came, which its age is
+/// counted from.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Heard {
+    state: XboxState,
+    since: Option<f64>,
+}
+
+/// The height held, as a down in metres, and whether the triggers moved it at the last estimate.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Height {
     down: f64,
@@ -109,21 +146,38 @@ struct Sticks {
 impl Pilot {
     pub fn new(settings: PilotSettings) -> Result<Self, String> {
         settings.check()?;
-        Ok(Self { settings, heard: None, last: None, height: None })
+        Ok(Self { settings, controller: None, flown: false, last: None, height: None, place: None })
+    }
+
+    /// Take `settings` from the next estimate on, keeping what it holds and what it heard; or why
+    /// they make no commander, changing nothing.
+    pub fn set_settings(&mut self, settings: PilotSettings) -> Result<(), String> {
+        settings.check()?;
+        self.settings = settings;
+        Ok(())
     }
 
     /// Take `state` as the controller's from the next estimate on, in place of anything older.
     pub fn hear(&mut self, state: XboxState) {
-        self.heard = Some((state, None));
+        self.controller = Some(Heard { state, since: None });
+        self.flown |= state.connected;
+    }
+
+    /// Nothing heard the last command: hold nothing, and take the height and the place afresh at
+    /// the next estimate.
+    pub fn unheard(&mut self) {
+        self.height = None;
+        self.place = None;
     }
 
     /// What the cascade is to fly, for a vehicle that moves as `motion` does: it has the motion's
-    /// time. An estimate of the same moment as the last is passed over, with none.
+    /// time. None for an estimate of the same moment as the last, and before a connected
+    /// controller has been heard.
     ///
     /// The first estimate, time that goes back (the world started again) and a gap of more than
-    /// [`LONGEST_STEP`] start the height held again, where the vehicle is. An estimate with a
-    /// number that is not one, or an attitude that is no rotation, is refused with the reason,
-    /// and changes nothing.
+    /// [`LONGEST_STEP`] take the height and the place afresh, where the vehicle is. An estimate
+    /// with a number that is not one, or an attitude that is no rotation, is refused with the
+    /// reason, and changes nothing.
     pub fn answer(&mut self, motion: &Motion) -> Result<Option<ControlCommand>, String> {
         let time = motion.time;
         if !time.is_finite() {
@@ -133,54 +187,82 @@ impl Pilot {
             return Ok(None);
         }
         let body = Body::new(motion)?;
+        // Nothing is refused from here on.
         let dt = self.last.map(|last| time - last).filter(|dt| *dt > 0.0 && *dt <= LONGEST_STEP);
-        let sticks = self.sticks(time);
-        let PilotSettings { max_speed, max_climb, max_descent, max_yaw_rate, .. } = self.settings;
-
-        // Up is positive here, and a down is negative up.
-        let climb = sticks.up * if sticks.up > 0.0 { max_climb } else { max_descent };
-        let here = Height { down: body.position.z, moving: false };
-        let before = dt.and(self.height).unwrap_or(here);
-        let height = if climb != 0.0 {
-            Height { down: before.down - climb * dt.unwrap_or(0.0), moving: true }
-        } else if before.moving {
-            here
-        } else {
-            before
-        };
-
-        let (sin, cos) = heading(body.attitude).sin_cos();
-        let (forward, right) = (sticks.forward * max_speed, sticks.right * max_speed);
-        let north = cos * forward - sin * right;
-        let east = sin * forward + cos * right;
-        let values = [north, east, height.down, sticks.turn * max_yaw_rate];
-        self.height = Some(height);
         self.last = Some(time);
+        if dt.is_none() {
+            self.unheard();
+        }
+        if !self.flown {
+            return Ok(None);
+        }
+        let sticks = self.believed(time).map_or_else(Sticks::default, |state| read(&state, self.settings.deadzone));
+        let down = self.hold_height(sticks.up, body.position.z, dt.unwrap_or(0.0));
+        let [north, east] = self.level_velocity(&sticks, &body).to_array();
+        let values = [north, east, down, sticks.turn * self.settings.max_yaw_rate];
         Ok(Some(ControlCommand { time, mode: modes::VELOCITY_ALTITUDE_YAW_RATE, values, valid: true }))
     }
 
-    /// What the pilot asks for at `time`: at rest if there is none. A controller not connected, or
-    /// not heard for the timeout, is let go of for good: one heard before the world's clock
+    /// The controller's state at `time`, if it is believed: connected, and no more than `timeout`
+    /// old. One that is not is let go of for good, so that one heard before the world's clock
     /// started again is never believed again, though the clock runs on past when it came.
-    fn sticks(&mut self, time: f64) -> Sticks {
-        let Some((state, since)) = self.heard.as_mut() else { return Sticks::default() };
-        let age = time - *since.get_or_insert(time);
-        if !(state.connected && (0.0..=self.settings.timeout).contains(&age)) {
-            self.heard = None;
-            return Sticks::default();
+    fn believed(&mut self, time: f64) -> Option<XboxState> {
+        let heard = self.controller.as_mut()?;
+        let age = time - *heard.since.get_or_insert(time);
+        if heard.state.connected && (0.0..=self.settings.timeout).contains(&age) {
+            return Some(heard.state);
         }
-        let deadzone = self.settings.deadzone;
-        let [right, down] = stick(state.left_x, state.left_y, deadzone);
-        let [turn, _tilt] = stick(state.right_x, state.right_y, deadzone);
-        let up = trigger(state.right_trigger, deadzone) - trigger(state.left_trigger, deadzone);
-        // Up on a stick is a negative value, and means forward.
-        Sticks { forward: -down, right, up, turn }
+        self.controller = None;
+        None
+    }
+
+    /// The down to hold, for a vehicle at `down`, `dt` seconds after the last estimate, the
+    /// triggers asking for `up` of their most.
+    fn hold_height(&mut self, up: f64, down: f64, dt: f64) -> f64 {
+        // Metres a second up: the right trigger's share of the most climb, or the left's of the
+        // most descent.
+        let climb = if up > 0.0 { up * self.settings.max_climb } else { up * self.settings.max_descent };
+        let height = match self.height {
+            // The triggers move what it holds, up by the climb: a down is less.
+            Some(held) if climb != 0.0 => Height { down: held.down - climb * dt, moving: true },
+            // Let be, it is held.
+            Some(held) if !held.moving => held,
+            // Nothing held, or the triggers just let go: where the vehicle is.
+            _ => Height { down, moving: false },
+        };
+        self.height = Some(height);
+        height.down
+    }
+
+    /// North and east, the velocity to ask for: the left stick's, turned by the heading; or, let
+    /// go, toward the place to stop at.
+    fn level_velocity(&mut self, sticks: &Sticks, body: &Body) -> DVec2 {
+        let (here, going) = (body.position.truncate(), body.velocity.truncate());
+        if sticks.forward == 0.0 && sticks.right == 0.0 {
+            let place = *self.place.get_or_insert(here + (1.0 / STOPPING + LOOKING_AHEAD) * going);
+            return STOPPING * (place - (here + LOOKING_AHEAD * going));
+        }
+        self.place = None;
+        let (sin, cos) = heading(body.attitude).sin_cos();
+        let (forward, right) = (sticks.forward * self.settings.max_speed, sticks.right * self.settings.max_speed);
+        DVec2::new(cos * forward - sin * right, sin * forward + cos * right)
     }
 }
 
+/// What `state` asks for, read as the rig reads a controller.
+fn read(state: &XboxState, deadzone: f64) -> Sticks {
+    let [right, down] = stick(state.left_x, state.left_y, deadzone);
+    let [turn, _tilt] = stick(state.right_x, state.right_y, deadzone);
+    let up = trigger(state.right_trigger, deadzone) - trigger(state.left_trigger, deadzone);
+    // Up on a stick is a negative value, and means forward.
+    Sticks { forward: -down, right, up, turn }
+}
+
 /// Radians from north, positive to the right: the level direction of the body's front, as the
-/// cascade takes its yaw. Pitched straight up or down the front has none; the right is then level,
-/// and the heading is a quarter turn to the left of it, the way the body faced before it pitched.
+/// cascade takes its yaw. Pitched straight up or down the front has none, and the right axis,
+/// square to it, is level: the heading is then a quarter turn to the left of the right axis. For a
+/// body that only pitched, that is the way it faced before; a roll as well turns its right about
+/// the vertical front, and the heading with it.
 fn heading(attitude: DQuat) -> f64 {
     let DMat3 { x_axis: front, y_axis: right, .. } = DMat3::from_quat(attitude);
     if front.x.hypot(front.y) >= 1e-6 { front.y.atan2(front.x) } else { (-right.x).atan2(right.y) }
