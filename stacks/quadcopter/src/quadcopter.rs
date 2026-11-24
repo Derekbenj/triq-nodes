@@ -29,17 +29,34 @@ pub const LONGEST_NAME: usize = 23;
 /// group gives it, not the settings of the request that made the group, so every quadcopter
 /// starts with these, and a person changes them node by node.
 ///
-/// The default is each crate's own default, every one of which fits the others (see the
-/// README): the reference quadcopter, standing on the ground at the world's origin, or beside
-/// whatever stands there, with a planner that has no waypoints, so that it stands with its rotors
-/// still until it is given a mission.
-#[derive(Debug, Clone, Default, PartialEq)]
+/// The default is the reference quadcopter, standing on the ground at the world's origin, or
+/// beside whatever stands there, with a planner that has no waypoints, so that it stands with its
+/// rotors still until it is given a mission. Each node has its crate's own default, which fits the
+/// others (see the README), but for the follower, which feeds forward the drag of its body's
+/// rotors.
+#[derive(Debug, Clone, PartialEq)]
 pub struct Quadcopter {
     pub body: BodySettings,
     pub planner: PlannerSettings,
     pub manager: RouteSettings,
     pub follower: FollowerSettings,
     pub cascade: CascadeSettings,
+}
+
+impl Default for Quadcopter {
+    fn default() -> Self {
+        let body = BodySettings::default();
+        // Fed nothing, the follower falls behind its trajectory by the drag over its position
+        // loop's gain, 0.56 m on a leg of 5 m at the default limits, and its integral learns it.
+        let follower = FollowerSettings { induced_drag: body.model.induced_drag, ..FollowerSettings::default() };
+        Self {
+            body,
+            planner: PlannerSettings::default(),
+            manager: RouteSettings::default(),
+            follower,
+            cascade: CascadeSettings::default(),
+        }
+    }
 }
 
 impl Quadcopter {
