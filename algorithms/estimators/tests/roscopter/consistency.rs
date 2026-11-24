@@ -1,0 +1,229 @@
+//! Whether the estimator is as sure as it says: its errors against the covariance it reports, and
+//! the filter's own against the sensors' own accounts, averaged over sixteen runs with different
+//! errors, on sensors with white noise alone and on sensors made as this workspace's are.
+use crate::source::{Errors, Flight, Run, Sensors, Truth, attitude, manoeuvring, swaying};
+use glam::DVec3;
+use std::sync::OnceLock;
+use triq_algorithm_estimators::RoscopterSettings;
+use triq_models::earth::Origin;
+
+fn standing() -> Truth {
+    Truth::still(DVec3::new(3.0, 2.0, -1.0), attitude(0.0, 0.0, 0.7))
+}
+
+/// Sixteen times the mean of sixteen draws of χ² with twelve degrees of freedom is χ² with 192.
+/// Its 0.05% and 99.95% points, worked out by bisection on its regularised incomplete gamma
+/// function, over sixteen. A filter whose covariance is right is outside this band one time in a
+/// thousand at any one time, and at one of five times at most one in 200.
+const BAND: (f64, f64) = (8.374, 16.443);
+
+/// The same for one state: χ² with sixteen degrees of freedom, over sixteen.
+const ONE_STATE_BAND: (f64, f64) = (0.221, 2.582);
+
+/// The settings of an estimator whose sensors have white noise alone, as the first trials' do:
+/// the defaults, with no slow error of the receiver and no walk of the barometer's bias or the
+/// gyroscope's. What has a deviation of its own is set to what such a start, of a second at
+/// 400 Hz, finds:
+///
+/// - roll and pitch, from the mean of 400 accelerometer readings of 0.2 m/s² each, 0.01 m/s²,
+///   against the change of velocity of two fixes of 0.01 m/s a second apart, √2·0.01 m/s²: in
+///   all 0.0173 m/s², or 1.77e-3 rad of g; and the gyroscope's noise over the half second the
+///   attitude is carried by their mean rate, 0.0226 rad/s a reading, of which the mean of 400
+///   over half a second is 5.7e-4 rad: 1.85e-3 rad in all;
+/// - the heading's own error, from the mean of 50 fields of 4.6e-7 T on each axis, across the
+///   level 21.2 µT of the field, 3.1e-3 rad, and the same 5.7e-4 rad of carrying: 3.1e-3 rad.
+fn for_white_sensors() -> RoscopterSettings {
+    RoscopterSettings {
+        gnss_horizontal_sigma: 0.0,
+        gnss_vertical_sigma: 0.0,
+        barometer_bias_walk: 0.0,
+        gyroscope_bias_walk: 0.0,
+        tilt_deviation: 1.85e-3,
+        heading_deviation: 3.1e-3,
+        ..RoscopterSettings::default()
+    }
+}
+
+/// A flight to test the estimator's consistency in, on sensors with white noise as its settings
+/// say.
+#[derive(Clone, Copy)]
+struct Trial {
+    flight: fn(Truth) -> Flight,
+    /// The IMU's rate.
+    hz: u64,
+    /// When the receiver stops, if it does.
+    fixes_stop: Option<f64>,
+}
+
+impl Trial {
+    fn at(flight: fn(Truth) -> Flight) -> Self {
+        Self { flight, hz: 400, fixes_stop: None }
+    }
+}
+
+/// The mean of the normalised estimation error squared, with the covariance it reports, over
+/// sixteen runs with different noise, at each of `times`, for the estimator flying `trial`, every
+/// sensor as noisy as the settings say from the first reading.
+fn mean_nees(trial: Trial, times: &[f64]) -> Vec<f64> {
+    let runs = 16;
+    let Trial { flight, hz, fixes_stop } = trial;
+    let each: Vec<Vec<f64>> = std::thread::scope(|scope| {
+        let threads: Vec<_> = (0..runs)
+            .map(|seed| {
+                scope.spawn(move || {
+                    let settings = for_white_sensors();
+                    let errors = Errors::as_settings_say(&settings, hz as f64);
+                    let sensors = Sensors::noisy(Origin::default(), errors, seed + 1);
+                    let mut run = Run::new(settings, sensors, flight(standing()), hz);
+                    while run.step().estimate.is_none() {}
+                    let mut now = run.time(run.tick);
+                    times
+                        .iter()
+                        .map(|time| {
+                            if let Some(stop) = fixes_stop.filter(|stop| now < *stop && *stop < *time) {
+                                run.fly(stop - now);
+                                (run.fixes, now) = (false, stop);
+                            }
+                            run.fly(time - now);
+                            now = *time;
+                            run.nees()
+                        })
+                        .collect()
+                })
+            })
+            .collect();
+        threads.into_iter().map(|thread| thread.join().unwrap()).collect()
+    });
+    (0..times.len()).map(|at| each.iter().map(|run| run[at]).sum::<f64>() / runs as f64).collect()
+}
+
+#[test]
+fn at_rest_with_noise_the_errors_are_what_the_covariance_says() {
+    let times = [5.0, 10.0, 20.0, 30.0];
+    for (time, nees) in times.iter().zip(mean_nees(Trial::at(Flight::still), &times)) {
+        assert!(BAND.0 < nees && nees < BAND.1, "at {time} s the mean NEES is {nees}");
+    }
+}
+
+#[test]
+fn in_flight_with_noise_the_errors_are_what_the_covariance_says() {
+    let times = [5.0, 10.0, 20.0, 30.0];
+    for (time, nees) in times.iter().zip(mean_nees(Trial::at(manoeuvring), &times)) {
+        assert!(BAND.0 < nees && nees < BAND.1, "at {time} s the mean NEES is {nees}");
+    }
+}
+
+#[test]
+fn in_flight_at_100_and_200_hz_the_errors_are_what_the_covariance_says() {
+    let times = [5.0, 10.0, 20.0, 30.0];
+    for hz in [100, 200] {
+        for (time, nees) in times.iter().zip(mean_nees(Trial { hz, ..Trial::at(manoeuvring) }, &times)) {
+            assert!(BAND.0 < nees && nees < BAND.1, "at {hz} Hz and {time} s the mean NEES is {nees}");
+        }
+    }
+}
+
+#[test]
+fn at_rest_when_the_fixes_stop_the_errors_are_still_what_the_covariance_says() {
+    // No fix from 10 s on: position, velocity and tilt are held by nothing but the IMU, and
+    // their covariance grows as theirs do; the heading holds the yaw. Five, ten and twenty
+    // seconds on, the mean NEES is in the band, as before the fixes stopped. (Thirty seconds on
+    // it is not: see the README's limits.)
+    let times = [15.0, 20.0, 30.0];
+    for (time, nees) in
+        times.iter().zip(mean_nees(Trial { fixes_stop: Some(10.0), ..Trial::at(Flight::still) }, &times))
+    {
+        assert!(BAND.0 < nees && nees < BAND.1, "at {time} s the mean NEES is {nees}");
+    }
+}
+
+/// What sixteen runs measure, each ten minutes of the swaying flight with the default settings, on sensors made as the sensors crate makes them at its defaults: at each minute, the
+/// mean over the runs of the NEES of the covariance it reports, against the truth; of the
+/// filter's own, against the receiver's and the barometer's own accounts; and of down's error
+/// squared over the variance it reports for down, against the truth.
+struct OnTheSensors {
+    times: Vec<f64>,
+    reported: Vec<f64>,
+    own: Vec<f64>,
+    down: Vec<f64>,
+}
+
+/// The sensors crate's errors at its defaults, but for the accelerometer's bias, with the IMU read
+/// at 200 Hz. Twelve states have no state for the accelerometer's bias, and it is a limit of this
+/// filter: drawn from ±0.05 m/s², it takes the tilt and, through the field's dip, the yaw away
+/// from the truth by what the filter takes for knowledge; the README has what it does to these
+/// numbers. The IMU's errors are densities, so read at 200 Hz it is the same IMU, and the
+/// estimator's defaults are as right for it; ten minutes of it, unoptimised, take half as long.
+fn this_workspaces_sensors() -> Errors {
+    Errors { accelerometer_bias_range: 0.0, accelerometer_bias_walk: 0.0, ..Errors::sensors_crates(200.0) }
+}
+
+/// The runs are long, and three tests read them: they are flown once.
+///
+/// Each is read half way between two fixes. This workspace's receiver has no white noise, so
+/// a fix is exactly its account of where the vehicle is, and as it is taken the filter, which
+/// allows each fix its centimetre, is surer of north and east than it says: its error then is a
+/// fiftieth of its variance, where between fixes the receiver's wandering makes most of both.
+fn on_this_workspaces_sensors() -> &'static OnTheSensors {
+    static MEASURED: OnceLock<OnTheSensors> = OnceLock::new();
+    MEASURED.get_or_init(|| {
+        let times: Vec<f64> = (1..=10).map(|minute| 60.0 * f64::from(minute) + 0.05).collect();
+        let each: Vec<Vec<[f64; 3]>> = std::thread::scope(|scope| {
+            let threads: Vec<_> = (0..16)
+                .map(|seed| {
+                    let times = &times;
+                    scope.spawn(move || {
+                        let sensors = Sensors::noisy(Origin::default(), this_workspaces_sensors(), seed + 1);
+                        let mut run = Run::new(RoscopterSettings::default(), sensors, swaying(standing()), 200);
+                        let mut now = 0.0;
+                        times
+                            .iter()
+                            .map(|time| {
+                                run.fly(time - now);
+                                now = *time;
+                                let down = run.error()[2].powi(2) / run.estimator.covariance().unwrap()[(2, 2)];
+                                [run.nees(), run.own_nees(), down]
+                            })
+                            .collect()
+                    })
+                })
+                .collect();
+            threads.into_iter().map(|thread| thread.join().unwrap()).collect()
+        });
+        let mean = |which: usize| -> Vec<f64> {
+            (0..times.len()).map(|at| each.iter().map(|run| run[at][which]).sum::<f64>() / 16.0).collect()
+        };
+        OnTheSensors { reported: mean(0), own: mean(1), down: mean(2), times }
+    })
+}
+
+#[test]
+fn on_this_workspaces_sensors_for_five_minutes_its_errors_are_what_it_reports() {
+    // Against the truth: north and east are off by the receiver's own slow error, 1.56 m, and down
+    // by the barometer's account, off by the receiver's 2.97 m where it was anchored and the walk
+    // of its bias since. The covariance it reports has them.
+    let measured = on_this_workspaces_sensors();
+    for (time, nees) in measured.times.iter().zip(&measured.reported).take(5) {
+        assert!(BAND.0 < *nees && *nees < BAND.1, "at {time} s the mean NEES is {nees}");
+    }
+}
+
+#[test]
+fn on_this_workspaces_sensors_its_own_covariance_is_of_its_error_against_the_receivers_and_the_barometers_account() {
+    // The filter's own covariance is of its error against where the receiver and the barometer
+    // put the vehicle: what makes one reading differ from the next, not what they are all off by.
+    let measured = on_this_workspaces_sensors();
+    for (time, nees) in measured.times.iter().zip(&measured.own).take(5) {
+        assert!(BAND.0 < *nees && *nees < BAND.1, "at {time} s the mean NEES is {nees}");
+    }
+}
+
+#[test]
+fn on_this_workspaces_sensors_down_is_as_sure_as_it_reports_for_ten_minutes() {
+    // The barometer's bias walks at 1 Pa/√s, 0.095 m/√s at the origin: ten minutes on, 2.3 m of
+    // its own, against the 2.97 m of the receiver's where it was anchored.
+    let measured = on_this_workspaces_sensors();
+    for (time, nees) in measured.times.iter().zip(&measured.down) {
+        assert!(ONE_STATE_BAND.0 < *nees && *nees < ONE_STATE_BAND.1, "at {time} s down's mean NEES is {nees}");
+    }
+}

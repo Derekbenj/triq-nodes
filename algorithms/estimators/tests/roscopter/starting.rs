@@ -1,6 +1,7 @@
 //! How the estimator finds itself: what it waits for, and where it starts.
 use crate::source::{Flight, Run, Sensors, Truth, attitude};
 use glam::{DQuat, DVec3};
+use triq_algorithm_estimators::model::Covariance;
 use triq_algorithm_estimators::{Roscopter, RoscopterSettings};
 use triq_message_types::Gnss;
 use triq_models::earth::{self, GRAVITY, Origin};
@@ -96,44 +97,91 @@ fn without_a_fix_or_a_field_it_does_not_find_itself_until_one_comes() {
 
 #[test]
 fn still_and_level_with_exact_readings_the_estimate_is_the_truth_and_the_covariance_shrinks() {
-    let mut run = exact(standing(), 400);
-    let estimates = run.estimates(30.0);
-    for (truth, motion, status) in &estimates {
-        assert!((DVec3::from_array(motion.position) - truth.position).abs().max_element() < 1e-9, "{motion:?}");
-        assert!(DVec3::from_array(motion.velocity).abs().max_element() < 1e-12, "{motion:?}");
-        assert!(DQuat::from_array(motion.attitude).angle_between(truth.attitude) < 1e-9, "{motion:?}");
-        assert_eq!(motion.rates, [0.0; 3]);
-        assert!((DVec3::from_array(motion.specific_force) - DVec3::new(0.0, 0.0, -GRAVITY)).length() < 1e-12);
-        let Origin { latitude, longitude, altitude } = Origin::default();
-        assert_eq!(status.origin, [latitude, longitude, altitude]);
-        assert_eq!(status.gyro_bias, [0.0; 3]);
-        assert_eq!((status.rejected_gnss, status.rejected_barometer, status.rejected_magnetometer), (0, 0, 0));
+    // Told that its receiver has no slow error and that no bias walks, it has nothing that makes
+    // it less sure as time goes on, and every reading makes it surer: every variance ends below
+    // where it started, down's too, since pressures tell it the barometer's account better and
+    // better. With the defaults the estimate is the same truth.
+    let exact_settings = RoscopterSettings {
+        gnss_horizontal_sigma: 0.0,
+        gnss_vertical_sigma: 0.0,
+        barometer_bias_walk: 0.0,
+        gyroscope_bias_walk: 0.0,
+        ..RoscopterSettings::default()
+    };
+    for settings in [exact_settings.clone(), RoscopterSettings::default()] {
+        let mut run = Run::new(settings.clone(), Sensors::exact(Origin::default()), Flight::still(standing()), 400);
+        let estimates = run.estimates(30.0);
+        for (truth, motion, status) in &estimates {
+            assert!((DVec3::from_array(motion.position) - truth.position).abs().max_element() < 1e-9, "{motion:?}");
+            assert!(DVec3::from_array(motion.velocity).abs().max_element() < 1e-12, "{motion:?}");
+            assert!(DQuat::from_array(motion.attitude).angle_between(truth.attitude) < 1e-9, "{motion:?}");
+            assert_eq!(motion.rates, [0.0; 3]);
+            assert!((DVec3::from_array(motion.specific_force) - DVec3::new(0.0, 0.0, -GRAVITY)).length() < 1e-12);
+            let Origin { latitude, longitude, altitude } = Origin::default();
+            assert_eq!(status.origin, [latitude, longitude, altitude]);
+            assert_eq!(status.gyro_bias, [0.0; 3]);
+            assert_eq!((status.rejected_gnss, status.rejected_barometer, status.rejected_magnetometer), (0, 0, 0));
+        }
+        if settings == exact_settings {
+            let (first, last) = (estimates[0].2.variance, estimates[estimates.len() - 1].2.variance);
+            for state in 0..12 {
+                assert!(last[state] < first[state], "state {state}: {} then {}", first[state], last[state]);
+            }
+        }
     }
-    // Every variance but down's ends below where it started. Down's is held where the barometer
-    // was calibrated, as the next test says.
-    let (first, last) = (estimates[0].2.variance, estimates[estimates.len() - 1].2.variance);
-    for state in (0..12).filter(|state| *state != 2) {
-        assert!(last[state] < first[state], "state {state}: {} then {}", first[state], last[state]);
-    }
-    assert_eq!(last.as_slice(), run.estimator.filter().unwrap().covariance().diagonal().as_slice());
 }
 
 #[test]
-fn pressures_do_not_make_down_surer_than_where_the_barometer_was_calibrated() {
-    // The barometer's anchor is the mean of the pressures of 10 Pa each from 0 s to the start at
-    // 1 s, 101 of them, at the start's down: 10/√101 Pa off at one deviation, 1/|slope| m a
-    // pascal, where the standard air's slope 5 m above the origin is −10.49 Pa/m. Pressures
-    // cannot tell down better than that and the start's own deviation together, however many
-    // come: a minute on, down's variance is that after a pressure, at 60.99 s, where no fix
-    // follows it.
+fn it_reports_the_filters_variances_and_what_the_receiver_and_the_barometer_are_off_by() {
+    // The filter's covariance is of its error against the receiver's and the barometer's own
+    // accounts of where the vehicle is. What it reports adds what those are off by: on north and
+    // east the receiver's steady variance, 1.5575² m²; on down the barometer's, which is the
+    // receiver's steady vertical variance where it was anchored, 2.9666² m²; the mean of its
+    // pressures, 101 of 4 Pa from 0 s to the start at 1 s, over the standard air's slope 5 m
+    // above the origin; and its bias's walk of 1 Pa/√s since, a pascal over the slope for each
+    // √s. The mean of pressures read evenly over a span is as far from the walk's value at the
+    // last of them as the walk goes in a third of the span, so the walk is from 1 − 1/3 s.
+    //
+    // At the start the filter is as unsure of down as the mean pressure and that walk make it,
+    // and as the fixes' mean climb, carried for half a second, makes it, 0.01/√11 m/s: but that
+    // is a twentieth of a percent of it.
     let mut run = exact(standing(), 400);
-    let estimates = run.estimates(61.0);
-    let starting = estimates[0].2.variance[2];
+    let estimates = run.estimates(30.0);
     let slope = earth::air(Origin::default().altitude + 5.0).unwrap().pressure_slope;
-    let anchor = (10.0 / (101f64.sqrt() * slope.abs())).powi(2) + starting;
-    let (truth, _, status) = estimates[estimates.len() - 4];
-    assert!((truth.time - 60.99).abs() < 1e-9, "{}", truth.time);
-    assert!((status.variance[2] / anchor - 1.0).abs() < 1e-9, "{} against {anchor}", status.variance[2]);
+    let (pressures, walk) = (16.0 / (101.0 * slope * slope), 1.0 / (slope * slope));
+    let starting = estimates[0].2.variance[2] - 2.9666f64.powi(2) - pressures - walk * (1.0 - 2.0 / 3.0);
+    let own = pressures + walk * (1.0 - 2.0 / 3.0);
+    assert!((starting / own - 1.0).abs() < 1e-3, "{starting} against {own}");
+    let (truth, _, status) = estimates[estimates.len() - 1];
+    let covariance = run.estimator.filter().unwrap().covariance();
+    let down = 2.9666f64.powi(2) + pressures + walk * (truth.time - 2.0 / 3.0);
+    let besides = [1.5575f64.powi(2), 1.5575f64.powi(2), down].into_iter().chain([0.0; 9]);
+    for (state, besides) in besides.enumerate() {
+        let reported = status.variance[state];
+        assert!((reported - covariance[(state, state)] - besides).abs() < 1e-9, "state {state}: {reported}");
+    }
+    let reported = run.estimator.covariance().unwrap();
+    assert_eq!(reported.diagonal().as_slice(), status.variance.as_slice());
+    let apart = reported - covariance;
+    assert_eq!(apart, Covariance::from_diagonal(&apart.diagonal()));
+}
+
+#[test]
+fn pressures_make_down_as_sure_as_their_noise_and_the_walk_of_the_barometers_bias_let_them() {
+    // The filter's down is the barometer's account, which wanders as its bias walks, 1 Pa/√s over
+    // the slope, q² = (1/10.49)² m²/s 5 m above the origin; each pressure, 100 a second, tells it
+    // to R = (4 Pa/10.49)². For a walk seen so, the variance before a reading is
+    // P⁻ = (q²·dt + √(q⁴·dt² + 4·q²·dt·R))/2, and after it P⁻ − q²·dt: 3.59e-3 m². The velocity
+    // the fixes give adds dt²·P_v a step, 3e-9 against q²·dt's 9e-5. Half a minute on, after the
+    // pressure of 29.99 s, down's variance is that: not the anchor's, nor held to anything.
+    let mut run = exact(standing(), 400);
+    let estimates = run.estimates(29.9925);
+    assert!((estimates[estimates.len() - 1].0.time - 29.99).abs() < 1e-9);
+    let slope = earth::air(Origin::default().altitude + 5.0).unwrap().pressure_slope;
+    let (walk, noise, dt) = ((1.0 / slope).powi(2), (4.0 / slope).powi(2), 0.01);
+    let before = (walk * dt + ((walk * dt).powi(2) + 4.0 * walk * dt * noise).sqrt()) / 2.0;
+    let down = run.estimator.filter().unwrap().covariance()[(2, 2)];
+    assert!((down / (before - walk * dt) - 1.0).abs() < 1e-2, "{down} against {}", before - walk * dt);
 }
 
 #[test]
@@ -170,8 +218,8 @@ fn it_starts_from_the_mean_of_the_fields_it_has_read() {
 #[test]
 fn it_starts_with_no_bias_and_finds_a_constant_one() {
     // The vehicle may be turning as it starts, so the gyroscope's mean reading is not taken for
-    // its bias: the bias starts at zero. A constant one, 0.4 of the bias's starting deviation
-    // about each axis, is found within 2% in 30 s.
+    // its bias: the bias starts at zero. A constant one of 0.004 rad/s about each axis, within the
+    // ±0.005 of this workspace's calibrated gyroscope, is found within 2% in 30 s.
     let bias = DVec3::new(0.004, -0.004, 0.004);
     let mut run = exact(standing(), 400);
     run.sensors.gyroscope_bias = bias;

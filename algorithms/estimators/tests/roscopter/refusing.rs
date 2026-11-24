@@ -7,7 +7,7 @@ use serde_json::json;
 use triq_algorithm_estimators::measurements;
 use triq_algorithm_estimators::{Roscopter, RoscopterSettings};
 use triq_message_types::{Barometer, Gnss, Imu, Magnetometer, fixes};
-use triq_models::earth::{self, Origin, Place};
+use triq_models::earth::Origin;
 
 fn standing() -> Truth {
     Truth::still(DVec3::new(3.0, 2.0, -1.0), attitude(0.0, 0.0, 0.7))
@@ -153,33 +153,68 @@ fn new_settings_take_effect_but_a_new_origin_starts_it_again() {
 }
 
 #[test]
-fn the_defaults_agree_with_the_sensors_and_with_roscopters_units() {
+fn the_defaults_are_this_workspaces_sensors_at_their_defaults() {
+    use triq_algorithm_sensors::{BarometerSettings, GnssSettings, ImuSettings, MagnetometerSettings};
     let settings = RoscopterSettings::default();
+    let (imu, gnss) = (ImuSettings::default(), GnssSettings::default());
+    let (barometer, magnetometer) = (BarometerSettings::default(), MagnetometerSettings::default());
     // The same origin as the receiver's, and the same date as the magnetometer's field.
-    assert_eq!(settings.origin, triq_algorithm_sensors::GnssSettings::default().origin);
-    let magnetometer = triq_algorithm_sensors::MagnetometerSettings::default();
+    assert_eq!(settings.origin, gnss.origin);
     assert_eq!((settings.origin, settings.date), (magnetometer.origin, magnetometer.date));
-    // ROScopter divides the field by its length before it gives it `sigma_mag`, 0.004: a
-    // fraction of the field, 50.6 µT at the origin on that date.
-    let field = earth::magnetic_field(Place::from(settings.origin), settings.date).unwrap().length();
-    assert!(
-        (settings.magnetometer_noise / (0.004 * field) - 1.0).abs() < 1e-3,
-        "{} against {}",
-        settings.magnetometer_noise,
-        0.004 * field
+    // The IMU's densities, and the walk of the gyroscope's bias; its bias drawn evenly from
+    // ±0.005 rad/s, whose deviation is that over √3.
+    assert_eq!((settings.accelerometer_noise, settings.gyroscope_noise), (0.01, 0.00113));
+    assert_eq!((imu.accelerometer_noise_density, imu.gyroscope_noise_density), (0.01, 0.00113));
+    assert_eq!((settings.gyroscope_bias_walk, imu.gyroscope_bias_walk), (2e-5, 2e-5));
+    assert!((settings.bias_deviation - imu.gyroscope_bias_range / 3f64.sqrt()).abs() < 1e-12);
+    // The receiver's slow error, and its velocity's noise a reading at 10 Hz: 0.0031623 m/s per
+    // √Hz, times √10.
+    let receivers = (gnss.horizontal_sigma, gnss.vertical_sigma, gnss.error_time_constant);
+    assert_eq!((settings.gnss_horizontal_sigma, settings.gnss_vertical_sigma), (1.5575, 2.9666));
+    assert_eq!(
+        (settings.gnss_horizontal_sigma, settings.gnss_vertical_sigma, settings.gnss_error_time_constant),
+        receivers
     );
+    for noise in settings.gnss_velocity_noise {
+        assert!((noise - gnss.velocity_noise_density * gnss.hz.sqrt()).abs() < 1e-6 && (noise - 0.01).abs() < 1e-6);
+    }
+    // The barometer's white noise a reading at 100 Hz, 0.4 Pa per √Hz times √100, and its walk.
+    assert!((settings.barometer_noise - barometer.noise_density * barometer.hz.sqrt()).abs() < 1e-12);
+    assert_eq!((settings.barometer_noise, settings.barometer_bias_walk, barometer.bias_walk), (4.0, 1.0, 1.0));
+    // The magnetometer's error wanders, of steady deviation σ and time constant τ: read at f, its
+    // readings are alike from one to the next by e^(−1/(τ·f)) = 0.87. Its spectrum at the slow
+    // end is 2σ²τ, which white noise of a deviation r a reading at f has when r²/f is that:
+    // r = σ·√(2τ·f) = 1.2141e-7·√(2·50/7) = 4.589e-7 T.
+    let (sigma, time_constant, hz) = (magnetometer.error_sigma, magnetometer.error_time_constant, magnetometer.hz);
+    assert!((settings.magnetometer_noise - sigma * (2.0 * time_constant * hz).sqrt()).abs() < 1e-11);
+    assert!((settings.magnetometer_noise - 4.589e-7).abs() < 1e-10, "{}", settings.magnetometer_noise);
+    // Nothing besides the field moves the heading.
+    assert_eq!(settings.heading_noise, 0.0);
 }
 
 #[test]
-fn each_states_process_noise_is_its_own() {
-    // Twelve different deviations become twelve variances, each the square of its own: vertical
-    // velocity's is not horizontal velocity's, as ROScopter's is (`estimator_ekf.cpp:783`).
-    let process_noise = std::array::from_fn(|state| (state + 1) as f64);
-    let settings = RoscopterSettings { process_noise, ..RoscopterSettings::default() };
-    let states = settings.process().states;
-    for (state, deviation) in process_noise.into_iter().enumerate() {
-        assert_eq!(states[state], deviation * deviation, "state {state}");
+fn the_process_noise_is_how_fast_the_receiver_the_barometer_and_the_gyroscope_wander() {
+    // A Gauss–Markov error of steady σ and time constant τ moves as σ·√(2/τ) per √s: the
+    // receiver's, north and east, 1.5575·√(2/1100) = 0.0664 m/√s. The barometer's bias walks at
+    // 1 Pa/√s, which is 1/10.5 m/√s of down where the slope is −10.5 Pa/m. The gyroscope's bias
+    // walks at its own density. Velocity and attitude move as the IMU says, and nothing else.
+    let settings = RoscopterSettings {
+        gnss_horizontal_sigma: 2.0,
+        gnss_vertical_sigma: 3.0,
+        gnss_error_time_constant: 800.0,
+        barometer_bias_walk: 1.5,
+        gyroscope_bias_walk: 3e-5,
+        ..RoscopterSettings::default()
+    };
+    let noise = settings.process(-10.5);
+    let walks = [2.0 * 2.0 * 2.0 / 800.0, 2.0 * 2.0 * 2.0 / 800.0, (1.5f64 / 10.5).powi(2)];
+    let expected = walks.into_iter().chain([0.0; 6]).chain([9e-10; 3]);
+    for (state, variance) in expected.enumerate() {
+        assert!((noise.states[state] - variance).abs() < 1e-15, "state {state}: {}", noise.states[state]);
     }
+    assert_eq!((noise.accelerometer, noise.gyroscope), (0.01f64.powi(2), 0.00113f64.powi(2)));
+    let receivers = RoscopterSettings::default().process(-10.5).states[0].sqrt();
+    assert!((receivers - 0.0664).abs() < 1e-4, "{receivers}");
 }
 
 #[test]
@@ -189,8 +224,6 @@ fn settings_that_make_no_estimator_are_refused_by_name() {
     let partial: RoscopterSettings = serde_json::from_value(json!({ "gate": 5.0 })).unwrap();
     assert_eq!(partial, RoscopterSettings { gate: 5.0, ..RoscopterSettings::default() });
     assert_eq!(RoscopterSettings::default().check(), Ok(()));
-    let mut process = RoscopterSettings::default();
-    process.process_noise[3] = f64::NAN;
     let mut velocity = RoscopterSettings::default();
     velocity.gnss_velocity_noise[2] = -0.1;
     let bad = [
@@ -198,13 +231,17 @@ fn settings_that_make_no_estimator_are_refused_by_name() {
         (RoscopterSettings { gate: 0.0, ..Default::default() }, "gate"),
         (RoscopterSettings { accelerometer_noise: -1.0, ..Default::default() }, "accelerometer_noise"),
         (RoscopterSettings { magnetometer_noise: f64::INFINITY, ..Default::default() }, "magnetometer_noise"),
-        (process, "process_noise[3]"),
+        (RoscopterSettings { gnss_position_noise: 0.0, ..Default::default() }, "gnss_position_noise"),
+        (RoscopterSettings { gyroscope_bias_walk: f64::NAN, ..Default::default() }, "gyroscope_bias_walk"),
+        (RoscopterSettings { barometer_bias_walk: -1.0, ..Default::default() }, "barometer_bias_walk"),
+        (RoscopterSettings { gnss_horizontal_sigma: -1.0, ..Default::default() }, "gnss_horizontal_sigma"),
+        (RoscopterSettings { gnss_vertical_sigma: f64::INFINITY, ..Default::default() }, "gnss_vertical_sigma"),
+        (RoscopterSettings { gnss_error_time_constant: 0.0, ..Default::default() }, "gnss_error_time_constant"),
         (RoscopterSettings { tilt_deviation: 0.0, ..Default::default() }, "tilt_deviation"),
         (RoscopterSettings { heading_deviation: f64::NAN, ..Default::default() }, "heading_deviation"),
         (RoscopterSettings { bias_deviation: -0.01, ..Default::default() }, "bias_deviation"),
         (RoscopterSettings { longest_gap: 0.0, ..Default::default() }, "longest_gap"),
         (RoscopterSettings { lost_after: -1.0, ..Default::default() }, "lost_after"),
-        (RoscopterSettings { gnss_altitude_noise: 0.0, ..Default::default() }, "gnss_altitude_noise"),
         (velocity, "gnss_velocity_noise[2]"),
         (RoscopterSettings { date: 2031.0, ..Default::default() }, "2031"),
         (RoscopterSettings { date: 2031.0, declination: Some(0.1), ..Default::default() }, "2031"),

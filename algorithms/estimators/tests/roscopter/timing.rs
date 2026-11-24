@@ -1,5 +1,5 @@
 //! When readings are put in: each at its own time, and what the time between IMU readings does.
-use crate::source::{Flight, Noise, Run, Sensors, Truth, answer, attitude};
+use crate::source::{Errors, Flight, Run, Sensors, Truth, answer, attitude};
 use glam::DVec3;
 use nalgebra::Vector3;
 use std::f64::consts::PI;
@@ -108,7 +108,8 @@ fn readings_of_one_time_are_put_in_the_field_first_and_the_fix_after() {
     answer(&mut run.estimator, &imu);
     let reading =
         ImuReading { specific_force: Vector3::from(imu.acceleration), rates: Vector3::from(imu.angular_rate) };
-    twin.predict(&reading, 3.0 - run.time(1199), &settings.process()).unwrap();
+    let noise = settings.process(run.estimator.anchor().unwrap().slope);
+    twin.predict(&reading, 3.0 - run.time(1199), &noise).unwrap();
     let (noise, declination) = (settings.sensors(), settings.declination().unwrap());
     let mut other = twin.clone();
     corrections::heading(&mut twin, &field, declination, &noise).unwrap();
@@ -190,19 +191,20 @@ fn a_reading_from_inside_a_gap_longer_than_the_longest_is_refused_as_it_starts_a
 
 #[test]
 fn a_fifth_of_a_second_without_the_imu_at_5_m_s_is_predicted_through() {
-    // Flying north at 5 m/s with sensors as noisy as the settings say. At 10 s the IMU's readings
+    // Flying north at 5 m/s with sensors as noisy as the settings say, and the filter's error taken
+    // against where the receiver and the barometer put it, as its covariance is. At 10 s the IMU's readings
     // stop for 0.2 s while the others go on; they are held, and put in at their times when it
     // comes again, the filter predicted to each with the last IMU reading held.
     //
-    // Holding one reading for 0.2 s holds its error too: 0.245 m/s² for the accelerometer and
-    // 2.27e-3 rad/s for the gyroscope, one deviation at 400 Hz. Four of them, over the gap, are
-    // 0.2 m/s and 1.8e-3 rad, and half the first times 0.2 s is 0.02 m: the estimate comes again
+    // Holding one reading for 0.2 s holds its error too: 0.2 m/s² for the accelerometer and
+    // 0.0226 rad/s for the gyroscope, one deviation at 400 Hz. Four of them, over the gap, are
+    // 0.16 m/s and 0.018 rad, and half the first times 0.2 s is 0.016 m: the estimate comes again
     // at once, within that of the truth besides four of the deviations it had before, and no fix
     // is refused, after or within the gap.
     let settings = RoscopterSettings::default();
-    let noise = Noise::as_settings_say(&settings, 400.0, settings.gnss_altitude_noise, 7);
+    let errors = Errors::as_settings_say(&settings, 400.0);
     let cruising = Truth { velocity: DVec3::new(5.0, 0.0, 0.0), ..standing() };
-    let mut run = Run::new(settings, Sensors::noisy(Origin::default(), noise), Flight::still(cruising), 400);
+    let mut run = Run::new(settings, Sensors::noisy(Origin::default(), errors, 7), Flight::still(cruising), 400);
     run.fly(10.0);
     let before = run.estimator.filter().unwrap().covariance().diagonal();
     for tick in 4000..4080u64 {
@@ -224,12 +226,12 @@ fn a_fifth_of_a_second_without_the_imu_at_5_m_s_is_predicted_through() {
     run.tick = 4080;
     let answer = run.step();
     assert!(answer.estimate.is_some() && answer.notes.is_empty(), "{:?}", answer.notes);
-    let error = run.error();
+    let error = run.own_error();
     let deviation = |state: usize| 4.0 * before[state].sqrt();
     for state in 0..3 {
-        assert!(error[state].abs() < 0.02 + deviation(state), "position {state}: {}", error[state]);
-        assert!(error[3 + state].abs() < 0.2 + deviation(3 + state), "velocity {state}: {}", error[3 + state]);
-        assert!(error[6 + state].abs() < 1.8e-3 + deviation(6 + state), "angle {state}: {}", error[6 + state]);
+        assert!(error[state].abs() < 0.016 + deviation(state), "position {state}: {}", error[state]);
+        assert!(error[3 + state].abs() < 0.16 + deviation(3 + state), "velocity {state}: {}", error[3 + state]);
+        assert!(error[6 + state].abs() < 0.018 + deviation(6 + state), "angle {state}: {}", error[6 + state]);
     }
     let flown = run.fly(5.0);
     assert_eq!(flown.last().unwrap().1.status.rejected_gnss, 0);
