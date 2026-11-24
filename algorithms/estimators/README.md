@@ -24,9 +24,9 @@ The estimate is a `Motion`, the message a body sends as its truth, so a controll
 position from the world's origin, velocity along the world's axes, attitude as an x, y, z, w
 quaternion of roll, pitch and yaw, rates the gyroscope's less the bias it has found, specific force
 the accelerometer's reading, time the IMU reading's. The status has the gyroscope's bias, the
-origin, the variance of each of the twelve states, how many readings of each sensor it has refused,
-and whether it has found itself: until it has, `located` is false, the bias zero and every variance
-infinite.
+origin, the variance of each of the twelve states against the truth (see What its covariance is
+of), how many readings of each sensor it has refused, and whether it has found itself: until it
+has, `located` is false, the bias zero and every variance infinite.
 
 What whoever runs it should hear of is the node's error, the last of a run: an IMU reading refused,
 a start again and why, a fix or a heading taken for the truth, or why it cannot find itself yet.
@@ -113,11 +113,14 @@ IMU reading and a field between them. The vehicle may be moving, turning or clim
   slope at that height. Down is then carried on to the start's time.
 - **The gyroscope's bias** is zero: its mean reading is its bias only if the vehicle is not turning.
 
-Its covariance is that of the start's errors, J·E·Jᵀ: E has each thing the start was made from with
-its own deviation, `gnss_position_noise` for north and east, `gnss_altitude_noise` over √n for the
-fixes' mean altitude (and their mean climb carried, besides), `gnss_velocity_noise` for the fix's
-velocity, `tilt_deviation` for roll and pitch, `heading_deviation` for the heading's own error and
-`bias_deviation` for the bias; J is how the start follows each. So the yaw's error goes with the
+Its covariance is that of the start's errors against the receiver's and the barometer's accounts
+(see What its covariance is of), J·E·Jᵀ: E has each thing the start was made from with its own
+deviation, `gnss_position_noise` for north and east; for down the mean pressure's noise, the
+barometer's walk since the anchor's time, and the fixes' mean climb carried from the pressures'
+mean time; `gnss_velocity_noise` for the fix's velocity, `tilt_deviation` for roll and pitch,
+`heading_deviation` for the heading's own error and `bias_deviation` for the bias; J is how the
+start follows each. The fixes' altitude is not among them: what it is off by is the barometer's
+account's own, which the anchor carries. So the yaw's error goes with the
 tilt's as the compass's slope in the tilt says, the body's velocity's with the attitude's as turning
 the fix's velocity says, and the attitude's with the bias's, since the gyroscope carried it.
 
@@ -151,10 +154,10 @@ Why the tilt is among c: the heading is one number, the yaw and 2.2 times the ti
 level direction together, and it reads the tilt only through the filter's own levelling of it. With
 fixes holding the tilt through gravity, the whole gain puts little on the tilt and does little harm.
 Without them nothing else reads the tilt; fifty headings a second each move it, the levelling they
-are read with moves with it, and the tilt and its covariance run away. At rest, fixes stopping at
-10 s, the mean NEES of sixteen runs 5, 20 and 30 s on was 15, 35 and 105 with the whole gain, and
-358 ten seconds later; with the gain kept to yaw and the bias about down it is 13.9, 12.5 and 12.3,
-in the band a consistent filter's is in (see The step).
+are read with moves with it, and the tilt and its covariance run away. At rest on white sensors,
+fixes stopping at 10 s, the mean NEES of sixteen runs 2, 5, 10, 15 and 20 s on is 11.9, 12.1, 28,
+131 and 602 with the whole gain; with the gain kept to yaw and the bias about down it is 11.6,
+10.4, 11.4, 10.3 and 11.5, in the band a consistent filter's is in (see The step).
 
 Why the bias about down is among s: near level the yaw turns with the gyroscope about down, so its
 bias is what drifts the yaw between headings, and only the headings can find it. The biases about
@@ -162,24 +165,62 @@ front and right turn roll and pitch; correcting them from the heading would ask 
 tilt again. Kept to the yaw alone, the bias it starts with and one that comes later are not found;
 given all three biases, the outage and the noisy flights are no longer consistent.
 
-### Down and the barometer
+### What its covariance is of
 
-Pressures say how far the vehicle is from where the barometer was calibrated, as the standard air's
-slope at that height has it. The anchor's own down is the start's, off by the fixes' mean altitude's
-error, and its pressure is the mean of `pressure_readings` noisy ones, off by σ/√N, which is
-σ/(√N·|slope|) of height: 10 Pa/√100 = 1 Pa, 0.09 m at the default origin. No state carries that
-error, so after a pressure down's variance is held at no less than the anchor's own: the start's
-down variance and (σ/(√N·|slope|))² together. It is a floor, where a state for the anchor's error
-would carry it fully, and would know that pressures tell changes of height as well as they do; that
-state is the second estimator's.
+A receiver's error is not white. This workspace's wanders, as a first-order Gauss–Markov error of
+steady deviation 1.56 m on north and on east and 2.97 m down and time constant 1100 s: a fix is a
+few centimetres from the one before it and a metre or two from the truth. A barometer's bias walks,
+by 1 Pa/√s. Twelve states have no state for either, and no tuning of white noises makes a filter of
+them say honestly how far it is from the truth.
 
-From a start at rest with every sensor noisy, the mean over sixteen runs of down's error squared
-over its variance, at 5, 20, 30, 60 and 120 s, is 1.4, 1.9, 1.4, 1.2 and 1.6 with the consistency
-tests' settings, whose fixes' altitudes are off by 0.5 m, and 1.6, 1.9, 1.2, 1.3 and 1.7 with the
-defaults, whose are off by 3 cm. A consistent filter's mean of sixteen is between 0.22 and 2.58 but
-one time in a thousand. With the defaults down's deviation is mostly the anchor's pressure, 0.09 m,
-which does not average away. Before the floor, when down started at a deviation of 1 cm, it was 20
-at 120 s with the defaults.
+So the filter estimates the vehicle's motion as its receiver and its barometer see it. Its
+covariance is of its error against their own accounts of where the vehicle is: the receiver's, the
+truth and its slow error; and the barometer's, the down at which its model, anchored where it
+started, expects the pressure it reads but for its white noise. Its noises are what makes one
+reading differ from the next: a fix's white noise, `gnss_position_noise`; as process noise on north
+and east, how fast the receiver's error wanders, σ·√(2/τ) per √s for a Gauss–Markov error of steady
+σ and time constant τ, 0.066 m/√s at the defaults; and on down, how fast the barometer's bias walks
+over the air's slope, 1/10.5 = 0.095 m/√s at the default origin. The gate, the gains and the way
+back use that covariance. Down follows pressures as their noise and the walk let it: its own
+variance after a pressure settles at 3.6e-3 m², 6 cm, which a test checks against the variance of
+a walk seen so.
+
+What it reports, the status's `variance` and `Roscopter::covariance`, adds what those accounts are
+themselves off by (`report.rs`):
+
+- on north and east, the receiver's steady variance, σ_h²;
+- on down, the anchor's: the receiver's steady vertical variance where the barometer was anchored,
+  not divided by the number of fixes averaged, since one slow error is in all of them; the mean
+  pressure's noise, σ_b²/N over the slope squared, (0.038 m)² at the defaults; and the walk of the
+  bias since, (walk/slope)²·(t − t_anchor). The mean of a walk read evenly over a span is as far
+  from its value at the last reading as it walks in a third of the span, so t_anchor is the last
+  pressure's time less a third of their span.
+
+These do not depend on the filter's error against the accounts, so the variances add. At the start
+the filter's down and the barometer's account share the mean pressure's noise and the walk to then,
+which cancel in the estimate's error against the truth: the sum counts them twice, 0.01 m² against
+the account's 8.8, until the pressures that follow have taken them out of the filter's.
+
+A consistent filter's mean NEES of sixteen runs is between 8.37 and 16.44, one time in a thousand
+outside, for twelve states, and between 0.22 and 2.58 for one. On this workspace's sensors at their
+defaults, but for the accelerometer's bias (see Limits), each made as the sensors crate makes it
+and the IMU read at 200 Hz, flying the swaying flight for ten minutes with the default settings,
+read half way between fixes:
+
+| Minute | 1 | 2 | 3 | 4 | 5 | 6 to 10 |
+| --- | --- | --- | --- | --- | --- | --- |
+| reported, against the truth | 12.8 | 15.1 | 13.1 | 13.9 | 13.6 | 11.8 to 13.0 |
+| the filter's own, against the accounts | 11.1 | 12.2 | 10.6 | 11.9 | 11.6 | 10.0 to 11.4 |
+| down's reported, against the truth | 1.99 | 2.18 | 1.96 | 1.93 | 1.69 | 1.49 to 1.64 |
+
+At 400 Hz the first two rows are 12.4 to 15.8 and 10.5 to 15.2 over the ten minutes.
+Down's is high because the runs' draws of the receiver's vertical error where it was anchored are:
+those sixteen draws are 1.99 times their variance, a sample one in a hundred would beat, and the
+walk, which adds 0.009 m² a second, brings it down. Read as a fix is taken, the filter's own is
+lower: this receiver has no white noise, so a fix is exactly its account, and the filter, which
+allows each fix its centimetre, is then fifty times surer of north and east than it says.
+
+### The step
 
 ### The step
 
@@ -190,17 +231,17 @@ flight that accelerates every way and turns about every axis at up to 0.3 rad/s,
 
 | IMU | level position | velocity | attitude |
 | --- | --- | --- | --- |
-| 100 Hz | 1.0e-4 m | 9.7e-6 m/s | 5.6e-6 rad |
-| 200 Hz | 2.5e-5 m | 2.5e-6 m/s | 1.5e-6 rad |
-| 400 Hz | 6.4e-6 m | 6.5e-7 m/s | 3.7e-7 rad |
+| 100 Hz | 1.1e-5 m | 1.1e-5 m/s | 4.1e-6 rad |
+| 200 Hz | 3.0e-6 m | 2.7e-6 m/s | 1.0e-6 rad |
+| 400 Hz | 7.6e-7 m | 7.2e-7 m/s | 2.6e-7 rad |
 
-With Euler's step the level position's was 8.1, 4.1 and 2.1 mm. Down is off by the barometer's
-straight line, 1.5 mm in this flight, at any rate. With every sensor noisy, the mean NEES of sixteen
-runs at 5, 10, 20 and 30 s into that flight is 11.1 to 13.9 at 100 Hz, 9.2 to 12.6 at 200 Hz and
-12.5 to 14.1 at 400 Hz, and at rest 12.6 to 15.0. A consistent filter's mean of sixteen is between
-8.37 and 16.44 but one time in a thousand at any one time. With Euler's step it was 25 to 47 at
-100 Hz and 17 to 22 at 200 Hz. The trials' settings are the defaults with no process noise, since
-the truth has none, and with the starting deviations what a still start finds.
+With Euler's step the level position's was 0.56 and 0.29 mm at 200 and 400 Hz. Down is off by the
+barometer's straight line, 1.8 mm in this flight, at any rate. On white sensors as noisy as the
+settings say, the mean NEES of sixteen runs at 5, 10, 20 and 30 s into that flight is 11.0 to 14.7
+at 100 Hz, 12.4 to 14.0 at 200 Hz and 10.4 to 13.6 at 400 Hz, and at rest 10.2 to 14.0. With
+Euler's step it was 15.3 to 18.1 at 100 Hz. Those trials' settings are the defaults with no slow
+error of the receiver and no walks, since their sensors have none, and with the starting deviations
+what a still start finds.
 
 The covariance is carried by the linearised motion's transition to second order,
 Ad = I + A·dt + A²·dt²/2, with A at the state the step starts from, and gains (Q + G·N·Gᵀ)·dt, for Q
@@ -209,42 +250,58 @@ the states' densities and N the IMU's.
 ### Settings
 
 Anything left out keeps its default, and a name that is no setting is refused. New settings take
-effect from the next reading; a new origin starts the estimator again. Every noise is a standard
-deviation in the unit of what it is the noise of, but for the IMU's and the process's, which are
-densities. The defaults are ROScopter's `params/estimator.yaml`, converted where its units are not
-these. ROScopter predicts by its timer, 390 Hz in `estimator.yaml`, and adds its process noise
-scaled by dt²; each is converted to a density that gives the same covariance step at 400 Hz.
+effect from the next reading; a new origin starts the estimator again. Every white noise is a
+deviation a reading in the unit of what it is the noise of, but for the IMU's, which are densities;
+a walk is a density per √s. The defaults are this workspace's sensors' at theirs
+(`algorithms/sensors`, at their rates: the IMU at 400 Hz, the receiver at 10, the barometer at 100
+and the magnetometer at 50), so that with nothing set the estimator is as sure as it should be of a
+vehicle that has them. ROScopter's `params/estimator.yaml` is beside them, converted to these
+units: ROScopter predicts by its timer, 390 Hz there, and adds its process noise scaled by dt², each
+converted here to the density that gives the same covariance step at 400 Hz.
 
-| Setting | Default | From |
-| --- | --- | --- |
-| `origin` | 40.2463724°, −111.6474138°, 1387 m | `earth::Origin`'s: the GNSS sensor's must be the same |
-| `date` | 2025.0 | WMM2025's epoch, the magnetometer's default; checked even with a `declination` |
-| `declination` | `null`: the field's at the origin on `date` | ROScopter's `declination: -1000000.` (use the model) |
-| `pressure_readings` | 100 | `baro_calibration_count` |
-| `gate` | 10 standard deviations | chosen; see below |
-| `longest_gap` | 1 s | chosen: what a held reading misses of a steady vehicle is little in a second, and past it a fix would have come and gone |
-| `lost_after` | 5 s | PX4's 5 s to 7 s |
-| `accelerometer_noise` | 0.0122625 m/s² per √Hz | `accel_process_noise` 0.24525 m/s² a reading at 400 Hz, × √(1/400 s) |
-| `gyroscope_noise` | 1.1345e-4 rad/s per √Hz | `gyro_process_noise` 0.13 °/s a reading, in rad/s, × √(1/400 s) |
-| `process_noise` | 4.743e-5, 4.743e-5, 1.581e-3 m/√s; 1.581e-3 m/s/√s ×3; 5e-4 rad/√s ×3; 5e-8 rad/s/√s ×3 | `pos` twice, `alt`, `vel_horizontal` twice, `vel_vertical`, `roll`, `pitch`, `yaw` and `bias_process_noise` three times, each √(variance × 1/400 s) |
-| `gnss_position_noise` | 0.01 m | `sigma_n_gps`, `sigma_e_gps` |
-| `gnss_altitude_noise` | 0.03 m | `sigma_h_gps`; only the start uses it |
-| `gnss_velocity_noise` | 0.007, 0.007, 0.01 m/s | `sigma_vn_gps`, `sigma_ve_gps`, `sigma_vd_gps` |
-| `barometer_noise` | 10 Pa | `sigma_static_press` |
-| `magnetometer_noise` | 2.025e-7 T on each axis | `sigma_mag` 0.004, a fraction of the field: the C++ divides the reading by its length first (`ecd.cpp:170`, `:345`), and the field at the default origin on the default date is 50.624 µT |
-| `heading_noise` | 0.0035 rad | `sigma_tilt_mag`: the heading's noise besides the field's |
-| `tilt_deviation` | 0.02 rad | chosen: what a second's means lean from a vehicle whose acceleration changes by 2 m/s² |
-| `heading_deviation` | 1 rad | `psi_initial_cov` 1, square-rooted |
-| `bias_deviation` | 0.01 rad/s | `bias_x_initial_cov` 1e-4, square-rooted |
+| Setting | Default | From this workspace's sensors | ROScopter's |
+| --- | --- | --- | --- |
+| `origin` | 40.2463724°, −111.6474138°, 1387 m | `earth::Origin`'s: the GNSS sensor's must be the same | |
+| `date` | 2025.0 | the magnetometer's: WMM2025's epoch; checked even with a `declination` | |
+| `declination` | `null`: the field's at the origin on `date` | | `declination: -1000000.` (use the model) |
+| `pressure_readings` | 100 | | `baro_calibration_count` 100 |
+| `gate` | 10 standard deviations | chosen; see below | none |
+| `longest_gap` | 1 s | chosen: what a held reading misses of a steady vehicle is little in a second, and past it a fix would have come and gone | |
+| `lost_after` | 5 s | PX4's 5 s to 7 s | |
+| `accelerometer_noise` | 0.01 m/s² per √Hz | `accelerometer_noise_density` | `accel_process_noise` 0.24525 m/s² a reading: 0.0123 per √Hz |
+| `gyroscope_noise` | 0.00113 rad/s per √Hz | `gyroscope_noise_density` | `gyro_process_noise` 0.13 °/s a reading: 1.13e-4 per √Hz |
+| `gyroscope_bias_walk` | 2e-5 rad/s per √s | `gyroscope_bias_walk` | `bias_process_noise` 1e-12 a step: 5e-8 per √s |
+| `gnss_horizontal_sigma`, `gnss_vertical_sigma` | 1.5575 m, 2.9666 m | `horizontal_sigma`, `vertical_sigma` | none: its fixes are white; `pos_process_noise` 9e-7 and `alt_process_noise` 1e-3 a step, 4.7e-5 and 1.6e-3 m/√s, on north and east and on down |
+| `gnss_error_time_constant` | 1100 s | `error_time_constant` | |
+| `gnss_position_noise` | 0.01 m | chosen: the receiver has none, and a fix is not taken for exact | `sigma_n_gps`, `sigma_e_gps` 0.01 m |
+| `gnss_velocity_noise` | 0.01, 0.01, 0.01 m/s | `velocity_noise_density` 0.0031623 m/s per √Hz, at 10 Hz | `sigma_vn_gps`, `sigma_ve_gps`, `sigma_vd_gps` 0.007, 0.007, 0.01 m/s |
+| `barometer_noise` | 4 Pa | `noise_density` 0.4 Pa per √Hz, at 100 Hz | `sigma_static_press` 10 Pa |
+| `barometer_bias_walk` | 1 Pa per √s | `bias_walk` | none |
+| `magnetometer_noise` | 4.589e-7 T on each axis | `error_sigma` 1.2141e-7 T of time constant `error_time_constant` 1/7 s, as the white noise it amounts to at 50 Hz: σ·√(2τ·f) | `sigma_mag` 0.004, a fraction of the field: 2.025e-7 T, for the C++ divides the reading by its length first (`ecd.cpp:170`, `:345`), and the field at the default origin on the default date is 50.624 µT |
+| `heading_noise` | 0 rad | nothing besides the field moves the heading | `sigma_tilt_mag` 0.0035 rad |
+| `tilt_deviation` | 0.02 rad | chosen: what a second's means lean from a vehicle whose acceleration changes by 2 m/s² | |
+| `heading_deviation` | 1 rad | | `psi_initial_cov` 1, square-rooted |
+| `bias_deviation` | 2.887e-3 rad/s | `gyroscope_bias_range` 0.005 rad/s, drawn evenly: over √3 | `bias_x_initial_cov` 1e-4: 0.01 rad/s |
 
-Every number must be finite: the starting deviations, the receiver's noises, the gate and the times
-more than 0; the other noises 0 or more; `pressure_readings` 1 or more; a declination from −π to π;
-and `date` within the field model's years, even with a declination given. Settings that are not
-are refused by name.
+Velocity and attitude have no process noise: they move as the IMU says, and the IMU's noise is
+`accelerometer_noise` and `gyroscope_noise`. ROScopter's `vel_horizontal_process_noise` and
+`vel_vertical_process_noise`, 1e-3 a step, and `roll`, `pitch` and `yaw_process_noise`, 1e-4, stand
+for what its model misses; what this one misses is the accelerometer's bias (see Limits).
 
-The noise of a reading of the IMU at f hertz is its density times √f; the process noise adds its
-square times the seconds the step takes. So what a second adds to the covariance is the same at any
-IMU rate, where ROScopter's, scaled by dt², halves when the rate doubles.
+A Gauss–Markov error of steady σ and time constant τ read at f is alike from one reading to the next
+by e^(−1/(τ·f)), 0.87 for the magnetometer. Its spectrum at the slow end is 2σ²τ, which white noise
+of a deviation r a reading at f has when r²/f is that: r = σ·√(2τ·f). A filter's heading follows its
+fields over seconds, far longer than the magnetometer's error takes to wander, so that is the noise
+it sees.
+
+Every number must be finite: the starting deviations, a fix's noises, the gate, the receiver's time
+constant and the times more than 0; the other noises, the receiver's deviations and the walks 0 or
+more; `pressure_readings` 1 or more; a declination from −π to π; and `date` within the field
+model's years, even with a declination given. Settings that are not are refused by name.
+
+The noise of a reading of the IMU at f hertz is its density times √f; a walk adds its square times
+the seconds the step takes. So what a second adds to the covariance is the same at any IMU rate,
+where ROScopter's, scaled by dt², halves when the rate doubles.
 
 **The gate.** A filter whose covariance is right refuses a good reading at 10 standard deviations
 with a chance of 1.5e-23 for one number and 5.3e-20 for a fix's five. At 5, as PX4 gates its fixes,
@@ -261,10 +318,11 @@ pressure may move the height (`baro_measurement_gate`, 1.35 m a reading).
   prediction or correction that would take the pitch past 80° is not made: a correction is refused;
   a prediction cannot be, and the estimator starts again and says why. Standing pitched past 80°,
   it cannot find itself, and says why. A filter that keeps a quaternion would have no such place.
-- **Down's anchor is a floor, not a state.** See Down and the barometer: from a start whose fixes'
-  altitudes are good to 3 cm, the anchor's own 0.09 m stays in down for good, and the filter's
-  variance for down never falls below the anchor's, but neither does it know that the error is the
-  same from one pressure to the next.
+- **North, east and down are the receiver's and the barometer's.** The filter knows where the
+  vehicle is no better than they do, and says so in what it reports (see What its covariance is
+  of). The receiver's error is taken to walk at σ·√(2/τ) per √s: its pull back, which moves it
+  x/τ, 1.4 mm/s at a deviation of 1.56 m, is left out. A state for each error would be the full
+  answer, and would know that pressures tell changes of height as well as they do.
 - **The barometer's model is a straight line**, the standard air's slope where it was calibrated: it
   is off by 0.0099% of the slope a metre, 0.5 m at 100 m above or below and 4.5 m at 300 m. The
   weather is besides: 5 hPa off the standard makes every change of height 0.49% too large.
@@ -273,22 +331,32 @@ pressure may move the height (`baro_measurement_gate`, 1.35 m a reading).
   until then `rejected_*` climbs at the sensor's rate. Pressures have no way back.
 - **The heading does not correct the tilt.** It is a consider state for the compass (see The
   heading's gain): without fixes the tilt is held by the IMU and the start alone, and its variance
-  grows as its error does. The outage is consistent: a mean NEES of 13.9, 12.5 and 12.3 five,
-  twenty and thirty seconds on.
+  grows as its error does. The outage is consistent for twenty seconds: a mean NEES of 10.4, 11.4
+  and 11.5 five, ten and twenty seconds on.
+- **A long outage outgrows the linearisation.** Twenty-five and thirty seconds without fixes, at
+  rest on white sensors, the mean NEES is 19.7 and 20.8. Down and the vertical velocity are
+  consistent alone, 1.8 and 1.65 of 2, and so is the rest, 9.1 and 8.3 of 10: what is wrong is the
+  covariance between them. This workspace's gyroscope walks the tilt by 1.1 mrad/√s, and thirty
+  seconds of it leave the horizontal velocity a metre a second off, so the Jacobians, taken at the
+  estimate, tie down's rate to the tilt by a velocity the vehicle does not have, and down is known
+  to 3 cm where north and east are known to 8 m. With ROScopter's gyroscope noise, a tenth of
+  this, the same outage is 9.9 to 12.6 to thirty seconds.
 - **The step needs a reading that is its interval's mean.** An IMU that reads the instant at its
   end, or the mean of a shorter time, as an IMU read more slowly than the world steps does, gives a
-  first-order error again, of the order of what the motion changes over half an interval. In the
-  flight above, read at the instant, the exact flight's velocity is off by 1.3e-3, 6.7e-4 and
-  3.4e-4 m/s at 100, 200 and 400 Hz, and the mean NEES is 14 to 37, 11 to 17 and 13 to 14: such an
-  IMU is consistent at 400 Hz and not below. With readings that are their intervals' means it is
-  consistent at 100, 200 and 400 Hz, and has not been tried below 100 Hz.
+  first-order error again, of the order of what the motion changes over half an interval.
 - **A late receiver is refused.** A fix whose time is before the last IMU reading stepped to is
   refused, so a receiver whose fixes come one IMU interval after their time has them all refused.
-- **The default noise is cautious in a world with nothing but sensor noise.** The process noise
-  stands for motion the model does not have; in a simulation without it, with the defaults, the
-  mean NEES at rest falls from 11.3 at 5 s to 7.5 at 60 s and 8.1 at 120 s, of 12. The consistency
-  tests set it to zero.
-- **No accelerometer bias.** Twelve states have none; a constant one is taken for tilt.
+- **The magnetometer's error is taken for white noise**, of the deviation it amounts to at 50 Hz
+  (see Settings): at another rate, `magnetometer_noise` is σ·√(2τ·f) at that one.
+- **No accelerometer bias.** Twelve states have none. This workspace's accelerometer is calibrated
+  to ±0.05 m/s², drawn evenly, a deviation of 0.029 m/s², and walks by 2e-4 m/s² per √s; a bias is
+  taken for tilt, and through the field's dip for yaw, and moves the velocity besides. On this
+  workspace's sensors with it, the IMU at 400 Hz, five minutes into the swaying flight, the rms errors of roll and
+  pitch are 2.7 and 2.6 mrad where the filter says 1.25, of the yaw 5.5 mrad where it says 2.3, and
+  of the velocity 1.2 to 1.5 cm/s where it says 0.7 to 0.9; without it they are 0.8, 1.4 and 1.6
+  mrad and 0.7 to 0.8 cm/s. The mean NEES against the truth is 25 to 29.5 over the first five
+  minutes, where without it it is 12.6 to 15.4. The consistency tests on this workspace's sensors
+  leave the accelerometer's bias out.
 - **The IMU is at the body's origin, along its axes**, and the receiver's antenna there too. The
   estimate is of whatever the IMU rides.
 
@@ -301,6 +369,7 @@ src/measurements.rs      what a fix, a barometer and a compass should read, thei
 src/filter.rs            the prediction and the correction: Filter, ProcessNoise, Refusal
 src/corrections.rs       each sensor's correction, from its message, and taking a fix or a heading for the truth
 src/readings.rs          the readings held, and the counts of those refused
+src/report.rs            the estimate as a Motion, the status, and the covariance against the truth
 src/starting.rs          what a start gathers, and the filter and barometer's anchor it starts from
 src/roscopter.rs         Roscopter and RoscopterSettings: time and order
 src/roscopter/node.rs    the node: ports, and reading the inputs in order
@@ -309,7 +378,8 @@ tests/model.rs           the motion against rigid-body kinematics, and its Jacob
 tests/measurements.rs    each sensor's expectation against its geometry, and its Jacobian against finite differences
 tests/filter.rs          a correction and a prediction by hand, refusals, and the covariance at 200 and 400 Hz
 tests/corrections.rs     a heading's and a fix's correction by hand
-tests/roscopter/         the estimator flown by a source of readings: starting, estimating, timing, refusing
+tests/roscopter/         the estimator flown by a source of readings made as this workspace's
+                         sensors make theirs: starting, estimating, consistency, timing, refusing
 tests/offer.rs           the node over triq: a status from the first reading, a backlog, refusals
 ```
 
@@ -342,9 +412,11 @@ transition's A²·dt²/2: a pitch error moves north by g·θ·dt²/2 in one step
 **The process noise** (`ekf.cpp:83`) is (Q + G·Qu·Gᵀ)·dt², so the filter is a different filter at
 every IMU rate. Here each state's noise is a density, which integrated over a step adds Q·dt, and
 the IMU's is a density N, whose reading held over a step has the variance N/dt and adds G·N·Gᵀ·dt.
-The defaults convert ROScopter's so that one step at 400 Hz is ROScopter's step, which a test
-checks; another checks that the covariance a second on is the same at 200 and 400 Hz, and another
-that the estimator's, half a minute on, is. The C++'s vertical velocity noise reads the horizontal
+ROScopter's numbers converted so (the Settings table) make one step at 400 Hz ROScopter's step,
+which a test checks; another checks that the covariance a second on is the same at 200 and 400 Hz,
+and another that the estimator's, half a minute on, is. The defaults are this workspace's sensors',
+not ROScopter's, and Q is not ROScopter's: it is what the receiver's error, the barometer's bias and
+the gyroscope's bias wander by. The C++'s vertical velocity noise reads the horizontal
 setting (`ecd.cpp:783`); here every state has its own, as a test of twelve different noises checks.
 With `estimator.yaml` the two are equal, so the defaults are the same either way.
 

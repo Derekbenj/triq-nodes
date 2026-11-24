@@ -41,7 +41,8 @@ pub fn gnss(state: &State) -> Expected<5> {
 /// of the standard air's, and its own bias, which may be as large. So its pressures are used
 /// for changes of height alone: the estimator averages them where it starts, at a down it takes
 /// from its fixes, and from then on expects that pressure less what the air's slope makes of
-/// each metre it climbs.
+/// each metre it climbs. The down at which it expects a pressure is the barometer's own account
+/// of down, and is off from the truth by where it was anchored and by its bias's walk since.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PressureAnchor {
     /// Pascals: what the barometer read where it was calibrated.
@@ -51,10 +52,23 @@ pub struct PressureAnchor {
     /// Pascals per metre: how pressure changes with height there, negative because it falls
     /// going up. The standard air's, `earth::Air::pressure_slope`.
     pub slope: f64,
-    /// Square metres: how far `down` may be from where the barometer truly was, as a variance.
-    /// The pressure it read is a mean of noisy readings, and the down an estimate: pressures
-    /// tell changes of height from there, and nothing better of the height itself.
-    pub down_variance: f64,
+    /// Seconds: the time the bias's walk since the anchor is counted from. The pressure is the
+    /// mean of readings over a span, and the mean of a walk read evenly over a span is as far from
+    /// its value at the last of them as it walks in a third of the span: so this is the last
+    /// reading's time less a third of the span.
+    pub time: f64,
+    /// Square metres: how far the barometer's account of down was from the truth where it was
+    /// calibrated, as a variance: that of the down it was given, and of the mean pressure's noise
+    /// over the slope.
+    pub variance: f64,
+}
+
+impl PressureAnchor {
+    /// How far the barometer's account of down is from the truth at `time`, as a variance: the
+    /// anchor's own, and its bias's walk since, at `walk` pascals per √s, over the slope.
+    pub fn down_variance(&self, walk: f64, time: f64) -> f64 {
+        self.variance + (walk / self.slope).powi(2) * (time - self.time)
+    }
 }
 
 /// The barometer: p = p₀ − s·(d − d₀), and ∂p/∂d = −s.

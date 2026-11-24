@@ -17,10 +17,12 @@ pub use node::{RoscopterNode, RoscopterPorts};
 
 use crate::corrections::{self, Frame, SensorNoise};
 use crate::filter::{Filter, ProcessNoise};
-use crate::model::{ANGLES, GYRO_BIAS, ImuReading, PITCH, ROLL, State, VELOCITY, YAW, rotation};
+use crate::measurements::PressureAnchor;
+use crate::model::{Covariance, ImuReading, State};
 use crate::readings::{Kind, Reading, Refused};
+use crate::report::{self, Accounts};
 use crate::starting::{Start, StartSettings, Starting};
-use nalgebra::{Rotation3, UnitQuaternion, Vector3};
+use nalgebra::{Rotation3, Vector3};
 use serde::{Deserialize, Serialize};
 use std::f64::consts::PI;
 use triq_message_types::{Barometer, EstimatorStatus, Gnss, Imu, Magnetometer, Motion, fixes};
@@ -33,12 +35,12 @@ use triq_models::earth::{self, Origin, Place};
 /// It is refused.
 const FURTHEST_AHEAD: f64 = 0.1;
 
-/// The estimator's settings: where it is on the earth, how it starts, and how noisy its sensors
-/// and its model are.
+/// The estimator's settings: where it is on the earth, how it starts, and how its sensors err.
 ///
-/// Every noise is a standard deviation in the unit of what it is the noise of, but for the IMU's
-/// and the process's, which are densities: a deviation per √Hz or per √s. The defaults are
-/// ROScopter's `params/estimator.yaml`, converted where its units are not these, as each says.
+/// The defaults are this workspace's sensors at theirs (`algorithms/sensors`), so that the
+/// estimator is as sure as it should be of a vehicle whose sensors are those, with nothing set.
+/// Every white noise is a deviation a reading, in the unit of what it is the noise of, but for
+/// the IMU's, which are densities; a walk is a density per √s.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct RoscopterSettings {
@@ -65,18 +67,23 @@ pub struct RoscopterSettings {
     pub accelerometer_noise: f64,
     /// The gyroscope's white noise: rad/s per √Hz.
     pub gyroscope_noise: f64,
-    /// How far each state wanders in a second that its motion does not say, per √s, in the
-    /// state's own unit: position north, east and down, velocity along the body, roll, pitch and
-    /// yaw, and the gyroscope's bias.
-    pub process_noise: [f64; 12],
-    /// A fix's north and east, in metres.
+    /// How fast the gyroscope's bias walks: rad/s per √s.
+    pub gyroscope_bias_walk: f64,
+    /// The steady deviation of the receiver's slow error on north and on east, in metres: a
+    /// first-order Gauss–Markov error on each, which wanders over `gnss_error_time_constant`.
+    pub gnss_horizontal_sigma: f64,
+    /// The same, down.
+    pub gnss_vertical_sigma: f64,
+    /// Seconds.
+    pub gnss_error_time_constant: f64,
+    /// A fix's north and east besides the receiver's slow error, in metres: its white noise.
     pub gnss_position_noise: f64,
-    /// A fix's altitude, in metres. Only the start uses it: down is anchored at the fixes' mean.
-    pub gnss_altitude_noise: f64,
     /// A fix's velocity north, east and down, in m/s.
     pub gnss_velocity_noise: [f64; 3],
     /// Pascals.
     pub barometer_noise: f64,
+    /// How fast the barometer's bias walks: Pa per √s.
+    pub barometer_bias_walk: f64,
     /// Tesla, along each of the magnetometer's axes.
     pub magnetometer_noise: f64,
     /// Radians: the heading's noise besides what the field's makes of it.
@@ -90,17 +97,11 @@ pub struct RoscopterSettings {
     pub bias_deviation: f64,
 }
 
-/// ROScopter adds a variance each step of its estimator's timer and scales it by dt². Its timer
-/// is 390 Hz in `estimator.yaml`; the defaults are converted at 400 Hz, the IMU's rate here, as a
-/// density with that variance over each step of 1/400 s.
-const ROSCOPTERS_STEP: f64 = 1.0 / 400.0;
-
 impl Default for RoscopterSettings {
+    /// Each sensor's numbers are the sensors crate's at its defaults, and its rates: the IMU at
+    /// 400 Hz, the receiver at 10, the barometer at 100 and the magnetometer at 50. The README
+    /// sets them beside ROScopter's.
     fn default() -> Self {
-        // `pos_process_noise` twice, `alt_process_noise`, `vel_horizontal_process_noise` twice,
-        // `vel_vertical_process_noise`, `roll`, `pitch` and `yaw_process_noise` and
-        // `bias_process_noise` three times: variances per step.
-        let process = [9e-7, 9e-7, 1e-3, 1e-3, 1e-3, 1e-3, 1e-4, 1e-4, 1e-4, 1e-12, 1e-12, 1e-12];
         Self {
             origin: Origin::default(),
             // The magnetometer's own default: WMM2025's epoch.
@@ -114,31 +115,32 @@ impl Default for RoscopterSettings {
             longest_gap: 1.0,
             // PX4 takes a fix for its position after 5 s to 7 s of refusing them.
             lost_after: 5.0,
-            // `accel_process_noise` and `gyro_process_noise`, which is in degrees, are each the
-            // deviation of one reading at 400 Hz: as densities, that times √(1/400 s).
-            accelerometer_noise: 0.24525 * ROSCOPTERS_STEP.sqrt(),
-            gyroscope_noise: 0.13f64.to_radians() * ROSCOPTERS_STEP.sqrt(),
-            process_noise: process.map(|variance: f64| (variance * ROSCOPTERS_STEP).sqrt()),
-            // `sigma_n_gps`, `sigma_e_gps`, `sigma_h_gps`, `sigma_vn_gps`, `sigma_ve_gps` and
-            // `sigma_vd_gps`.
+            accelerometer_noise: 0.01,
+            gyroscope_noise: 0.00113,
+            gyroscope_bias_walk: 2e-5,
+            gnss_horizontal_sigma: 1.5575,
+            gnss_vertical_sigma: 2.9666,
+            gnss_error_time_constant: 1100.0,
+            // The receiver has none; a centimetre, so that a fix is not taken for exact.
             gnss_position_noise: 0.01,
-            gnss_altitude_noise: 0.03,
-            gnss_velocity_noise: [0.007, 0.007, 0.01],
-            // `sigma_static_press`.
-            barometer_noise: 10.0,
-            // `sigma_mag`, 0.004 of the field: ROScopter divides the reading by its length before
-            // its noise (`estimator_continuous_discrete.cpp:170`, `:345`). The field at the
-            // default origin on the default date is 50.624 µT.
-            magnetometer_noise: 0.004 * 50.624e-6,
-            // `sigma_tilt_mag`.
-            heading_noise: 0.0035,
+            // 0.0031623 m/s per √Hz, read at 10 Hz.
+            gnss_velocity_noise: [0.01; 3],
+            // 0.4 Pa per √Hz, read at 100 Hz.
+            barometer_noise: 4.0,
+            barometer_bias_walk: 1.0,
+            // An error of steady deviation 1.2141e-7 T on each axis and time constant 1/7 s, read at
+            // 50 Hz, as the white noise it amounts to: 1.2141e-7·√(2·50/7). A filter's heading
+            // follows its fields over seconds, far longer than the error takes to wander.
+            magnetometer_noise: 1.2141e-7 * (2.0 * 50.0 / 7.0f64).sqrt(),
+            heading_noise: 0.0,
             // Still, the start's tilt is good to a few milliradians. A vehicle that turns or
             // accelerates steadily is matched by the means it starts from; one whose acceleration
             // changes by 2 m/s² over the second they span leans 0.02 rad, about 1°, from them.
             tilt_deviation: 0.02,
-            // `psi_initial_cov` 1 and `bias_x_initial_cov` 1e-4, square-rooted.
+            // `psi_initial_cov` 1, square-rooted.
             heading_deviation: 1.0,
-            bias_deviation: 0.01,
+            // The gyroscope's bias is drawn evenly from ±0.005 rad/s: its deviation is that over √3.
+            bias_deviation: 0.005 / 3f64.sqrt(),
         }
     }
 }
@@ -154,11 +156,11 @@ impl RoscopterSettings {
             ("gate".to_string(), self.gate),
             ("longest_gap".to_string(), self.longest_gap),
             ("lost_after".to_string(), self.lost_after),
-            ("gnss_altitude_noise".to_string(), self.gnss_altitude_noise),
+            ("gnss_error_time_constant".to_string(), self.gnss_error_time_constant),
+            ("gnss_position_noise".to_string(), self.gnss_position_noise),
             ("tilt_deviation".to_string(), self.tilt_deviation),
             ("heading_deviation".to_string(), self.heading_deviation),
             ("bias_deviation".to_string(), self.bias_deviation),
-            ("gnss_position_noise".to_string(), self.gnss_position_noise),
         ];
         let indexed = |name: &str, values: &[f64]| -> Vec<(String, f64)> {
             values.iter().enumerate().map(|(index, value)| (format!("{name}[{index}]"), *value)).collect()
@@ -169,14 +171,17 @@ impl RoscopterSettings {
                 return Err(format!("{name} is {value}: it must be more than 0"));
             }
         }
-        let mut noises = vec![
-            ("accelerometer_noise".to_string(), self.accelerometer_noise),
-            ("gyroscope_noise".to_string(), self.gyroscope_noise),
-            ("barometer_noise".to_string(), self.barometer_noise),
-            ("magnetometer_noise".to_string(), self.magnetometer_noise),
-            ("heading_noise".to_string(), self.heading_noise),
+        let noises = [
+            ("accelerometer_noise", self.accelerometer_noise),
+            ("gyroscope_noise", self.gyroscope_noise),
+            ("gyroscope_bias_walk", self.gyroscope_bias_walk),
+            ("gnss_horizontal_sigma", self.gnss_horizontal_sigma),
+            ("gnss_vertical_sigma", self.gnss_vertical_sigma),
+            ("barometer_noise", self.barometer_noise),
+            ("barometer_bias_walk", self.barometer_bias_walk),
+            ("magnetometer_noise", self.magnetometer_noise),
+            ("heading_noise", self.heading_noise),
         ];
-        noises.extend(indexed("process_noise", &self.process_noise));
         for (name, value) in noises {
             if !(value.is_finite() && value >= 0.0) {
                 return Err(format!("{name} is {value}: it must be 0 or more"));
@@ -192,10 +197,21 @@ impl RoscopterSettings {
             .map_err(|problem| format!("date is {}: {problem}", self.date))
     }
 
-    /// The process noise as the filter takes it: variances per second.
-    pub fn process(&self) -> ProcessNoise {
+    /// The process noise as the filter takes it, variances per second, where the barometer's
+    /// pressure changes by `slope` pascals for each metre up.
+    ///
+    /// The filter's north and east are the receiver's account of where the vehicle is, which
+    /// wanders from the truth as the receiver's slow error does: for a Gauss–Markov error of steady
+    /// σ and time constant τ, σ·√(2/τ) per √s. Its down is the barometer's account, which wanders
+    /// as the barometer's bias walks, over the slope. The gyroscope's bias walks at its own rate.
+    /// Velocity and attitude move as the IMU says, and nothing else moves them.
+    pub fn process(&self, slope: f64) -> ProcessNoise {
+        let receivers = 2.0 * self.gnss_horizontal_sigma.powi(2) / self.gnss_error_time_constant;
+        let barometers = (self.barometer_bias_walk / slope).powi(2);
+        let bias = self.gyroscope_bias_walk.powi(2);
+        let states = [receivers, receivers, barometers].into_iter().chain([0.0; 6]).chain([bias; 3]);
         ProcessNoise {
-            states: State::from(self.process_noise.map(|deviation| deviation * deviation)),
+            states: State::from_iterator(states),
             accelerometer: self.accelerometer_noise * self.accelerometer_noise,
             gyroscope: self.gyroscope_noise * self.gyroscope_noise,
         }
@@ -211,6 +227,12 @@ impl RoscopterSettings {
             heading: self.heading_noise,
             gate: self.gate,
         }
+    }
+
+    /// What the receiver's and the barometer's own accounts of where the vehicle is are off by,
+    /// with the barometer anchored at `anchor`.
+    fn accounts<'a>(&self, anchor: &'a PressureAnchor) -> Accounts<'a> {
+        Accounts { horizontal: self.gnss_horizontal_sigma.powi(2), anchor, walk: self.barometer_bias_walk }
     }
 
     /// The declination: the setting's, or the field's at the origin on `date`. For settings that
@@ -238,9 +260,10 @@ impl RoscopterSettings {
             declination,
             field,
             gnss_position: self.gnss_position_noise,
-            gnss_altitude: self.gnss_altitude_noise,
+            gnss_vertical: self.gnss_vertical_sigma,
             gnss_velocity: self.gnss_velocity_noise,
             barometer: self.barometer_noise,
+            barometer_walk: self.barometer_bias_walk,
             tilt: self.tilt_deviation,
             heading: self.heading_deviation,
             bias: self.bias_deviation,
@@ -270,7 +293,6 @@ pub struct Roscopter {
     declination: f64,
     /// The earth's field at the origin, as the declination turns it.
     field: Vector3<f64>,
-    noise: ProcessNoise,
     sensors: SensorNoise,
     /// The time it has reached: of the last IMU reading, or of a correction made since.
     clock: Option<f64>,
@@ -314,7 +336,6 @@ impl Roscopter {
         Ok(Self {
             declination: settings.declination()?,
             field: settings.field()?,
-            noise: settings.process(),
             sensors: settings.sensors(),
             settings,
             clock: None,
@@ -339,16 +360,33 @@ impl Roscopter {
         }
         self.declination = settings.declination()?;
         self.field = settings.field()?;
-        self.noise = settings.process();
         self.sensors = settings.sensors();
         self.settings = settings;
         Ok(())
     }
 
-    /// The filter, once it has found itself.
+    /// The filter, once it has found itself. Its covariance is of its error against the
+    /// receiver's and the barometer's own accounts of where the vehicle is.
     pub fn filter(&self) -> Option<&Filter> {
+        self.located().map(|start| &start.filter)
+    }
+
+    /// Where its barometer was calibrated, once it has found itself.
+    pub fn anchor(&self) -> Option<&PressureAnchor> {
+        self.located().map(|start| &start.anchor)
+    }
+
+    /// The covariance of its estimate's error against the truth, once it has found itself: the
+    /// filter's own, and what the receiver's and the barometer's accounts are themselves off by
+    /// at the time it has reached.
+    pub fn covariance(&self) -> Option<Covariance> {
+        let (start, time) = (self.located()?, self.clock?);
+        Some(self.settings.accounts(&start.anchor).covariance(&start.filter, time))
+    }
+
+    fn located(&self) -> Option<&Start> {
         match &self.phase {
-            Phase::Located(start) => Some(&start.filter),
+            Phase::Located(start) => Some(start),
             Phase::Starting(_) => None,
         }
     }
@@ -495,7 +533,7 @@ impl Roscopter {
             Phase::Located(start) => start,
         };
         let mut moved = start.filter.clone();
-        advance(&mut moved, clock, time, interval, &self.noise)?;
+        advance(&mut moved, clock, time, interval, &self.settings.process(start.anchor.slope))?;
         let frame = Frame { origin: &self.settings.origin, anchor: &start.anchor, declination: self.declination };
         let refusing = match held.kind() {
             Kind::Gnss => &mut self.refusing_fixes,
@@ -536,7 +574,8 @@ impl Roscopter {
         let clock = self.clock.unwrap_or(time);
         self.clock = Some(time);
         if let Phase::Located(start) = &mut self.phase
-            && let Err(problem) = advance(&mut start.filter, clock, time, interval, &self.noise)
+            && let Err(problem) =
+                advance(&mut start.filter, clock, time, interval, &self.settings.process(start.anchor.slope))
         {
             self.start_again();
             return Err(format!("the filter could not go on to {time} s, and starts again: {problem}"));
@@ -546,37 +585,11 @@ impl Roscopter {
 
     /// The answer to the IMU reading `imu`: the status, and the estimate once located.
     fn answer(&self, imu: &Imu, notes: Vec<String>) -> Answer {
-        let Origin { latitude, longitude, altitude } = self.settings.origin;
-        let mut status = EstimatorStatus {
-            time: imu.time,
-            gyro_bias: [0.0; 3],
-            origin: [latitude, longitude, altitude],
-            variance: [f64::INFINITY; 12],
-            rejected_gnss: self.refused.gnss,
-            rejected_barometer: self.refused.barometer,
-            rejected_magnetometer: self.refused.magnetometer,
-            located: false,
-        };
-        let Some(filter) = self.filter() else {
-            return Answer { status, estimate: None, notes };
-        };
-        let state = filter.state();
-        let angles = state.fixed_rows::<3>(ANGLES).into_owned();
-        let bias = state.fixed_rows::<3>(GYRO_BIAS).into_owned();
-        let velocity = rotation(&angles) * state.fixed_rows::<3>(VELOCITY);
-        let attitude = UnitQuaternion::from_euler_angles(state[ROLL], state[PITCH], state[YAW]);
-        let motion = Motion {
-            time: imu.time,
-            position: [state[0], state[1], state[2]],
-            velocity: velocity.into(),
-            attitude: [attitude.i, attitude.j, attitude.k, attitude.w],
-            rates: (Vector3::from(imu.angular_rate) - bias).into(),
-            specific_force: imu.acceleration,
-        };
-        status.gyro_bias = bias.into();
-        status.variance = filter.covariance().diagonal().into();
-        status.located = true;
-        Answer { status, estimate: Some(motion), notes }
+        let covariance = self.covariance();
+        let status =
+            report::status(imu.time, &self.settings.origin, &self.refused, self.filter().zip(covariance.as_ref()));
+        let estimate = self.filter().map(|filter| report::motion(filter, imu));
+        Answer { status, estimate, notes }
     }
 }
 

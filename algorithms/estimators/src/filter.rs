@@ -160,15 +160,6 @@ impl Filter {
         Ok(())
     }
 
-    /// Hold the variance of `state` at no less than `variance`. Raising one variance adds a
-    /// positive semidefinite matrix, uncertainty in that state alone, so the covariance stays
-    /// positive definite.
-    pub fn hold_at_least(&mut self, state: usize, variance: f64) {
-        if self.covariance[(state, state)] < variance {
-            self.covariance[(state, state)] = variance;
-        }
-    }
-
     /// Take `values` for the `N` states from `first` on, with `covariance` for them, and let go of
     /// what the filter held of how they go with the rest: their covariances with every other
     /// state are zero after. The covariance stays positive definite, as two blocks of a positive

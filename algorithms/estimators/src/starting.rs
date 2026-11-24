@@ -30,13 +30,17 @@ pub struct StartSettings<'a> {
     pub declination: f64,
     /// The earth's field at the origin, north, east and down, in tesla, turned to `declination`.
     pub field: Vector3<f64>,
-    /// The deviation of a fix's north and east, and of its altitude, in metres.
+    /// The deviation of a fix's own white noise on north and east, in metres.
     pub gnss_position: f64,
-    pub gnss_altitude: f64,
+    /// The steady deviation of the receiver's slow error down, in metres: what the altitude the
+    /// barometer is anchored at is off by.
+    pub gnss_vertical: f64,
     /// The deviation of a fix's velocity north, east and down, in m/s.
     pub gnss_velocity: [f64; 3],
     /// The deviation of a pressure, in pascals.
     pub barometer: f64,
+    /// How fast the barometer's bias walks, in Pa per √s.
+    pub barometer_walk: f64,
     /// The deviation of the roll and of the pitch it starts with, in radians: how far the means it
     /// starts from may lean from the attitude at their middle.
     pub tilt: f64,
@@ -85,6 +89,8 @@ pub struct Starting {
     pressures: u32,
     pressure: f64,
     pressure_times: f64,
+    /// The times of the first pressure and of the last.
+    pressure_span: Option<(f64, f64)>,
     fields: u32,
     field: Vector3<f64>,
 }
@@ -120,6 +126,8 @@ impl Starting {
                 self.pressures += 1;
                 self.pressure += barometer.pressure;
                 self.pressure_times += barometer.time;
+                let first = self.pressure_span.map_or(barometer.time, |(first, _)| first);
+                self.pressure_span = Some((first, barometer.time));
             }
             Reading::Magnetometer(magnetometer) if self.first.is_some() => {
                 self.fields += 1;
@@ -199,26 +207,38 @@ impl Starting {
             .into_iter()
             .chain([0.0; 3]),
         );
-        let covariance = self.covariance(&state, &field, time - fixes_time, since_middle, settings)?;
-        // The anchor's down is the start's, and its pressure the mean of so many noisy ones.
+        // The barometer's account of down is off from the truth by what the fixes' altitude is
+        // off by where it is anchored, the receiver's slow error, and by the noise of the mean
+        // pressure, σ/√N over the slope: 4 Pa/√101 is 0.038 m at the default origin.
         let pressures = f64::from(self.pressures);
-        let pressure_down = settings.barometer / (pressures.sqrt() * slope.abs());
-        let down_variance = covariance[(2, 2)] + pressure_down * pressure_down;
-        let filter = Filter::new(state, covariance)?;
-        let anchor = PressureAnchor { pressure: self.pressure / pressures, down: anchored, slope, down_variance };
-        Ok(Some(Start { filter, anchor }))
+        let mean_pressure = (settings.barometer / (pressures.sqrt() * slope)).powi(2);
+        let (first_pressure, last_pressure) = self.pressure_span.unwrap_or_default();
+        let anchor = PressureAnchor {
+            pressure: self.pressure / pressures,
+            down: anchored,
+            slope,
+            time: last_pressure - (last_pressure - first_pressure) / 3.0,
+            variance: settings.gnss_vertical.powi(2) + mean_pressure,
+        };
+        // The filter's down is off from that account by the mean pressure's noise and the walk
+        // since, which the account has and the start does not, and by the fixes' mean climb,
+        // carried from the pressures' mean time.
+        let walked = (settings.barometer_walk / slope).powi(2) * (time - anchor.time);
+        let climbing = settings.gnss_velocity[2] * (time - pressure_time) / fixes.sqrt();
+        let down = mean_pressure + walked + climbing * climbing;
+        let covariance = self.covariance(&state, &field, down, since_middle, settings)?;
+        Ok(Some(Start { filter: Filter::new(state, covariance)?, anchor }))
     }
 
     /// The covariance of the start `state`, J·E·Jᵀ, for E the variances of the errors it is made
-    /// of and J how the state follows each. Down's error is the fixes' mean altitude's and their
-    /// mean climb's carried over `carried` seconds: each fix's deviation over √n. The attitude was
+    /// of and J how the state follows each. Down's error has the variance `down`. The attitude was
     /// carried over `turned` seconds by the gyroscope, bias and all: its error follows the bias's
     /// as −S·`turned`.
     fn covariance(
         &self,
         state: &State,
         field: &Vector3<f64>,
-        carried: f64,
+        down: f64,
         turned: f64,
         settings: &StartSettings,
     ) -> Result<Covariance, String> {
@@ -248,10 +268,9 @@ impl Starting {
         follows.fixed_view_mut::<3, 3>(ANGLES, GYRO_BIAS).copy_from(&carry);
         follows.fixed_view_mut::<3, 3>(VELOCITY, GYRO_BIAS).copy_from(&(turning * carry));
         let [north, east, vertical] = settings.gnss_velocity;
-        let down = settings.gnss_altitude.hypot(vertical * carried) / f64::from(self.fixes).sqrt();
         let (position, tilt, bias) = (settings.gnss_position, settings.tilt, settings.bias);
         let deviations =
-            [position, position, down, north, east, vertical, tilt, tilt, settings.heading, bias, bias, bias];
+            [position, position, down.sqrt(), north, east, vertical, tilt, tilt, settings.heading, bias, bias, bias];
         let errors = Covariance::from_diagonal(&State::from(deviations.map(|deviation| deviation * deviation)));
         let covariance = follows * errors * follows.transpose();
         Ok((covariance + covariance.transpose()) * 0.5)
