@@ -38,7 +38,7 @@ struct Timed {
 
 fn main() -> triq::Result {
     // The least height a quadcopter on its estimate flies at.
-    let least = Quadcopter::default().manager_on_estimate().map_err(Error::Mismatch)?.min_height;
+    let least = Quadcopter::default().manager_on_estimate().min_height;
     for (kind, up) in [(QUADCOPTER_TRUTH, 3.0), (QUADCOPTER, least)] {
         println!("\n{kind}\n");
         println!(

@@ -580,14 +580,14 @@ const STANDING: [f64; 5] = [6.23, 11.93, 0.04, 0.0122, 0.0384];
 /// The square of 10 m at the least height `quadcopter`'s manager flies at on its estimate, facing
 /// north, each corner held 5 s: the first 10 m north of where it takes off, and the last above it.
 fn square_on_estimate(quadcopter: &Quadcopter) -> Vec<WaypointSettings> {
-    let least = quadcopter.manager_on_estimate().expect("the quadcopter's sensors give a margin").min_height;
+    let least = quadcopter.manager_on_estimate().min_height;
     let corners = [[10.0, 0.0], [10.0, 10.0], [0.0, 10.0], [0.0, 0.0]];
     corners.map(|[north, east]| waypoint([north, east, -least], 0.0, 5.0)).to_vec()
 }
 
 /// The margin of the group's quadcopter: 11.32 m.
 fn margin() -> f64 {
-    Quadcopter::default().height_margin().expect("the group's sensors give a margin")
+    Quadcopter::default().height_margin()
 }
 
 /// Each seed, and the height's error forced to each end of ±M.
@@ -915,7 +915,7 @@ fn on_its_estimate_told_to_land_it_touches_down_lands_only_once_it_stands_and_it
     // the leg does there, 0.10 m/s, and is `LANDED` a second after it stops; its follower, which
     // sees the ground carry it only once its reference is under it, lets go a second after that at
     // most. Either way it touches no faster than `TOUCHDOWN`.
-    let least = Quadcopter::default().manager_on_estimate().expect("the group's sensors give a margin");
+    let least = Quadcopter::default().manager_on_estimate();
     let mission = vec![WaypointSettings {
         position: [0.0, 0.0, -least.min_height],
         hold_forever: true,
@@ -997,4 +997,67 @@ fn on_its_estimate_a_quadcopter_half_as_heavy_again_in_its_bodys_model_alone_fli
     };
     let check = |flight: &Flight, sensing| kept_on_estimate(flight, &SQUARE, sensing);
     all_kept(each_flown(&sensings(None)[..4], square, check));
+}
+
+#[test]
+fn with_roscopters_own_estimator_in_the_groups_place_it_flies_the_square_and_lands() {
+    // The estimators crate's other kind, ROScopter's own, has the same ports and settings as the
+    // group's, and a person may put it where the group's stands with the triq tool. Given what the
+    // group gives its own, it flies the square within the bounds the group's keeps, and then, told
+    // to land, touches down no faster than the group's may, is `LANDED`, and its rotors stop. It
+    // is the other estimator: on the same seed its height differs from the group's by millimetres
+    // and more, and by less than a metre, some minutes into a flight.
+    let flown = |roscopters: bool| {
+        move |sensing: Sensing| {
+            let told = script(vec![
+                cue(None, 0.0, Told::Mission(square_on_estimate(&Quadcopter::default()))),
+                cue(Some((HOLDING, 3)), 2.0, Told::Action(Action::Land)),
+            ]);
+            let sensing = Sensing { roscopters, ..sensing };
+            fly_on_estimate(&Quadcopter::default(), RATE, Delivery::ON_TIME, sensing, 320.0, told)
+        }
+    };
+    let check = |flight: &Flight, _: Sensing| -> Result<(), String> {
+        let mut expected = SQUARE.to_vec();
+        expected.extend([(LANDING, -1), (LANDED, -1)]);
+        let seen = phases(flight);
+        if seen != expected {
+            return Err(format!("its phases were {:?}, not {:?}", named(&seen), named(&expected)));
+        }
+        if let Some(refused) = flight.refused.first() {
+            return Err(format!("a node refused: {refused}"));
+        }
+        let told =
+            flight.moments.iter().find(|m| m.navigation.is_some_and(|n| n.phase == LANDING)).map_or(0.0, |m| m.time);
+        let aloft: Vec<&Moment> = flight.moments.iter().take_while(|moment| moment.time < told).collect();
+        for moment in &aloft {
+            let (Some(trajectory), Some((estimate, _))) = (moment.trajectory, estimate_of(moment)) else { continue };
+            let off = (estimate - DVec3::from_array(trajectory.position)).length();
+            if off > IN_THE_AIR {
+                return Err(format!("at {} s its estimate was {off} m from its reference", moment.time));
+            }
+        }
+        let Some(&(_, speed)) = flight.touchdowns.iter().find(|(time, _)| *time > told) else {
+            return Err("it never touched down".into());
+        };
+        if speed > TOUCHDOWN {
+            return Err(format!("it touched down at {speed:.4} m/s, faster than {TOUCHDOWN} m/s"));
+        }
+        let last = flight.moments.last().expect("a flight has moments");
+        let up = -last.body.position.z;
+        if last.rotors.iter().any(|speed| *speed > 1.0) || up > 0.101 {
+            return Err(format!("at the end it is {up} m up with its rotors at {:?}", last.rotors));
+        }
+        Ok(())
+    };
+    let seeds = &sensings(None)[..4];
+    all_kept(each_flown(seeds, flown(true), check));
+    // The same seed on each kind: the two estimates of its height, as it holds over the last corner.
+    let height = |roscopters: bool| {
+        let flight = flown(roscopters)(seeds[0]);
+        let holding = flight.moments.iter().rfind(|m| m.navigation.is_some_and(|n| n.phase == HOLDING));
+        estimate_of(holding.expect("it held")).expect("it has an estimate").0.z
+    };
+    let apart = (height(true) - height(false)).abs();
+    assert!(apart > 1e-3 && apart < 1.0, "the two kinds' heights are {apart} m apart");
 }

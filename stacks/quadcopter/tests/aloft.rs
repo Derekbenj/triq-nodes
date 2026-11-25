@@ -90,5 +90,5 @@ fn a_kind_made_in_the_air_finds_itself_hanging_there_and_flies_on_its_estimate()
 
 /// How far a quadcopter's estimate of its height may be off: its margin, 11.32 m.
 fn aloft_margin() -> f64 {
-    Quadcopter::default().height_margin().expect("the default sensors give a margin")
+    Quadcopter::default().height_margin()
 }

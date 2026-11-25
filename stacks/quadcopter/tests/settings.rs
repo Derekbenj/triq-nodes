@@ -114,26 +114,25 @@ fn sensors_that_disagree_on_where_the_world_is_or_a_late_receiver_make_no_quadco
 }
 
 #[test]
-fn the_margin_is_three_deviations_of_the_heights_error_over_ten_minutes() {
-    // The receiver's vertical error where the barometer is anchored, 2.9666 m, and the
-    // barometer's walk of 1 Pa/√s for 600 s over the standard air's slope at 1387 m. There the
-    // air is 279.13 K and 85 735 Pa, ρ = pM/(RT) = 85735 × 0.0289644/(8.31432 × 279.1345) =
-    // 1.07000 kg/m³, and the slope ρ·g₀ = 10.4931 Pa/m: 3·√(2.9666² + 600/10.4931²) = 11.325 m.
-    let margin = Quadcopter::default().height_margin().expect("the default sensors give a margin");
-    assert!((margin - 11.325).abs() < 0.001, "{margin}");
+fn the_margin_is_three_deviations_of_the_gps_vertical_error_however_long_it_flies() {
+    // The group's estimator reads the GPS's altitude all the way, and weighs it against the
+    // barometer: its height is never further from the truth than the GPS's slow vertical error
+    // lets it be, of deviation 2.9666 m, and three of that is 8.8998 m. The barometer's walk, which
+    // without the altitude would add to it for as long as the flight lasts, adds nothing.
+    let margin = Quadcopter::default().height_margin();
+    assert!((margin - 8.8998).abs() < 1e-9, "{margin}");
     let mut quadcopter = Quadcopter::default();
-    // With no walk, three deviations of the receiver's alone; with no vertical error, the walk's.
-    quadcopter.barometer.bias_walk = 0.0;
-    assert!((quadcopter.height_margin().unwrap() - 3.0 * 2.9666).abs() < 1e-9);
-    (quadcopter.barometer.bias_walk, quadcopter.gnss.vertical_sigma) = (1.0, 0.0);
-    assert!((quadcopter.height_margin().unwrap() - 3.0 * 600f64.sqrt() / 10.4931).abs() < 1e-3);
+    quadcopter.barometer.bias_walk = 5.0;
+    assert_eq!(quadcopter.height_margin(), margin);
+    quadcopter.gnss.vertical_sigma = 0.5;
+    assert!((quadcopter.height_margin() - 1.5).abs() < 1e-12);
 }
 
 #[test]
 fn on_its_estimate_the_manager_keeps_clear_of_the_ground_by_the_margin_and_is_otherwise_the_quadcopters() {
     let quadcopter = Quadcopter::default();
-    let margin = quadcopter.height_margin().unwrap();
-    let manager = quadcopter.manager_on_estimate().unwrap();
+    let margin = quadcopter.height_margin();
+    let manager = quadcopter.manager_on_estimate();
     let own = RouteSettings::default();
     assert_eq!(
         manager,
@@ -144,7 +143,7 @@ fn on_its_estimate_the_manager_keeps_clear_of_the_ground_by_the_margin_and_is_ot
             ..own
         }
     );
-    // Some 11.8 m, 13.3 m and 11.8 m: no less than the margin.
+    // Some 9.4 m, 10.9 m and 9.4 m: no less than the margin.
     assert!([manager.min_height, manager.takeoff_height, manager.landing_depth].iter().all(|height| *height >= margin));
     // The quadcopter on the truth keeps the manager's own.
     assert_eq!(quadcopter.manager, own);

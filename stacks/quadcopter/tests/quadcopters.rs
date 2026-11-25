@@ -136,7 +136,7 @@ const SENSED: f64 = 13.6;
 
 /// A place at the least height a quadcopter on its estimate flies at, 11.82 m.
 fn at_the_least_height(north: f64, east: f64) -> [f64; 3] {
-    let least = Quadcopter::default().manager_on_estimate().expect("the default sensors give a margin").min_height;
+    let least = Quadcopter::default().manager_on_estimate().min_height;
     [north, east, -least]
 }
 
