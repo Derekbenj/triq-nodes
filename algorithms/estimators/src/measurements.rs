@@ -105,15 +105,30 @@ pub struct Heading {
     pub field_sensitivity: f64,
 }
 
-/// The heading a magnetometer reading gives with the state's roll and pitch, less `declination`
-/// (radians, positive east).
+/// The heading the magnetometer's reading `field` gives with the state's roll and pitch, less
+/// `declination` (radians, positive east), and its slopes, worked out at `expected`, the field
+/// the filter expects the body to read.
+///
+/// The slopes are a linearisation about the state, and so are taken at what the state says, not
+/// at what this reading says: J and |G_b| worked out at the field read would move with its noise,
+/// and with them the gain, so that the gain's change times the noise would push the state by its
+/// mean at every reading. That push is the gain's share in the tilt times the noise's square over
+/// the field's, and it ran the bias about down away in a turning flight, when the tilt was as
+/// unsure as the accelerometer's bias leaves it.
 ///
 /// It assumes that the magnetometer reads the earth's field alone, along the body's axes, and
 /// that the field points the same way wherever the vehicle is as where its declination was
 /// taken. A field with no level part, near the magnetic poles or from a magnetometer that reads
 /// nothing, gives no heading.
-pub fn heading(state: &State, field: &Vector3<f64>, declination: f64) -> Result<Heading, String> {
+pub fn heading(
+    state: &State,
+    field: &Vector3<f64>,
+    expected: &Vector3<f64>,
+    declination: f64,
+) -> Result<Heading, String> {
+    let heading = compass(field, state[ROLL], state[PITCH], declination)?;
     let tilt = Vector3::new(state[ROLL], state[PITCH], 0.0);
+    let field = expected;
     let level = levelled(field, &tilt)?;
     // ∂(−atan2(y, x))/∂(x, y) = (y, −x)/(x² + y²).
     let squared = level.x * level.x + level.y * level.y;
@@ -123,7 +138,7 @@ pub fn heading(state: &State, field: &Vector3<f64>, declination: f64) -> Result<
     jacobian[(0, ROLL)] = -slope.dot(&(roll_slope * field));
     jacobian[(0, PITCH)] = -slope.dot(&(pitch_slope * field));
     jacobian[(0, YAW)] = 1.0;
-    Ok(Heading { heading: bearing(&level, declination), jacobian, field_sensitivity: 1.0 / squared.sqrt() })
+    Ok(Heading { heading, jacobian, field_sensitivity: 1.0 / squared.sqrt() })
 }
 
 /// The heading a magnetometer reading gives for a body with `roll` and `pitch`, less

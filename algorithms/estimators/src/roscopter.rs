@@ -272,7 +272,12 @@ impl Roscopter {
         if crossing.advance(&mut moved, *reached, time, &self.settings.process(start.anchor.slope)).is_err() {
             return Put::Refused;
         }
-        let frame = Frame { origin: &self.settings.origin, anchor: &start.anchor, declination: self.declination };
+        let frame = Frame {
+            origin: &self.settings.origin,
+            anchor: &start.anchor,
+            declination: self.declination,
+            field: &self.field,
+        };
         let kind = held.kind();
         if corrections::put_in(&mut moved, held, &frame, &self.sensors).is_ok() {
             self.lockout.taken(kind);
@@ -296,7 +301,7 @@ impl Roscopter {
                 })
             }
             Reading::Magnetometer(field) => {
-                corrections::take_heading(&mut moved, field, self.declination, &self.sensors).map(|()| {
+                corrections::take_heading(&mut moved, field, &self.field, self.declination, &self.sensors).map(|()| {
                     let turned_by = wrapped(moved.state()[YAW] - before[YAW]);
                     format!("it takes the compass's heading for its own, {turned_by:.3} rad from its yaw")
                 })

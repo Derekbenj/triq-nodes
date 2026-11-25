@@ -286,6 +286,18 @@ front and right turn roll and pitch; correcting them from the heading would ask 
 tilt again. Kept to the yaw alone, the bias it starts with and one that comes later are not found;
 given all three biases, the outage and the noisy flights are no longer consistent.
 
+**Its slopes are the filter's.** The heading is the field read, levelled; J and |G_b| are worked out
+at the field the filter expects the body to read, the earth's turned into the body by its estimated
+attitude (`measurements::heading`). Worked out at the field read, as they were before, they moved
+with the reading's noise, and so did the gain: the gain's change times the noise is a push of a
+steady mean, every reading, of the gain's share in the tilt times the noise's square over the
+field's. With the tilt as sure as fixes make it, the share is small and nothing showed. With the
+tilt unsure by a few milliradians, as the accelerometer's bias leaves it when it is counted, in the
+manoeuvring flight on white sensors at 100 Hz, the magnetometer's noise alone gave the bias about
+down a mean NEES of 6.1 at 45 s, 3.4 at 30 s, and 1.8 in a flight that only yaws; with the slopes at
+the field expected, 0.05 in each. A test checks that a heading leaves the same covariance whatever
+its noise.
+
 ### What its covariance is of
 
 A receiver's error is not white. This workspace's wanders, as a first-order Gauss–Markov error of

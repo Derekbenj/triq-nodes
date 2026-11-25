@@ -36,6 +36,8 @@ pub struct Frame<'a> {
     pub anchor: &'a PressureAnchor,
     /// Radians, positive east of north.
     pub declination: f64,
+    /// The earth's field there, north, east and down, in tesla, turned to the declination.
+    pub field: &'a Vector3<f64>,
 }
 
 /// Correct `filter` by `reading`, at the time the filter has been predicted to.
@@ -43,7 +45,7 @@ pub fn put_in(filter: &mut Filter, reading: &Reading, frame: &Frame, noise: &Sen
     match reading {
         Reading::Gnss(fix) => gnss(filter, fix, frame.origin, noise),
         Reading::Barometer(barometer) => pressure(filter, barometer, frame.anchor, noise),
-        Reading::Magnetometer(magnetometer) => heading(filter, magnetometer, frame.declination, noise),
+        Reading::Magnetometer(magnetometer) => heading(filter, magnetometer, frame.field, frame.declination, noise),
     }
 }
 
@@ -78,7 +80,8 @@ pub fn pressure(
 
 /// A field, as the heading it gives with the filter's roll and pitch, less the declination, the
 /// short way round from the filter's yaw. Its noise is the field's across the level field, and
-/// the heading's own besides.
+/// the heading's own besides. Its slopes are worked out at the field the filter expects, the
+/// earth's `field` turned into the body by its attitude: see [`measurements::heading`].
 ///
 /// It corrects the yaw and the gyroscope's bias about down, and nothing else. Its innovation's
 /// covariance has the whole J in it, tilt and all, so the gate and the gain know how far the
@@ -97,10 +100,12 @@ pub fn pressure(
 pub fn heading(
     filter: &mut Filter,
     magnetometer: &Magnetometer,
+    field: &Vector3<f64>,
     declination: f64,
     noise: &SensorNoise,
 ) -> Result<(), Refusal> {
-    let heading = measurements::heading(filter.state(), &Vector3::from(magnetometer.field), declination)
+    let expected = rotation(&filter.state().fixed_rows::<3>(ANGLES).into_owned()).transpose() * field;
+    let heading = measurements::heading(filter.state(), &Vector3::from(magnetometer.field), &expected, declination)
         .map_err(Refusal::Unusable)?;
     let innovation = SVector::<f64, 1>::new(wrapped(heading.heading - filter.state()[YAW]));
     let field = noise.magnetometer * heading.field_sensitivity;
@@ -147,6 +152,8 @@ pub fn take_fix(filter: &mut Filter, fix: &Gnss, origin: &Origin, noise: &Sensor
 }
 
 /// Take the compass's heading for the yaw. For when every field has been refused for long enough.
+/// Its slopes are worked out at the field the filter expects, the earth's `field` turned into the
+/// body by its attitude.
 ///
 /// The heading is levelled with the filter's own roll and pitch, so it is off by what their errors
 /// make of the compass, G·e_tilt, G its slope in them, and by one heading's own noise, the field's
@@ -155,10 +162,12 @@ pub fn take_fix(filter: &mut Filter, fix: &Gnss, origin: &Origin, noise: &Sensor
 pub fn take_heading(
     filter: &mut Filter,
     magnetometer: &Magnetometer,
+    field: &Vector3<f64>,
     declination: f64,
     noise: &SensorNoise,
 ) -> Result<(), String> {
-    let heading = measurements::heading(filter.state(), &Vector3::from(magnetometer.field), declination)?;
+    let expected = rotation(&filter.state().fixed_rows::<3>(ANGLES).into_owned()).transpose() * field;
+    let heading = measurements::heading(filter.state(), &Vector3::from(magnetometer.field), &expected, declination)?;
     let mut state = *filter.state();
     state[YAW] = heading.heading;
     // The heading less the yaw changes with the tilt as J does, so the heading by −J.
