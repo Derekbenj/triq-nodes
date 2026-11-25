@@ -45,18 +45,32 @@ pub enum Refusal {
 /// A state and its covariance. Each is checked when it changes: the state is finite and short of
 /// the pitch limit, and the covariance finite, symmetric and positive definite. A step that would
 /// leave either otherwise is not taken.
+///
+/// The covariance has in it what the accelerometer's bias, which it considers and does not
+/// estimate, does to the state: see [`Considered`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct Filter {
     state: State,
     covariance: Covariance,
+    /// The accelerometer's bias, on its three axes.
+    bias: Considered<3>,
     /// The reading it is predicted with, while it is held across a gap.
-    held: Option<Held>,
+    held: Option<Hold>,
 }
 
 impl Filter {
+    /// A filter at `state`, its error of covariance `covariance`, that considers no bias of the
+    /// accelerometer.
     pub fn new(state: State, covariance: Covariance) -> Result<Self, String> {
+        Self::considering(state, covariance, Considered::none())
+    }
+
+    /// A filter at `state` whose error is of covariance `covariance` besides what the
+    /// accelerometer's bias, `bias`, has made of it: its covariance is that and Γ·V·Γᵀ.
+    pub fn considering(state: State, covariance: Covariance, bias: Considered<3>) -> Result<Self, String> {
+        let covariance = covariance + bias.covariance();
         check(&state, &covariance)?;
-        Ok(Self { state, covariance, held: None })
+        Ok(Self { state, covariance, bias, held: None })
     }
 
     pub fn state(&self) -> &State {
@@ -67,12 +81,16 @@ impl Filter {
         &self.covariance
     }
 
-    /// Hold the reading it is predicted with across a gap, from here until [`Filter::release`], as
-    /// `Held` says. The IMU's readings were coming `rate` times a second, and the one held
-    /// stands for the moment `since` seconds before where the filter is: the middle of its
-    /// interval.
-    pub fn hold(&mut self, noise: &ProcessNoise, rate: f64, since: f64) {
-        self.held = Some(Held::new(noise, rate, since));
+    /// The accelerometer's bias, as the filter considers it.
+    pub fn bias(&self) -> &Considered<3> {
+        &self.bias
+    }
+
+    /// Hold the reading it was last predicted with across a gap, from here until
+    /// [`Filter::release`], as `Hold` says. That reading was the mean over `span` seconds before
+    /// where the filter is, and moved the state over them.
+    pub fn hold(&mut self, noise: &ProcessNoise, span: f64) {
+        self.held = Some(Hold::new(noise, &input_jacobian(&self.state), span));
     }
 
     /// End a hold. The covariance has in it all that the held reading's error and its change did.
@@ -92,13 +110,16 @@ impl Filter {
     /// x + f(x, u)·dt is right to the first: halving dt quarters what it leaves out, where
     /// Euler's halves it. Its covariance is carried by the step's own Jacobian in the state,
     /// Φ = I + dt·(A + Ã)/2 + dt²·Ã·A/2, with A the motion's at the state the step starts from and
-    /// Ã at the end of an Euler step from there, so that the covariance is carried as far as the
-    /// state is; and it gains (Q + G·N·Gᵀ)·dt, for Q the states' densities, N the IMU's, and G at
-    /// the state the step starts from, which is the step's own slope in the reading to the first
-    /// order in dt. The IMU's error over a step is that of its reading: white noise read at 1/dt
-    /// has the variance N/dt, and moves the state by G·e·dt, of variance G·N·Gᵀ·dt. Across a gap,
-    /// where a reading is held, the reading's error is one for the whole gap, and the covariance
-    /// gains what `Held` says in place of G·N·Gᵀ·dt.
+    /// Ã at the end of an Euler step from there, so that what the covariance had is carried as far
+    /// as the state is. What the step adds is first order: (Q + G·N·Gᵀ)·dt, for Q the states'
+    /// densities, N the IMU's, and G at the state the step starts from, the step's slope in the
+    /// reading to the first order in dt, where Heun's own is G·dt + (Ã·G + G̃)·dt²/2; at 400 Hz the
+    /// difference is 3.6e-5 of it. The IMU's error over a step is that of its reading: white noise
+    /// read at 1/dt has the variance N/dt, and moves the state by G·e·dt, of variance G·N·Gᵀ·dt.
+    /// Across a gap, where a reading is held, the reading's error is one for the whole gap, and the
+    /// covariance gains what `Hold` says in place of G·N·Gᵀ·dt. The accelerometer's bias, which is
+    /// the same in every reading, moves the state by G_f·b·dt, G_f the columns of G for the
+    /// specific force, and the covariance gains what [`Considered::step`] says of it.
     pub fn predict(&mut self, reading: &ImuReading, dt: f64, noise: &ProcessNoise) -> Result<(), String> {
         if !(dt.is_finite() && dt > 0.0) {
             return Err(format!("a step of {dt} s: it must be more than 0"));
@@ -119,6 +140,8 @@ impl Filter {
             Covariance::identity() + (motion + ahead_motion) * (dt / 2.0) + ahead_motion * motion * (dt * dt / 2.0);
         let mut covariance =
             transition * self.covariance * transition.transpose() + Covariance::from_diagonal(&noise.states) * dt;
+        let mut bias = self.bias.clone();
+        bias.step(&mut covariance, &transition, &(input.fixed_columns::<3>(0) * dt));
         let mut held = self.held.clone();
         match &mut held {
             Some(held) => held.step(&mut covariance, &transition, &input, dt),
@@ -126,7 +149,7 @@ impl Filter {
         }
         let covariance = symmetric(covariance);
         check(&state, &covariance)?;
-        (self.state, self.covariance, self.held) = (state, covariance, held);
+        (self.state, self.covariance, self.bias, self.held) = (state, covariance, bias, held);
         Ok(())
     }
 
@@ -200,23 +223,31 @@ impl Filter {
         let residual = Covariance::identity() - gain * jacobian;
         let covariance = symmetric(residual * self.covariance * residual.transpose() + gain * noise * gain.transpose());
         check(&state, &covariance).map_err(Refusal::Unusable)?;
-        let held = self.held.as_ref().map(|held| held.corrected(&residual));
-        (self.state, self.covariance, self.held) = (state, covariance, held);
+        self.follow(state, covariance, &residual);
         Ok(())
     }
 
     /// Take `state` for the state, where its error is `follows` times the error the filter had,
     /// A, and an error of its own, of covariance `own`, independent of that: the covariance
     /// becomes A·P·Aᵀ + `own`, positive definite if `own` is where A lets go, and how the state
-    /// depends on a reading held across a gap A·Γ. What it cannot take, it does not, and says why.
+    /// depends on what it considers A·Γ. What it cannot take, it does not, and says why.
     pub fn take(&mut self, state: State, follows: &Covariance, own: &Covariance) -> Result<(), String> {
         let mut state = state;
         wrap(&mut state);
         let covariance = symmetric(follows * self.covariance * follows.transpose() + own);
         check(&state, &covariance)?;
-        let held = self.held.as_ref().map(|held| held.corrected(follows));
-        (self.state, self.covariance, self.held) = (state, covariance, held);
+        self.follow(state, covariance, follows);
         Ok(())
+    }
+
+    /// Take `state` and `covariance`, where the state's error is `follows` times its error before:
+    /// so too is how it depends on everything it considers.
+    fn follow(&mut self, state: State, covariance: Covariance, follows: &Covariance) {
+        (self.state, self.covariance) = (state, covariance);
+        self.bias.follow(follows);
+        if let Some(held) = &mut self.held {
+            held.follow(follows);
+        }
     }
 
     /// Take `values` for the `N` states from `first` on, with `covariance` for them, and let go of
@@ -238,68 +269,109 @@ impl Filter {
     }
 }
 
+/// Something the filter considers and does not estimate, as the Schmidt filter considers a
+/// parameter: an error of `K` numbers, the same at every step, of a known variance V, that moves
+/// the state. The filter carries how its state's error depends on it, Γ, from what it was when the
+/// filter began to consider it. Over a step whose transition is Φ, in which it moves the state by
+/// D times itself, Γ ← Φ·Γ + D, and the covariance gains what it adds, D·V·Dᵀ, and the covariance
+/// of that with what it had already done, Φ·Γ·V·Dᵀ and its transpose: so that the covariance less
+/// Γ·V·Γᵀ is carried as if it were not there. After a correction or a take, where the state's error
+/// is A times its error before, (I − K·H) for a correction, so is how it depends on this: Γ ← A·Γ.
+/// Its uncertainty is counted, and it is not estimated, as the tilt is not for the heading.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Considered<const K: usize> {
+    variance: SMatrix<f64, K, K>,
+    slope: SMatrix<f64, 12, K>,
+}
+
+impl<const K: usize> Considered<K> {
+    /// An error of variance `variance` that has so far moved the state by `slope` times itself.
+    pub fn new(variance: SMatrix<f64, K, K>, slope: SMatrix<f64, 12, K>) -> Self {
+        Self { variance, slope }
+    }
+
+    /// Nothing: an error of no variance, that has not moved the state.
+    pub fn none() -> Self {
+        Self::new(SMatrix::zeros(), SMatrix::zeros())
+    }
+
+    /// V.
+    pub fn variance(&self) -> &SMatrix<f64, K, K> {
+        &self.variance
+    }
+
+    /// Γ.
+    pub fn slope(&self) -> &SMatrix<f64, 12, K> {
+        &self.slope
+    }
+
+    /// Γ·V·Γᵀ: what it has made of the state's covariance.
+    pub fn covariance(&self) -> Covariance {
+        symmetric(self.slope * self.variance * self.slope.transpose())
+    }
+
+    /// Over a step whose transition is `transition`, in which it moves the state by `moves` times
+    /// itself: add to `covariance` what it makes of the step.
+    fn step(&mut self, covariance: &mut Covariance, transition: &Covariance, moves: &SMatrix<f64, 12, K>) {
+        let carried = transition * self.slope;
+        let with_state = carried * self.variance * moves.transpose();
+        *covariance += with_state + with_state.transpose() + moves * self.variance * moves.transpose();
+        self.slope = carried + moves;
+    }
+
+    /// The state's error is now `follows` times what it was.
+    fn follow(&mut self, follows: &Covariance) {
+        self.slope = follows * self.slope;
+    }
+}
+
 /// A reading held across a gap in the IMU's readings, as the filter carries it.
 ///
 /// The readings lost in a gap were each the mean of what the IMU felt over its own interval; the
 /// one before the gap is held in their place. Its own error is one error for the whole gap, not a
 /// new one at each step, and holding it misses how the specific force and the rates change
-/// through the gap. The filter carries how its state depends on each: Γ on the reading's error,
-/// and Γ_m on a change at a steady rate, each from nothing where the gap begins. At each step of
-/// dt, Γ ← Φ·Γ + G·dt and Γ_m ← Φ·Γ_m + G·τ·dt, with τ the time from the moment the reading stands
-/// for, the middle of its interval, to the middle of the step. In place of the IMU's white noise
-/// the covariance gains at each step what the error and the change add and their covariance with
-/// the state, Γ·R and Γ_m·M, carried by the step: so that with nothing put in during the gap, at
-/// its end it is the covariance stepped without the IMU's noise, and Γ·R·Γᵀ + Γ_m·M·Γ_mᵀ besides.
-/// A correction within the gap takes what it reads out of the slopes as it takes it out of the
-/// state's error: Γ ← (I − K·H)·Γ. The error and the change are consider parameters, as the tilt
-/// is for the heading: their uncertainty is counted, and they are not estimated.
+/// through the gap: two things considered (see [`Considered`]). The error moves the state by G·dt
+/// a step, and the change, at a steady rate, by G·τ·dt, with τ the time from the moment the reading
+/// stands for, the middle of its interval, to the middle of the step. The error had moved the
+/// state already, over the reading's own interval T, as white noise of the same variance: so its Γ
+/// begins at G·T, and the change's at nothing, since over the reading's own interval it is as much
+/// before its middle as after. In place of the IMU's white noise, at each step the covariance gains
+/// what the error and the change make of it.
 #[derive(Debug, Clone, PartialEq)]
-struct Held {
-    /// R: the variance of the held reading's error on each of its numbers, the accelerometer's
-    /// three and then the gyroscope's.
-    error_variance: SMatrix<f64, 6, 6>,
-    /// M: the variance of how fast each changes.
-    change_variance: SMatrix<f64, 6, 6>,
-    /// Γ and Γ_m.
-    error: InputJacobian,
-    change: InputJacobian,
+struct Hold {
+    /// The reading's error on each of its numbers, the accelerometer's three and then the
+    /// gyroscope's, of variance R; and how fast each changes, of variance M.
+    error: Considered<6>,
+    change: Considered<6>,
     /// τ where the filter is, in seconds.
     since: f64,
 }
 
-impl Held {
-    /// A reading of an IMU that reads `rate` times a second, and so has `rate` times its noise
-    /// density as its variance, standing for the moment `since` seconds back.
-    fn new(noise: &ProcessNoise, rate: f64, since: f64) -> Self {
+impl Hold {
+    /// The reading that moved the state through `input` over the `span` seconds before: a mean
+    /// over them, so that its variance is the IMU's noise density over the span, and standing for
+    /// their middle.
+    fn new(noise: &ProcessNoise, input: &InputJacobian, span: f64) -> Self {
         let change = [noise.jerk; 3].into_iter().chain([noise.angular_acceleration; 3]);
         Self {
-            error_variance: noise.imu() * rate,
-            change_variance: SMatrix::from_diagonal(&SVector::from_iterator(change)),
-            error: InputJacobian::zeros(),
-            change: InputJacobian::zeros(),
-            since,
+            error: Considered::new(noise.imu() / span, input * span),
+            change: Considered::new(SMatrix::from_diagonal(&SVector::from_iterator(change)), SMatrix::zeros()),
+            since: span / 2.0,
         }
     }
 
     /// Step across `dt` seconds of the gap, where the state moves by `transition` and changes with
-    /// the reading as `input`: add to `covariance` what the error and the change make of the step,
-    /// with their covariance with the state carried by it.
+    /// the reading as `input`: add to `covariance` what the error and the change make of the step.
     fn step(&mut self, covariance: &mut Covariance, transition: &Covariance, input: &InputJacobian, dt: f64) {
-        let error = input * dt;
-        let change = input * (dt * (self.since + dt / 2.0));
-        let (r, m) = (&self.error_variance, &self.change_variance);
-        let with_state = transition * (self.error * r * error.transpose() + self.change * m * change.transpose());
-        *covariance +=
-            with_state + with_state.transpose() + error * r * error.transpose() + change * m * change.transpose();
-        self.error = transition * self.error + error;
-        self.change = transition * self.change + change;
+        self.error.step(covariance, transition, &(input * dt));
+        self.change.step(covariance, transition, &(input * (dt * (self.since + dt / 2.0))));
         self.since += dt;
     }
 
-    /// What is left of the slopes when the state's error after is `residual` times its error
-    /// before: I − K·H after a correction.
-    fn corrected(&self, residual: &Covariance) -> Self {
-        Self { error: residual * self.error, change: residual * self.change, ..self.clone() }
+    /// The state's error is now `follows` times what it was.
+    fn follow(&mut self, follows: &Covariance) {
+        self.error.follow(follows);
+        self.change.follow(follows);
     }
 }
 

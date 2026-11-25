@@ -2,7 +2,7 @@
 //! another sensor. Numbers are worked by hand where the step is small enough to.
 use nalgebra::{SMatrix, SVector, Vector3};
 use std::f64::consts::PI;
-use triq_algorithm_estimators::filter::{Filter, ProcessNoise, Refusal};
+use triq_algorithm_estimators::filter::{Considered, Filter, ProcessNoise, Refusal};
 use triq_algorithm_estimators::model::{Covariance, ImuReading, PITCH, PITCH_LIMIT, ROLL, State, YAW};
 
 const G: f64 = 9.81;
@@ -285,11 +285,12 @@ fn holding() -> ProcessNoise {
     ProcessNoise { accelerometer: 1e-4, jerk: 400.0, ..quiet() }
 }
 
-/// Level, still and facing north, sure of everything to 1e-12, held for a gap at 400 Hz and
-/// stepped `steps` times.
+/// Level, still and facing north, sure of everything to 1e-12, predicted with a reading over its
+/// interval of 1/400 s, then held for a gap and stepped `steps` times.
 fn held_for(steps: usize) -> Filter {
     let mut filter = Filter::new(State::zeros(), Covariance::identity() * 1e-12).unwrap();
-    filter.hold(&holding(), 400.0, 1.0 / 800.0);
+    filter.predict(&still(), 1.0 / 400.0, &holding()).unwrap();
+    filter.hold(&holding(), 1.0 / 400.0);
     for _ in 0..steps {
         filter.predict(&still(), 1.0 / 400.0, &holding()).unwrap();
     }
@@ -299,12 +300,14 @@ fn held_for(steps: usize) -> Filter {
 #[test]
 fn a_reading_held_across_a_gap_brings_its_one_error_and_what_holding_it_misses() {
     // A gap of 0.2 s, 80 steps of dt = 1/400 s, with the reading before it held: it stands for
-    // the middle of its interval, dt/2 before the gap. Its error e, the same at every step, moves
-    // the front velocity by e·0.2 s: a variance of 0.2²·R, with R = 0.01²·400 = 0.04 the
-    // reading's own. A specific force that changes at m from the reading's middle moves it by m
-    // times the sum over the steps of the time from there to each step's middle, (j + 1)·dt:
-    // dt²·80·81/2 = 0.02025 s², a variance of that squared times 20². North follows the velocity a
-    // step behind: e·dt²·80·79/2 = 0.01975 s² and m·dt³·79·80·81/6 = 1.3331e-3 s³.
+    // the middle of its interval, dt/2 before the gap. Its error e, the same at every step, had
+    // moved the front velocity over its own interval already, by e·dt, and moves it by e·0.2 s
+    // more: a variance of 0.2025²·R in all, with R = 0.01²·400 = 0.04 the reading's own. (Begun
+    // from nothing at the gap, it would be 0.2²·R, 2.5% less.) A specific force that changes at m
+    // from the reading's middle moves it by m times the sum over the steps of the time from there
+    // to each step's middle, (j + 1)·dt: dt²·80·81/2 = 0.02025 s², a variance of that squared times
+    // 20². North follows the velocity a step behind: e·dt²·(1 + 2 + … + 80) = 0.02025 s² and
+    // m·dt³·79·80·81/6 = 1.3331e-3 s³.
     //
     // Held as white noise instead, a new error each step, the velocity's variance would be
     // 0.2 s times the density squared, 2e-5: eighty times less than the error held, and nothing of
@@ -312,8 +315,8 @@ fn a_reading_held_across_a_gap_brings_its_one_error_and_what_holding_it_misses()
     let mut filter = held_for(80);
     filter.release();
     let (dt, r, m) = (1.0f64 / 400.0, 0.04, 400.0);
-    let (velocity, velocity_change) = (0.2, dt * dt * 80.0 * 81.0 / 2.0);
-    let (north, north_change) = (dt * dt * 80.0 * 79.0 / 2.0, dt.powi(3) * 79.0 * 80.0 * 81.0 / 6.0);
+    let (velocity, velocity_change) = (0.2 + dt, dt * dt * 80.0 * 81.0 / 2.0);
+    let (north, north_change) = (dt * dt * 80.0 * 81.0 / 2.0, dt.powi(3) * 79.0 * 80.0 * 81.0 / 6.0);
     let covariance = filter.covariance();
     let expect = |got: f64, want: f64| assert!((got - want).abs() < 1e-10 * (1.0 + want), "{got} against {want}");
     expect(covariance[(3, 3)], velocity * velocity * r + velocity_change * velocity_change * m + 1e-12);
@@ -363,6 +366,64 @@ fn a_velocity_taken_for_the_truth_within_a_gap_no_longer_holds_what_the_held_rea
     let velocity = 0.01 + 0.1 * 0.1 * r + change * change * m;
     let got = filter.covariance()[(3, 3)];
     assert!((got - velocity).abs() < 1e-9, "{got} against {velocity}");
+}
+
+/// Level, still and facing north, sure of everything to 1e-12, considering a bias of the
+/// accelerometer of 0.03 m/s² on each axis that has not yet moved the state.
+fn biased() -> Filter {
+    let bias = Considered::new(SMatrix::<f64, 3, 3>::identity() * 0.03f64.powi(2), SMatrix::zeros());
+    Filter::considering(State::zeros(), Covariance::identity() * 1e-12, bias).unwrap()
+}
+
+/// `filter` predicted for a second at rest at 400 Hz, with no noise but the bias.
+fn a_second_on(filter: &mut Filter) {
+    for _ in 0..400 {
+        filter.predict(&still(), 1.0 / 400.0, &quiet()).unwrap();
+    }
+}
+
+#[test]
+fn the_accelerometers_bias_is_counted_as_it_moves_the_state() {
+    // A bias b on each axis, the same in every reading, moves the front velocity by b·t: after a
+    // second, a variance of 0.03²·1². North follows it a step behind, b·dt²·(0 + 1 + … + 399), so
+    // b·0.49875 s². What the bias has done is its slope, Γ, and the covariance has Γ·V·Γᵀ in it.
+    // Taken for white noise of the same deviation each reading, read at 400 Hz, the velocity's
+    // variance would be 400 times less. (The tilt's 1e-12 moves the velocity through gravity by
+    // g²·t²·1e-12, 1e-10 in a second.)
+    let mut filter = biased();
+    a_second_on(&mut filter);
+    let (velocity, north) = (1.0, 0.49875);
+    let covariance = filter.covariance();
+    let expect = |got: f64, want: f64| assert!((got - want).abs() < 1e-9, "{got} against {want}");
+    expect(covariance[(3, 3)], 0.03f64.powi(2) * velocity * velocity);
+    expect(covariance[(0, 0)], 0.03f64.powi(2) * north * north);
+    expect(covariance[(0, 3)], 0.03f64.powi(2) * north * velocity);
+    expect(filter.bias().slope()[(3, 0)], velocity);
+    expect(filter.bias().slope()[(0, 0)], north);
+    assert!(((filter.bias().covariance() - covariance).amax()) < 1e-9);
+}
+
+#[test]
+fn a_correction_or_a_take_takes_out_of_the_bias_what_it_reads() {
+    // After a second the front velocity is read exactly, or taken for the truth with a variance
+    // of 0.01: it no longer depends on the bias, and a second more adds 0.03²·1² to it. A filter
+    // that kept the slope it had would count the bias's first second again: (2² − 1²)·0.03².
+    let mut read = biased();
+    a_second_on(&mut read);
+    let mut front = SMatrix::<f64, 1, 12>::zeros();
+    front[(0, 3)] = 1.0;
+    read.correct(&one(0.0), &front, &variance(1e-12), 10.0).unwrap();
+    assert!(read.bias().slope()[(3, 0)].abs() < 1e-6, "{}", read.bias().slope());
+    a_second_on(&mut read);
+    let got = read.covariance()[(3, 3)];
+    assert!((got - 0.03f64.powi(2)).abs() < 1e-9, "{got}");
+    let mut taken = biased();
+    a_second_on(&mut taken);
+    taken.replace(3, &Vector3::zeros(), &(SMatrix::<f64, 3, 3>::identity() * 0.01)).unwrap();
+    assert_eq!(taken.bias().slope().fixed_rows::<3>(3).amax(), 0.0);
+    a_second_on(&mut taken);
+    let got = taken.covariance()[(3, 3)];
+    assert!((got - 0.01 - 0.03f64.powi(2)).abs() < 1e-9, "{got}");
 }
 
 /// The covariance after a second at rest, from almost nothing, predicted at `hz`.

@@ -49,6 +49,10 @@ pub struct Settings {
     pub lost_after: f64,
     /// The accelerometer's white noise: m/s² per √Hz.
     pub accelerometer_noise: f64,
+    /// The deviation of the accelerometer's bias on each axis, m/s²: what a calibration leaves of
+    /// it, the same in every reading. The filter has no state for it, and counts what it does to
+    /// the state (see `filter::Considered`); its walk is not counted.
+    pub accelerometer_bias_deviation: f64,
     /// The gyroscope's white noise: rad/s per √Hz.
     pub gyroscope_noise: f64,
     /// How fast the gyroscope's bias walks: rad/s per √s.
@@ -92,15 +96,21 @@ impl Default for Settings {
             // Two fixes' time. What a held reading misses grows as the square of the gap, and past
             // this it starts again sooner than it would put right what the hold had missed.
             longest_gap: 0.2,
-            // The reference vehicle's legs keep their jerk under 20 m/s³ and their snap under
-            // 100 m/s⁴; a multirotor tilts its thrust with its acceleration, so its tilt turns at
-            // up to the snap over g, 10 rad/s². A body turning at 1 rad/s turns the 9.81 m/s² it
-            // feels by 9.81 m/s³, within the jerk.
-            jerk: 20.0,
-            angular_acceleration: 10.0,
+            // Deviations, not the most: the root mean square of how fast the specific force and the
+            // rates change along the body in the most changeable flight the tests fly, tossing, on
+            // its largest axis, 5.9 m/s³ and 1.28 rad/s² (its most at any moment, 12.3 and 1.8). A
+            // flight that changes less, as a hover, which changes nothing, is claimed less sure after
+            // a gap than it is. The reference legs' most, 20 m/s³ and their snap over g, 10 rad/s²,
+            // taken for deviations, claimed a hover's attitude after 0.2 s at 0.2 rad where it was a
+            // few milliradians off.
+            jerk: 6.0,
+            angular_acceleration: 1.3,
             // PX4 takes a fix for its position after 5 s to 7 s of refusing them.
             lost_after: 5.0,
             accelerometer_noise: 0.01,
+            // The accelerometer's bias is drawn evenly from ±0.05 m/s²: its deviation is that over
+            // √3.
+            accelerometer_bias_deviation: 0.05 / 3f64.sqrt(),
             gyroscope_noise: 0.00113,
             gyroscope_bias_walk: 2e-5,
             gnss_horizontal_sigma: 1.5575,
@@ -150,6 +160,7 @@ impl Settings {
         }
         let noises = [
             ("accelerometer_noise", self.accelerometer_noise),
+            ("accelerometer_bias_deviation", self.accelerometer_bias_deviation),
             ("gyroscope_noise", self.gyroscope_noise),
             ("gyroscope_bias_walk", self.gyroscope_bias_walk),
             ("jerk", self.jerk),
@@ -247,6 +258,7 @@ impl Settings {
             barometer: self.barometer_noise,
             barometer_walk: self.barometer_bias_walk,
             accelerometer: self.accelerometer_noise,
+            accelerometer_bias: self.accelerometer_bias_deviation,
             gyroscope: self.gyroscope_noise,
             magnetometer: self.magnetometer_noise,
             bias: self.bias_deviation,

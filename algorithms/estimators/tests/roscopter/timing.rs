@@ -1,8 +1,9 @@
 //! When readings are put in: each at its own time, and what the time between IMU readings does.
-use crate::source::{Flight, Run, Sensors, Truth, answer, attitude, turning};
+use crate::source::{Flight, Run, Sensors, Truth, answer, attitude, manoeuvring, turning};
 use glam::DVec3;
 use nalgebra::Vector3;
 use std::f64::consts::PI;
+use std::time::{Duration, Instant};
 use triq_algorithm_estimators::corrections;
 use triq_algorithm_estimators::model::ImuReading;
 use triq_algorithm_estimators::{Roscopter, RoscopterSettings};
@@ -110,12 +111,12 @@ fn readings_of_one_time_are_put_in_the_field_first_and_the_fix_after() {
         ImuReading { specific_force: Vector3::from(imu.acceleration), rates: Vector3::from(imu.angular_rate) };
     let noise = settings.process(run.estimator.anchor().unwrap().slope);
     twin.predict(&reading, 3.0 - run.time(1199), &noise).unwrap();
-    let (noise, declination) = (settings.sensors(), settings.declination().unwrap());
+    let (noise, declination, earths) = (settings.sensors(), settings.declination().unwrap(), settings.field().unwrap());
     let mut other = twin.clone();
-    corrections::heading(&mut twin, &field, declination, &noise).unwrap();
+    corrections::heading(&mut twin, &field, &earths, declination, &noise).unwrap();
     corrections::gnss(&mut twin, &fix, &settings.origin, &noise).unwrap();
     corrections::gnss(&mut other, &fix, &settings.origin, &noise).unwrap();
-    corrections::heading(&mut other, &field, declination, &noise).unwrap();
+    corrections::heading(&mut other, &field, &earths, declination, &noise).unwrap();
     let filter = run.estimator.filter().unwrap();
     assert_eq!((filter.state(), filter.covariance()), (twin.state(), twin.covariance()));
     // Apart by 6e-5 in the state: far more than rounding.
@@ -165,6 +166,68 @@ fn a_gap_up_to_the_longest_is_predicted_through_and_a_longer_one_starts_it_again
 }
 
 #[test]
+fn a_gap_is_more_than_twice_the_usual_interval() {
+    // At rest, read exactly at 400 Hz, and then, with the other sensors silent, a reading that
+    // feels 1 m/s² forward. With one reading lost before it, it comes 5 ms after the last, twice
+    // the usual 2.5 ms: no gap, and it is the mean over its 5 ms, so the velocity gains 5 mm/s.
+    // With two lost, 7.5 ms: a gap, across which the reading before, still, is held, and the new
+    // one stands for its usual 2.5 ms at the gap's end: 2.5 mm/s.
+    for (lost, gains) in [(1, 0.005), (2, 0.0025)] {
+        let mut run = found();
+        (run.fixes, run.pressures, run.fields) = (false, false, false);
+        run.lose_imu_readings(lost);
+        let mut forward = run.sensors.imu(&Truth { time: run.time(run.tick), ..standing() });
+        forward.acceleration[0] += 1.0;
+        let estimate = answer(&mut run.estimator, &forward).estimate.unwrap();
+        let gained = DVec3::from_array(estimate.velocity).length();
+        assert!((gained - gains).abs() < 1e-7, "{lost} lost: {gained} m/s");
+    }
+}
+
+#[test]
+fn one_reading_a_moment_after_the_last_changes_nothing_to_speak_of_and_costs_no_time() {
+    // Manoeuvring, read exactly at 400 Hz: at 3 s one reading comes a microsecond after the last,
+    // or a tenth of a millisecond, the mean over that moment, and the next is the mean over the
+    // rest of its interval. The usual interval stays 2.5 ms, so nothing after is a gap: ten
+    // seconds on, the state is within 1e-9 of the one without it (it is 1e-12 off), its covariance
+    // within a hundred-thousandth (8e-7), and flying those seconds takes no longer than without.
+    // (Were the moment taken for the usual interval, each reading after would be a gap crossed in
+    // steps of it: 2,500 or 25 times the work.) The two are flown by turns, half a second at a
+    // time, so that a machine busy with other tests slows both alike, and the middle of the twenty
+    // half seconds each is compared, which a moment the machine gave to another test does not move.
+    for after in [1e-6, 1e-4] {
+        let start = || {
+            let flight = manoeuvring(standing());
+            let mut run = Run::new(RoscopterSettings::default(), Sensors::exact(Origin::default()), flight, 400);
+            run.fly(3.0);
+            run
+        };
+        let (mut plain, mut slipped) = (start(), start());
+        slipped.read_imu_after(after);
+        let (mut plain_took, mut slipped_took) = (Vec::new(), Vec::new());
+        for _ in 0..20 {
+            let clock = Instant::now();
+            plain.fly(0.5);
+            plain_took.push(clock.elapsed());
+            let clock = Instant::now();
+            slipped.fly(0.5);
+            slipped_took.push(clock.elapsed());
+        }
+        let middle = |mut took: Vec<Duration>| {
+            took.sort();
+            took[took.len() / 2]
+        };
+        let (plain_took, slipped_took) = (middle(plain_took), middle(slipped_took));
+        let (a, b) = (plain.estimator.filter().unwrap(), slipped.estimator.filter().unwrap());
+        let apart = a.state() - b.state();
+        assert!(apart.amax() < 1e-9, "{after} s: {apart}");
+        let covariance = (a.covariance() - b.covariance()).component_div(a.covariance()).amax();
+        assert!(covariance < 1e-5, "{after} s: {covariance}");
+        assert!(slipped_took < plain_took * 3, "{after} s: {slipped_took:?} against {plain_took:?}");
+    }
+}
+
+#[test]
 fn a_gap_is_crossed_with_the_reading_before_it_held() {
     // Still, read exactly, until 2.9975 s; then nothing until a reading of 3.1 s that feels
     // 1 m/s² forward. The reading before the gap, still, is held across it, and the new one over
@@ -182,10 +245,9 @@ fn a_gap_is_crossed_with_the_reading_before_it_held() {
 #[test]
 fn a_gap_is_crossed_holding_the_reading_before_it_and_its_error_with_it() {
     // A reading of 3 s, and the next of 3.1 s with nothing between: the filter is held from 3 s to
-    // the start of the new reading's own interval, 3.0975 s, in 39 steps of the usual 1/400 s, the
-    // held reading read at 400 Hz and standing for the middle of its interval, 1/800 s before the
-    // gap; then the new reading covers its own interval. A filter stepped so by hand is the
-    // estimator's.
+    // the start of the new reading's usual interval, 3.0975 s, in 39 steps of the usual 1/400 s,
+    // the held reading having stood for its own 1/400 s before the gap; then the new reading
+    // covers the usual interval. A filter stepped so by hand is the estimator's.
     let mut run = found();
     let still = run.sensors.imu(&Truth { time: 3.0, ..standing() });
     answer(&mut run.estimator, &still);
@@ -198,7 +260,7 @@ fn a_gap_is_crossed_holding_the_reading_before_it_and_its_error_with_it() {
         specific_force: Vector3::from(imu.acceleration),
         rates: Vector3::from(imu.angular_rate),
     };
-    twin.hold(&noise, 400.0, 1.0 / 800.0);
+    twin.hold(&noise, 1.0 / 400.0);
     for _ in 0..39 {
         twin.predict(&reading(&still), (3.1 - 1.0 / 400.0 - 3.0) / 39.0, &noise).unwrap();
     }

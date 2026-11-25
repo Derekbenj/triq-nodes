@@ -41,6 +41,26 @@ fn a_status_goes_with_every_reading_and_an_estimate_once_it_has_a_fix_a_field_an
 }
 
 #[test]
+fn with_an_imu_whose_rate_does_not_divide_the_worlds_it_finds_itself_in_a_second() {
+    // An IMU of 400 Hz on a world of 1000 Hz, and of 300, 250 and 150 Hz on one of 400 Hz, reads
+    // as near its period as the world's steps let it, so its intervals are uneven: none is a gap,
+    // its window runs on, and it finds itself at the first fix after a hundred pressures, 1 s, as
+    // an IMU read evenly does, with nothing to say.
+    for (world, hz) in [(1000, 400.0), (400, 300.0), (400, 250.0), (400, 150.0)] {
+        let flight = Flight::still(standing());
+        let mut run =
+            Run::on_a_world(RoscopterSettings::default(), Sensors::exact(Origin::default()), flight, world, hz);
+        let flown = run.fly(1.5);
+        let first = flown.iter().position(|(_, answer)| answer.estimate.is_some());
+        let found = first.map(|first| flown[first].0.time);
+        assert_eq!(found, Some(1.0), "{hz} Hz on {world} Hz");
+        for (truth, answer) in &flown {
+            assert!(answer.notes.is_empty(), "{hz} Hz on {world} Hz, at {} s: {:?}", truth.time, answer.notes);
+        }
+    }
+}
+
+#[test]
 fn while_it_starts_its_status_counts_what_it_refuses() {
     let mut run = exact(standing(), 400);
     run.fly(0.5);
@@ -58,6 +78,24 @@ fn standing_pitched_past_80_degrees_it_cannot_find_itself_and_says_why() {
     assert!(flown.iter().all(|(_, answer)| answer.estimate.is_none()));
     let notes: Vec<&String> = flown.iter().flat_map(|(_, answer)| &answer.notes).collect();
     assert!(notes.iter().any(|note| note.contains("pitch") && note.contains("80")), "{notes:?}");
+}
+
+#[test]
+fn pitched_within_5_degrees_of_the_limit_it_waits_says_why_and_never_starts_again() {
+    // At 80°, the filter's limit, a start would be taken past it by the first rounding of a
+    // step, start again, and do it again; at 76° by a vehicle that pitches a little more. Within
+    // 5° of the limit it does not start: it says why when each window ends, a second apart, and
+    // waits. At 74° it starts.
+    for degrees in [76.0f64, 80.0] {
+        let steep = Truth::still(DVec3::new(3.0, 4.0, 0.0), attitude(0.0, degrees.to_radians(), 0.0));
+        let flown = exact(steep, 400).fly(5.0);
+        assert!(flown.iter().all(|(_, answer)| answer.estimate.is_none()), "{degrees}°");
+        let notes: Vec<&String> = flown.iter().flat_map(|(_, answer)| &answer.notes).collect();
+        assert!(!notes.is_empty() && notes.len() <= 5, "{degrees}°: {notes:?}");
+        assert!(notes.iter().all(|note| note.contains("pitch") && note.contains("75")), "{degrees}°: {notes:?}");
+    }
+    let flown = exact(Truth::still(DVec3::new(3.0, 4.0, 0.0), attitude(0.0, 74f64.to_radians(), 0.0)), 400).fly(1.5);
+    assert!(flown.iter().any(|(_, answer)| answer.estimate.is_some()));
 }
 
 #[test]
@@ -221,6 +259,7 @@ fn it_starts_from_the_mean_of_the_fields_it_has_read() {
         if let Some(estimate) = run.step().estimate {
             break estimate;
         }
+        assert!(run.flight.truth.time < 3.0, "it has not found itself in 3 s");
     };
     let off = DQuat::from_array(first.attitude).angle_between(run.flight.truth.attitude);
     assert!(off < 2.1e-3, "{off}");
@@ -332,6 +371,34 @@ fn a_window_that_runs_more_than_twice_what_its_pressures_needed_begins_again() {
     assert!(notes.iter().any(|(time, note)| (time - 3.1).abs() < 1e-9 && note.contains("begin again")), "{notes:?}");
     let first = flown.iter().position(|(_, answer)| answer.estimate.is_some()).unwrap();
     assert!((flown[first].0.time - 4.1).abs() < 1e-9, "{}", flown[first].0.time);
+}
+
+#[test]
+fn a_window_that_runs_two_and_a_bit_times_what_its_pressures_needed_begins_again() {
+    // The receiver silent from 0.95 s to 2.05 s, the fix of 2.1 s would end a window of 2.1 s:
+    // more than twice the 0.99 s its pressures needed, if not three times. It begins again from
+    // that fix, and finds itself at 3.1 s.
+    let mut run = exact(standing(), 400);
+    run.fly(0.95);
+    run.fixes = false;
+    run.fly(1.1);
+    run.fixes = true;
+    let flown = run.fly(2.0);
+    let first = flown.iter().position(|(_, answer)| answer.estimate.is_some()).unwrap();
+    assert!((flown[first].0.time - 3.1).abs() < 1e-9, "{}", flown[first].0.time);
+}
+
+#[test]
+fn accelerating_down_at_two_thirds_of_g_it_does_not_find_itself() {
+    // The accelerometer reads a third of a g: under half, so that what it says of the tilt is
+    // less sure than a start may take, and it does not start, and says why.
+    let high = Truth::still(DVec3::new(0.0, 0.0, -200.0), attitude(0.0, 0.0, 0.7));
+    let sinking = Flight::new(high, |_| (DVec3::new(0.0, 0.0, 2.0 * GRAVITY / 3.0), DVec3::ZERO));
+    let mut run = Run::new(RoscopterSettings::default(), Sensors::exact(Origin::default()), sinking, 400);
+    let flown = run.fly(3.0);
+    assert!(flown.iter().all(|(_, answer)| answer.estimate.is_none()));
+    let notes: Vec<&String> = flown.iter().flat_map(|(_, answer)| &answer.notes).collect();
+    assert!(notes.iter().any(|note| note.contains("half a g")), "{notes:?}");
 }
 
 #[test]

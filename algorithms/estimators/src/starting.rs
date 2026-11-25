@@ -13,13 +13,21 @@
 //! Its gyroscope's bias is taken to be zero, since a gyroscope's mean reading is its bias only if
 //! the vehicle is not turning. Its covariance is what the noise of every reading it was made
 //! from, and the bias, make of it.
-use crate::filter::Filter;
-use crate::gap;
+use crate::filter::{Considered, Filter};
+use crate::gap::Usual;
 use crate::measurements::PressureAnchor;
-use crate::model::{ANGLES, Covariance, GYRO_BIAS, ImuReading, POSITION, State, VELOCITY, angles, euler_rates};
+use crate::model::{
+    ANGLES, Covariance, GYRO_BIAS, ImuReading, PITCH_LIMIT, POSITION, State, VELOCITY, angles, euler_rates,
+};
 use crate::readings::Reading;
 use nalgebra::{Matrix2, Matrix3, Rotation3, SMatrix, SVector, Vector3};
 use triq_models::earth::{self, GRAVITY, Origin, Place};
+
+/// How far short of the filter's pitch limit a start must be: one at the limit would be taken past
+/// it by the rounding of its first step, start again and do it again, and one just short of it by
+/// a vehicle that pitched a little more. 5° is a pitch rate's worth at the limit for a tenth of a
+/// second at 1 rad/s.
+pub const START_PITCH_MARGIN: f64 = 5.0 * std::f64::consts::PI / 180.0;
 
 /// What a start needs, and how noisy what it starts from is.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -45,6 +53,8 @@ pub struct StartSettings<'a> {
     /// The accelerometer's white noise, in m/s² per √Hz, and the gyroscope's, in rad/s per √Hz.
     pub accelerometer: f64,
     pub gyroscope: f64,
+    /// The deviation of the accelerometer's bias on each axis, in m/s².
+    pub accelerometer_bias: f64,
     /// The deviation of a field on each of the magnetometer's axes, in tesla.
     pub magnetometer: f64,
     /// The deviation of the gyroscope's bias about each axis, in rad/s.
@@ -101,14 +111,14 @@ struct Window {
 }
 
 impl Starting {
-    /// Hear an IMU reading of `time`, for the IMU's `usual` interval. A gap since the one before
-    /// ends the window: its means would miss what the gap held, and they begin again at the next
-    /// fix after the reading, which covers its usual interval alone.
-    pub fn imu(&mut self, time: f64, reading: &ImuReading, usual: Option<f64>) {
-        if let (Some(last), Some(usual)) = (self.last_imu, usual)
-            && gap::longer(time - last, usual)
+    /// Hear an IMU reading of `time`, with the IMU's `usual` interval before it. A gap since the
+    /// one before ends the window: its means would miss what the gap held, and they begin again at
+    /// the next fix after the reading, which covers the usual interval alone.
+    pub fn imu(&mut self, time: f64, reading: &ImuReading, usual: &Usual) {
+        if let (Some(last), Some(interval)) = (self.last_imu, usual.interval())
+            && usual.gap(time - last)
         {
-            (self.window, self.unbroken) = (None, Some(time - usual));
+            (self.window, self.unbroken) = (None, Some(time - interval));
         }
         self.last_imu = Some(time);
         self.unbroken.get_or_insert(time);
@@ -213,7 +223,7 @@ impl Window {
     /// A window that ran more than twice as long as its pressures and its first two fixes needed
     /// makes no start, since a sensor stalled in it; nor does one that falls with less than half a
     /// g of specific force, which gives no tilt; nor a field along the specific force, which gives
-    /// no heading; nor a pitch past the filter's limit.
+    /// no heading; nor a pitch within [`START_PITCH_MARGIN`] of the filter's limit.
     fn start(&self, time: f64, settings: &StartSettings) -> Result<Start, String> {
         let (first, newest) = (self.fixes[0], self.fixes[self.fixes.len() - 1]);
         let span = newest.time - first.time;
@@ -236,6 +246,17 @@ impl Window {
         }
         let attitude = triad((&body_force, &field), (&world_force, &settings.field))?;
         let angles = angles(&attitude);
+        let most = PITCH_LIMIT - START_PITCH_MARGIN;
+        if angles.y.abs() > most {
+            return Err(format!(
+                "its pitch is {:.1}°, within {:.0}° of the filter's limit of {:.0}°: it starts only at a pitch of \
+                 {:.0}° or less, and waits",
+                angles.y.to_degrees(),
+                START_PITCH_MARGIN.to_degrees(),
+                PITCH_LIMIT.to_degrees(),
+                most.to_degrees()
+            ));
+        }
         let velocity = newest.velocity;
         let along = attitude.transpose() * velocity;
         let late = time - newest.time;
@@ -248,8 +269,10 @@ impl Window {
                 .chain([0.0; 3]),
         );
         let errors = Errors { span, imu_span, late, down: down_variance, fields: self.fields.len() };
-        let covariance = errors.covariance(&attitude, &along, &body_force, &field, settings);
-        Ok(Start { filter: Filter::new(state, covariance)?, anchor })
+        let (covariance, by_force) = errors.covariance(&attitude, &along, &body_force, &field, settings);
+        // The accelerometer's bias is in the mean specific force it started from.
+        let bias = Considered::new(Matrix3::identity() * settings.accelerometer_bias.powi(2), by_force);
+        Ok(Start { filter: Filter::considering(state, covariance, bias)?, anchor })
     }
 
     /// The IMU's mean specific force and the mean field over the window, from `from` to `time`,
@@ -352,15 +375,31 @@ struct Errors {
     fields: usize,
 }
 
-/// The errors a start is made of, each independent of the rest: the newest fix's north and east,
-/// down, the newest fix's velocity and the first's, the mean specific force's and the mean field's,
-/// the gyroscope's bias, and what its noise turned the readings by.
-type Sources = SVector<f64, 21>;
+/// The errors a start is made of, each independent of the rest, at their places among them.
+type Sources = SVector<f64, SOURCES>;
+
+/// The newest fix's north and east, two.
+const FIX_POSITION: usize = 0;
+/// Down's, against the barometer's account.
+const DOWN: usize = 2;
+/// The newest fix's velocity north, east and down, and the first's.
+const NEWEST_VELOCITY: usize = 3;
+const FIRST_VELOCITY: usize = 6;
+/// The body's mean specific force's, on its three axes: the accelerometer's noise, and its bias.
+const MEAN_FORCE: usize = 9;
+/// The mean field's, on the magnetometer's three axes.
+const MEAN_FIELD: usize = 12;
+/// The gyroscope's bias about each axis.
+const BIAS: usize = 15;
+/// What the gyroscope's white noise turned the readings by, about each axis.
+const TURNING: usize = 18;
+const SOURCES: usize = 21;
 
 impl Errors {
     /// The covariance of the start, J·E·Jᵀ, for E the variances of the errors it is made of and J
     /// how its state follows each, at the `attitude` with the body's velocity `along`, from the
-    /// body's mean specific force `force` and mean field `field`.
+    /// body's mean specific force `force` and mean field `field`; and how it follows an error in
+    /// the mean specific force, as the accelerometer's bias is.
     ///
     /// The attitude's error, as a turn of the body's axes, R̂ = R·exp([δθ]×), is TRIAD's for errors
     /// Δ in the specific force, the world's turned into the body's axes less the body's, and in the
@@ -378,43 +417,42 @@ impl Errors {
         force: &Vector3<f64>,
         field: &Vector3<f64>,
         settings: &StartSettings,
-    ) -> Covariance {
+    ) -> (Covariance, SMatrix<f64, 12, 3>) {
         let [north, east, vertical] = settings.gnss_velocity.map(|deviation| deviation * deviation);
         let fix_velocity = Vector3::new(north, east, vertical);
         let imu = settings.accelerometer.powi(2) / self.imu_span;
         let turning = settings.gyroscope.powi(2) * self.imu_span / 3.0;
-        let variances = Sources::from_iterator(
-            [settings.gnss_position.powi(2), settings.gnss_position.powi(2), self.down]
-                .into_iter()
-                .chain(fix_velocity.iter().copied())
-                .chain(fix_velocity.iter().copied())
-                .chain([imu; 3])
-                .chain([settings.magnetometer.powi(2) / self.fields as f64; 3])
-                .chain([settings.bias.powi(2); 3])
-                .chain([turning; 3]),
-        );
+        let mut variances = Sources::zeros();
+        variances.fixed_rows_mut::<2>(FIX_POSITION).fill(settings.gnss_position.powi(2));
+        variances[DOWN] = self.down;
+        variances.fixed_rows_mut::<3>(NEWEST_VELOCITY).copy_from(&fix_velocity);
+        variances.fixed_rows_mut::<3>(FIRST_VELOCITY).copy_from(&fix_velocity);
+        variances.fixed_rows_mut::<3>(MEAN_FORCE).fill(imu);
+        variances.fixed_rows_mut::<3>(MEAN_FIELD).fill(settings.magnetometer.powi(2) / self.fields as f64);
+        variances.fixed_rows_mut::<3>(BIAS).fill(settings.bias.powi(2));
+        variances.fixed_rows_mut::<3>(TURNING).fill(turning);
         let (by_force, by_field) = triad_slopes(force, field);
         let to_body = attitude.transpose() / self.span;
         // How the turn δθ follows each source.
-        let mut turn = SMatrix::<f64, 3, 21>::zeros();
-        turn.fixed_view_mut::<3, 3>(0, 3).copy_from(&(by_force * to_body));
-        turn.fixed_view_mut::<3, 3>(0, 6).copy_from(&(-by_force * to_body));
-        turn.fixed_view_mut::<3, 3>(0, 9).copy_from(&-by_force);
-        turn.fixed_view_mut::<3, 3>(0, 12).copy_from(&by_field);
-        turn.fixed_view_mut::<3, 3>(0, 15).copy_from(&(-Matrix3::identity() * self.imu_span / 2.0));
-        turn.fixed_view_mut::<3, 3>(0, 18).copy_from(&Matrix3::identity());
-        let mut follows = SMatrix::<f64, 12, 21>::zeros();
-        follows.fixed_view_mut::<2, 2>(POSITION, 0).copy_from(&Matrix2::identity());
-        follows.fixed_view_mut::<2, 2>(POSITION, 3).copy_from(&(Matrix2::identity() * self.late));
-        follows[(POSITION + 2, 2)] = 1.0;
+        let mut turn = SMatrix::<f64, 3, SOURCES>::zeros();
+        turn.fixed_view_mut::<3, 3>(0, NEWEST_VELOCITY).copy_from(&(by_force * to_body));
+        turn.fixed_view_mut::<3, 3>(0, FIRST_VELOCITY).copy_from(&(-by_force * to_body));
+        turn.fixed_view_mut::<3, 3>(0, MEAN_FORCE).copy_from(&-by_force);
+        turn.fixed_view_mut::<3, 3>(0, MEAN_FIELD).copy_from(&by_field);
+        turn.fixed_view_mut::<3, 3>(0, BIAS).copy_from(&(-Matrix3::identity() * self.imu_span / 2.0));
+        turn.fixed_view_mut::<3, 3>(0, TURNING).copy_from(&Matrix3::identity());
+        let mut follows = SMatrix::<f64, 12, SOURCES>::zeros();
+        follows.fixed_view_mut::<2, 2>(POSITION, FIX_POSITION).copy_from(&Matrix2::identity());
+        follows.fixed_view_mut::<2, 2>(POSITION, NEWEST_VELOCITY).copy_from(&(Matrix2::identity() * self.late));
+        follows[(POSITION + 2, DOWN)] = 1.0;
         let mut velocity = along.cross_matrix() * turn;
-        let mut by_fix = velocity.fixed_view_mut::<3, 3>(0, 3);
+        let mut by_fix = velocity.fixed_view_mut::<3, 3>(0, NEWEST_VELOCITY);
         by_fix += attitude.transpose();
-        follows.fixed_view_mut::<3, 21>(VELOCITY, 0).copy_from(&velocity);
-        follows.fixed_view_mut::<3, 21>(ANGLES, 0).copy_from(&(euler_rates(&angles(attitude)) * turn));
-        follows.fixed_view_mut::<3, 3>(GYRO_BIAS, 15).copy_from(&Matrix3::identity());
-        let covariance = follows * SMatrix::<f64, 21, 21>::from_diagonal(&variances) * follows.transpose();
-        (covariance + covariance.transpose()) * 0.5
+        follows.fixed_view_mut::<3, SOURCES>(VELOCITY, 0).copy_from(&velocity);
+        follows.fixed_view_mut::<3, SOURCES>(ANGLES, 0).copy_from(&(euler_rates(&angles(attitude)) * turn));
+        follows.fixed_view_mut::<3, 3>(GYRO_BIAS, BIAS).copy_from(&Matrix3::identity());
+        let covariance = follows * SMatrix::<f64, SOURCES, SOURCES>::from_diagonal(&variances) * follows.transpose();
+        ((covariance + covariance.transpose()) * 0.5, follows.fixed_columns::<3>(MEAN_FORCE).into_owned())
     }
 }
 

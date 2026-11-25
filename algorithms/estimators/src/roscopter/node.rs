@@ -6,7 +6,9 @@
 //! the IMU readings in order. Readings of the other sensors with no IMU reading to go with wait
 //! in their inputs. What the estimator says should be heard of, an IMU reading it refused, a start
 //! again, a way back taken or why it cannot find itself, is reported as the node's error: every
-//! note of a run, in order.
+//! note of a run, in order. So is how many IMU readings were lost before it could take them, which
+//! it crosses as a gap: its input keeps as many as the IMU's output does, and a node the machine
+//! did not run in time loses the oldest.
 use super::{Answer, Roscopter, RoscopterSettings};
 use triq::prelude::*;
 use triq_message_types::{Barometer, EstimatorStatus, Gnss, Imu, Magnetometer, Motion};
@@ -27,6 +29,8 @@ pub struct RoscopterPorts {
 
 pub struct RoscopterNode {
     estimator: Roscopter,
+    /// How many IMU readings its input had lost when it last looked.
+    lost: u64,
 }
 
 impl Node for RoscopterNode {
@@ -34,7 +38,7 @@ impl Node for RoscopterNode {
     type Params = RoscopterSettings;
 
     fn new(settings: RoscopterSettings) -> triq::Result<Self> {
-        Ok(Self { estimator: Roscopter::new(settings).map_err(Error::Mismatch)? })
+        Ok(Self { estimator: Roscopter::new(settings).map_err(Error::Mismatch)?, lost: 0 })
     }
 
     fn run(&mut self, ports: &mut RoscopterPorts) -> triq::Result {
@@ -44,6 +48,15 @@ impl Node for RoscopterNode {
         }
         if readings.is_empty() {
             return Ok(());
+        }
+        let mut heard = Vec::new();
+        let lost = ports.imu.lost();
+        if lost > self.lost {
+            heard.push(format!(
+                "{} IMU readings were lost before the node could take them: it was not run in time",
+                lost - self.lost
+            ));
+            self.lost = lost;
         }
         for reading in &readings {
             self.estimator.heard(reading);
@@ -57,7 +70,6 @@ impl Node for RoscopterNode {
         while let Some(reading) = ports.magnetometer.recv()? {
             self.estimator.magnetometer(&reading);
         }
-        let mut heard = Vec::new();
         for reading in &readings {
             match self.estimator.step(reading) {
                 Ok(Some(Answer { status, estimate, notes })) => {

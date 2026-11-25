@@ -27,6 +27,7 @@ pub mod report;
 mod roscopter;
 pub mod settings;
 pub mod starting;
+pub mod waiting;
 
 pub use roscopter::{Answer, Roscopter, RoscopterNode, RoscopterPorts, RoscopterSettings};
 

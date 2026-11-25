@@ -7,15 +7,16 @@
 //! corrects, and goes on to the IMU reading's time. At one time the magnetometer goes first, then
 //! the barometer, then the fix, as ROScopter has them.
 //!
-//! An IMU reading stands for the IMU's usual interval before it, the shortest it has had. Past
-//! that the time is a gap, of readings that were never sent, which [`gap`](crate::gap) crosses.
+//! An IMU reading is the mean over the time since the one before it. An interval of more than
+//! twice the IMU's usual one is a gap, of readings that were never sent, which [`gap`](crate::gap)
+//! crosses.
 mod node;
 
 pub use node::{RoscopterNode, RoscopterPorts};
 
 use crate::corrections::{self, Frame, SensorNoise};
 use crate::filter::Filter;
-use crate::gap::{self, Crossing};
+use crate::gap::{self, Crossing, Usual};
 use crate::lockout::LockOut;
 use crate::measurements::PressureAnchor;
 use crate::model::{ANGLES, Covariance, ImuReading, POSITION, State, VELOCITY, YAW, rotation, wrapped};
@@ -23,8 +24,10 @@ use crate::readings::{Held, Reading};
 use crate::report;
 use crate::settings::Settings;
 use crate::starting::{Start, Starting};
+use crate::waiting::{Late, Silent};
 use nalgebra::Vector3;
 use triq_message_types::{Barometer, EstimatorStatus, Gnss, Imu, Magnetometer, Motion, fixes};
+use triq_models::earth::Origin;
 
 /// ROScopter's estimator takes the settings every estimator of this filter shares, and has none
 /// of its own.
@@ -40,7 +43,9 @@ pub struct Answer {
     /// How the vehicle moves, once it has found itself.
     pub estimate: Option<Motion>,
     /// What it did, or could not do, that whoever runs it should hear of: that it started again,
-    /// and why; that it took a fix or a heading as the truth; or why it cannot find itself.
+    /// and why; that it took a fix or a heading as the truth, or anchored its barometer again; that
+    /// a sensor's readings all come too late to be put in; or why it cannot find itself, and what
+    /// it waits for.
     pub notes: Vec<String>,
 }
 
@@ -56,13 +61,16 @@ pub struct Roscopter {
     /// The time it has reached, once it has had an IMU reading: of the last, or of a correction
     /// made since.
     clock: Option<f64>,
-    /// The last IMU reading, held across a gap.
-    last: Option<ImuReading>,
-    /// The IMU's usual interval: the shortest it has had, in seconds.
-    usual: Option<f64>,
+    /// The last IMU reading, held across a gap, and the seconds it stood for.
+    last: Option<(ImuReading, f64)>,
+    /// The IMU's usual interval.
+    usual: Usual,
     phase: Phase,
     held: Held,
     lockout: LockOut,
+    late: Late,
+    /// What it has heard while it cannot find itself.
+    silent: Silent,
 }
 
 #[derive(Debug, Clone)]
@@ -90,10 +98,12 @@ impl Roscopter {
             settings,
             clock: None,
             last: None,
-            usual: None,
+            usual: Usual::default(),
             phase: Phase::Starting(Box::default()),
             held: Held::default(),
             lockout: LockOut::default(),
+            late: Late::default(),
+            silent: Silent::default(),
         })
     }
 
@@ -166,6 +176,7 @@ impl Roscopter {
     fn start_again(&mut self) {
         self.phase = Phase::Starting(Box::default());
         self.lockout = LockOut::default();
+        self.silent = Silent::default();
     }
 
     /// Take an IMU reading: put in every reading held up to its time, and move on to it. Its
@@ -187,6 +198,7 @@ impl Roscopter {
         let reading =
             ImuReading { specific_force: Vector3::from(imu.acceleration), rates: Vector3::from(imu.angular_rate) };
         let mut notes = Vec::new();
+        let mut interval = None;
         // The time reached before this reading, and from which it is crossed.
         let mut reached = match self.clock {
             Some(clock) if time < clock => {
@@ -203,16 +215,27 @@ impl Roscopter {
                 time
             }
             Some(clock) => {
-                self.usual = Some(self.usual.map_or(time - clock, |usual| usual.min(time - clock)));
+                interval = Some(time - clock);
                 clock
             }
             None => time,
         };
         if let Phase::Starting(starting) = &mut self.phase {
-            starting.imu(time, &reading, self.usual);
+            starting.imu(time, &reading, &self.usual);
         }
-        let crossing = Crossing::new(reached, self.last, self.usual, time, reading);
+        let crossing = Crossing::new(reached, self.last, &self.usual, time, reading);
+        if let Some(interval) = interval {
+            self.usual.add(interval);
+        }
         for held in self.held.reached(time) {
+            let kind = held.kind();
+            self.silent.heard(kind, held.time());
+            if held.time() < reached {
+                self.held.refused.one(kind);
+                notes.extend(self.late.late(kind, held.time(), self.settings.lost_after));
+                continue;
+            }
+            self.late.in_time(kind);
             match self.put_in(&held, &mut reached, &crossing) {
                 Put::In => {}
                 Put::Refused => self.held.refused.one(held.kind()),
@@ -220,30 +243,26 @@ impl Roscopter {
             }
         }
         notes.extend(self.move_to(reached, time, &crossing).err());
-        (self.clock, self.last) = (Some(time), Some(reading));
+        (self.clock, self.last) = (Some(time), Some((reading, crossing.span(time))));
         if let Phase::Starting(starting) = &mut self.phase {
             match starting.found(time, &self.settings.start(self.declination, self.field)) {
                 Ok(Some(start)) => self.phase = Phase::Located(Box::new(start)),
-                Ok(None) => {}
+                Ok(None) => notes.extend(self.silent.waiting(time, self.settings.lost_after)),
                 Err(why) => notes.push(format!("it cannot find itself yet: {why}")),
             }
         }
         Ok(Some(self.answer(imu, notes)))
     }
 
-    /// Put in a held reading at its time, from the time `reached`: while starting, into what the
-    /// start gathers; once located, as a correction, with the filter predicted to the reading's
-    /// time, which it then has reached.
+    /// Put in a held reading at its time, no older than the time `reached`: while starting, into
+    /// what the start gathers; once located, as a correction, with the filter predicted to the
+    /// reading's time, which it then has reached.
     ///
-    /// A reading older than the time reached cannot be put in where it belongs, and is refused. A
-    /// refused reading leaves the filter as it was: the prediction to its time is kept only with
+    /// A refused reading leaves the filter as it was: the prediction to its time is kept only with
     /// its correction. When every reading of a kind has been refused for `lost_after`, the
     /// lock-out's way back is taken (see [`lockout`](crate::lockout)), and the note says so.
     fn put_in(&mut self, held: &Reading, reached: &mut f64, crossing: &Crossing) -> Put {
         let time = held.time();
-        if time < *reached {
-            return Put::Refused;
-        }
         let start = match &mut self.phase {
             Phase::Starting(starting) => {
                 return if starting.take(held, &self.settings.origin).is_ok() { Put::In } else { Put::Refused };
@@ -254,7 +273,12 @@ impl Roscopter {
         if crossing.advance(&mut moved, *reached, time, &self.settings.process(start.anchor.slope)).is_err() {
             return Put::Refused;
         }
-        let frame = Frame { origin: &self.settings.origin, anchor: &start.anchor, declination: self.declination };
+        let frame = Frame {
+            origin: &self.settings.origin,
+            anchor: &start.anchor,
+            declination: self.declination,
+            field: &self.field,
+        };
         let kind = held.kind();
         if corrections::put_in(&mut moved, held, &frame, &self.sensors).is_ok() {
             self.lockout.taken(kind);
@@ -262,37 +286,15 @@ impl Roscopter {
             return Put::In;
         }
         let Some(since) = self.lockout.refused(held, self.settings.lost_after) else { return Put::Refused };
-        let before = *moved.state();
         let taken = match held {
-            Reading::Gnss(fix) => {
-                corrections::take_fix(&mut moved, fix, &self.settings.origin, &self.sensors).map(|()| {
-                    let after = moved.state();
-                    let world = |state: &State| {
-                        rotation(&state.fixed_rows::<3>(ANGLES).into_owned()) * state.fixed_rows::<3>(VELOCITY)
-                    };
-                    let moved_by = (after.fixed_rows::<2>(POSITION) - before.fixed_rows::<2>(POSITION)).norm();
-                    let sped_by = (world(after) - world(&before)).norm();
-                    format!(
-                        "it takes the fix for where it is and how it moves, {moved_by:.2} m and {sped_by:.2} m/s away"
-                    )
-                })
-            }
+            Reading::Gnss(fix) => take_fix(&mut moved, fix, &self.settings.origin, &self.sensors),
             Reading::Magnetometer(field) => {
-                corrections::take_heading(&mut moved, field, self.declination, &self.sensors).map(|()| {
-                    let turned_by = wrapped(moved.state()[YAW] - before[YAW]);
-                    format!("it takes the compass's heading for its own, {turned_by:.3} rad from its yaw")
-                })
+                take_heading(&mut moved, field, &self.field, self.declination, &self.sensors)
             }
             Reading::Barometer(_) => {
                 let pressures = self.lockout.newest_pressures(self.settings.pressure_readings as usize);
                 let altitude = self.settings.origin.altitude;
-                corrections::anchor_again(&mut moved, &start.anchor, pressures, time, altitude, &self.sensors).map(
-                    |anchor| {
-                        let changed = anchor.pressure - start.anchor.pressure;
-                        start.anchor = anchor;
-                        format!("the weather has changed: it anchors the barometer again, {changed:.0} Pa from before")
-                    },
-                )
+                anchor_again(&mut moved, &mut start.anchor, pressures, time, altitude, &self.sensors)
             }
         };
         let Ok(note) = taken else { return Put::Refused };
@@ -323,4 +325,47 @@ impl Roscopter {
         let estimate = filter.map(|filter| report::motion(filter, imu));
         Answer { status, estimate, notes }
     }
+}
+
+/// The lock-out's way back for fixes: take `fix` for where the vehicle is and how it moves, and
+/// say how far that moved the estimate.
+fn take_fix(filter: &mut Filter, fix: &Gnss, origin: &Origin, noise: &SensorNoise) -> Result<String, String> {
+    let before = *filter.state();
+    corrections::take_fix(filter, fix, origin, noise)?;
+    let world = |state: &State| rotation(&state.fixed_rows::<3>(ANGLES).into_owned()) * state.fixed_rows::<3>(VELOCITY);
+    let after = filter.state();
+    let moved_by = (after.fixed_rows::<2>(POSITION) - before.fixed_rows::<2>(POSITION)).norm();
+    let sped_by = (world(after) - world(&before)).norm();
+    Ok(format!("it takes the fix for where it is and how it moves, {moved_by:.2} m and {sped_by:.2} m/s away"))
+}
+
+/// The lock-out's way back for fields: take the compass's heading for the yaw, the earth's
+/// `field` and the `declination` where it is, and say how far that turned it.
+fn take_heading(
+    filter: &mut Filter,
+    magnetometer: &Magnetometer,
+    field: &Vector3<f64>,
+    declination: f64,
+    noise: &SensorNoise,
+) -> Result<String, String> {
+    let before = filter.state()[YAW];
+    corrections::take_heading(filter, magnetometer, field, declination, noise)?;
+    let turned_by = wrapped(filter.state()[YAW] - before);
+    Ok(format!("it takes the compass's heading for its own, {turned_by:.3} rad from its yaw"))
+}
+
+/// The lock-out's way back for pressures: anchor the barometer again at `pressures`, under an
+/// origin `altitude` metres above the sea, and say how far its pressure moved.
+fn anchor_again(
+    filter: &mut Filter,
+    anchor: &mut PressureAnchor,
+    pressures: &[(f64, f64)],
+    time: f64,
+    altitude: f64,
+    noise: &SensorNoise,
+) -> Result<String, String> {
+    let anchored = corrections::anchor_again(filter, anchor, pressures, time, altitude, noise)?;
+    let changed = anchored.pressure - anchor.pressure;
+    *anchor = anchored;
+    Ok(format!("the weather has changed: it anchors the barometer again, {changed:.0} Pa from before"))
 }
