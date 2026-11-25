@@ -16,9 +16,10 @@ pub use node::{RoscopterNode, RoscopterPorts};
 use crate::corrections::{self, Frame, SensorNoise};
 use crate::filter::{Filter, ProcessNoise};
 use crate::gap::{self, Crossing};
+use crate::lockout::LockOut;
 use crate::measurements::PressureAnchor;
-use crate::model::{Covariance, ImuReading, State};
-use crate::readings::{Kind, Reading, Refused};
+use crate::model::{ANGLES, Covariance, ImuReading, POSITION, State, VELOCITY, YAW, rotation, wrapped};
+use crate::readings::{Reading, Refused};
 use crate::report::{self, Accounts};
 use crate::starting::{Start, StartSettings, Starting};
 use nalgebra::{Rotation3, Vector3};
@@ -224,6 +225,7 @@ impl RoscopterSettings {
             gnss_position: self.gnss_position_noise,
             gnss_velocity: self.gnss_velocity_noise,
             barometer: self.barometer_noise,
+            barometer_walk: self.barometer_bias_walk,
             magnetometer: self.magnetometer_noise,
             heading: self.heading_noise,
             gate: self.gate,
@@ -311,9 +313,7 @@ pub struct Roscopter {
     /// magnetometer's, the barometer's and the receiver's, at each kind's place in [`Kind`].
     taken: [Option<f64>; 3],
     refused: Refused,
-    /// Since when every fix, and every field, has been refused, if each has.
-    refusing_fixes: Option<f64>,
-    refusing_fields: Option<f64>,
+    lockout: LockOut,
 }
 
 #[derive(Debug, Clone)]
@@ -338,8 +338,7 @@ impl Roscopter {
             held: Vec::new(),
             taken: [None; 3],
             refused: Refused::default(),
-            refusing_fixes: None,
-            refusing_fields: None,
+            lockout: LockOut::default(),
         })
     }
 
@@ -431,7 +430,7 @@ impl Roscopter {
     /// counted, and what it holds stays held.
     fn start_again(&mut self) {
         self.phase = Phase::Starting(Box::default());
-        (self.refusing_fixes, self.refusing_fields) = (None, None);
+        self.lockout = LockOut::default();
     }
 
     /// Take an IMU reading: put in every reading held up to its time, and move on to it. Its
@@ -504,8 +503,8 @@ impl Roscopter {
     ///
     /// A reading older than the time the filter has reached cannot be put in where it belongs.
     /// A refused reading leaves the filter as it was: the prediction to its time is kept only
-    /// with its correction. When every fix, or every field, has been refused for `lost_after`,
-    /// the newest is taken for the truth, and the note says so.
+    /// with its correction. When every reading of a kind has been refused for `lost_after`, the
+    /// lock-out's way back is taken (see [`lockout`](crate::lockout)), and the note says so.
     fn put_in(&mut self, held: &Reading, crossing: &Crossing) -> Result<Option<String>, String> {
         let time = held.time();
         let clock = self.clock.unwrap_or(time);
@@ -519,37 +518,46 @@ impl Roscopter {
         let mut moved = start.filter.clone();
         crossing.advance(&mut moved, clock, time, &self.settings.process(start.anchor.slope))?;
         let frame = Frame { origin: &self.settings.origin, anchor: &start.anchor, declination: self.declination };
-        let refusing = match held.kind() {
-            Kind::Gnss => &mut self.refusing_fixes,
-            Kind::Magnetometer => &mut self.refusing_fields,
-            Kind::Barometer => &mut None,
-        };
+        let kind = held.kind();
         let refusal = match corrections::put_in(&mut moved, held, &frame, &self.sensors) {
             Ok(()) => {
-                *refusing = None;
+                self.lockout.taken(kind);
                 (start.filter, self.clock) = (moved, Some(time));
                 return Ok(None);
             }
             Err(refusal) => format!("{refusal:?}"),
         };
-        let since = *refusing.get_or_insert(time);
-        if time - since < self.settings.lost_after {
-            return Err(refusal);
-        }
+        let Some(since) = self.lockout.refused(held, self.settings.lost_after) else { return Err(refusal) };
+        let before = *moved.state();
         let note = match held {
             Reading::Gnss(fix) => {
                 corrections::take_fix(&mut moved, fix, &self.settings.origin, &self.sensors)?;
-                "it takes the fix for where it is and how it moves"
+                let after = moved.state();
+                let world = |state: &State| {
+                    rotation(&state.fixed_rows::<3>(ANGLES).into_owned()) * state.fixed_rows::<3>(VELOCITY)
+                };
+                let moved_by = (after.fixed_rows::<2>(POSITION) - before.fixed_rows::<2>(POSITION)).norm();
+                let sped_by = (world(after) - world(&before)).norm();
+                format!("it takes the fix for where it is and how it moves, {moved_by:.2} m and {sped_by:.2} m/s away")
             }
             Reading::Magnetometer(field) => {
                 corrections::take_heading(&mut moved, field, self.declination, &self.sensors)?;
-                "it takes the compass's heading for its own"
+                let turned_by = wrapped(moved.state()[YAW] - before[YAW]);
+                format!("it takes the compass's heading for its own, {turned_by:.3} rad from its yaw")
             }
-            Reading::Barometer(_) => return Err(refusal),
+            Reading::Barometer(_) => {
+                let pressures = self.lockout.newest_pressures(self.settings.pressure_readings as usize);
+                let altitude = self.settings.origin.altitude;
+                let anchor =
+                    corrections::anchor_again(&mut moved, &start.anchor, pressures, time, altitude, &self.sensors)?;
+                let changed = anchor.pressure - start.anchor.pressure;
+                start.anchor = anchor;
+                format!("the weather has changed: it anchors the barometer again, {changed:.0} Pa from before")
+            }
         };
-        *refusing = None;
+        self.lockout.taken(kind);
         (start.filter, self.clock) = (moved, Some(time));
-        Ok(Some(format!("every {kind:?} reading since {since} s was refused, to {time} s: {note}", kind = held.kind())))
+        Ok(Some(format!("every {kind:?} reading since {since} s was refused, to {time} s: {note}")))
     }
 
     /// Move on to the IMU reading's time: once located, predict to it. A prediction the filter

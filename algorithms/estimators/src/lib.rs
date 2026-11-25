@@ -16,6 +16,7 @@
 pub mod corrections;
 pub mod filter;
 pub mod gap;
+pub mod lockout;
 pub mod measurements;
 pub mod model;
 pub mod readings;

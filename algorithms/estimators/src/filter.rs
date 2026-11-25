@@ -198,11 +198,23 @@ impl Filter {
         Ok(())
     }
 
+    /// Take `state` for the state, where its error is `follows` times the error the filter had,
+    /// A, and an error of its own, of covariance `own`, independent of that: the covariance
+    /// becomes A·P·Aᵀ + `own`, positive definite if `own` is where A lets go, and how the state
+    /// depends on a reading held across a gap A·Γ. What it cannot take, it does not, and says why.
+    pub fn take(&mut self, state: State, follows: &Covariance, own: &Covariance) -> Result<(), String> {
+        let mut state = state;
+        wrap(&mut state);
+        let covariance = symmetric(follows * self.covariance * follows.transpose() + own);
+        check(&state, &covariance)?;
+        let held = self.held.as_ref().map(|held| held.corrected(follows));
+        (self.state, self.covariance, self.held) = (state, covariance, held);
+        Ok(())
+    }
+
     /// Take `values` for the `N` states from `first` on, with `covariance` for them, and let go of
     /// what the filter held of how they go with the rest: their covariances with every other
-    /// state are zero after, and so is how they depend on a reading held across a gap. The
-    /// covariance stays positive definite, as two blocks of a positive definite one are. What it
-    /// cannot take, it does not, and says why.
+    /// state are zero after, and so is how they depend on a reading held across a gap.
     pub fn replace<const N: usize>(
         &mut self,
         first: usize,
@@ -211,19 +223,11 @@ impl Filter {
     ) -> Result<(), String> {
         let mut state = self.state;
         state.fixed_rows_mut::<N>(first).copy_from(values);
-        wrap(&mut state);
-        let mut whole = self.covariance;
-        whole.fixed_rows_mut::<N>(first).fill(0.0);
-        whole.fixed_columns_mut::<N>(first).fill(0.0);
-        whole.fixed_view_mut::<N, N>(first, first).copy_from(&symmetric(*covariance));
-        check(&state, &whole)?;
-        let held = self.held.clone().map(|mut held| {
-            held.error.fixed_rows_mut::<N>(first).fill(0.0);
-            held.change.fixed_rows_mut::<N>(first).fill(0.0);
-            held
-        });
-        (self.state, self.covariance, self.held) = (state, whole, held);
-        Ok(())
+        let mut follows = Covariance::identity();
+        follows.fixed_rows_mut::<N>(first).fill(0.0);
+        let mut own = Covariance::zeros();
+        own.fixed_view_mut::<N, N>(first, first).copy_from(covariance);
+        self.take(state, &follows, &own)
     }
 }
 
@@ -285,8 +289,8 @@ impl Held {
         self.since += dt;
     }
 
-    /// What is left of the slopes after a correction whose state's error after is `residual`
-    /// times its error before, I − K·H.
+    /// What is left of the slopes when the state's error after is `residual` times its error
+    /// before: I − K·H after a correction.
     fn corrected(&self, residual: &Covariance) -> Self {
         Self { error: residual * self.error, change: residual * self.change, ..self.clone() }
     }

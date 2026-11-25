@@ -121,16 +121,32 @@ A refused reading changes nothing: the filter is predicted to its time on a copy
 only with the correction. An IMU reading that is not a number is refused and reported as the node's
 error, since `EstimatorStatus` has no count of them.
 
-**The way back.** When every fix has been refused for `lost_after`, 5 s (PX4 takes a fix for its
-position after 5 s to 7 s), the filter is the one that is wrong, not the receiver: it takes the
-newest fix for where it is and how it moves. North, east and the velocity become the fix's, with the
-variances a start gives them, and what the filter held of how they go with the rest is let go
-(`take_fix`). When every field has been refused for as long, it takes the compass's heading for its
-yaw in the same way, with the variance one heading has and what the tilt's uncertainty makes of the
-compass (`take_heading`). The note says which. At rest, a receiver that steps 10 m has
-its fixes refused from 3 s to 7.9 s, fifty of them, and the fix of 8 s taken; from then on the
-fixes agree with it. A declination changed by 0.3 rad has every field refused for 5 s and then the
-compass's heading taken. Pressures have no way back: their anchor is the start's.
+**The way back** (`lockout.rs`). When every reading of a kind has been refused for `lost_after`,
+5 s (PX4 takes a fix for its position after 5 s to 7 s), the filter, or for pressures the weather,
+is the one that has changed, not the sensor. The note says which, and how far it moved the
+estimate; the lock-out's clock starts again with what it takes, and starting again clears it.
+
+- **A fix** is taken for where it is and how it moves (`take_fix`). North and east become the
+  fix's, off by its own noise alone. The body's velocity becomes the fix's turned into its axes,
+  Rᵀ·v, off by the fix's velocity noise turned, Rᵀ·δv, and by what the attitude's error makes of
+  turning it, D·e_Θ, D = ∂(Rᵀv)/∂Θ, whose columns are (∂R/∂Θᵢ)ᵀ·v: its covariance is
+  Rᵀ·Σ·R + D·P_ΘΘ·Dᵀ, and with each state it does not replace D·P_Θs, the attitude's D·P_ΘΘ and the
+  bias's D·P_Θb among them, where before they were let go.
+- **A field's heading** is taken for the yaw (`take_heading`). The compass is levelled with the
+  filter's roll and pitch, so the heading is off by G·e_tilt, G the compass's slope in them, 2.2 at
+  the default origin's dip, and by one heading's own noise: the yaw's covariance is G·P_tilt·Gᵀ and
+  that noise, and with the rest G·P_tilt,s.
+- **The barometer is anchored again** (`anchor_again`) at the mean of the newest
+  `pressure_readings` pressures refused, and at the down the filter has, carried back to their mean
+  time by its velocity down. A step of the weather of 3 hPa puts every pressure 28.6 m of down from
+  the anchor and has it refused for ever without this; with it, from 5 s on the pressures are taken
+  again. The new account of down is off from the truth by what the filter's down was, as it reported
+  it then, and by the new mean pressure's noise; the filter's down is off from that account by the
+  noise and the walk since, and its covariances with the rest are let go.
+
+At rest, a receiver that steps 10 m has its fixes refused from 3 s to 7.9 s, fifty of them, and the
+fix of 8 s taken, 10.00 m away; from then on the fixes agree with it. A declination changed by
+0.3 rad has every field refused for 5 s and then the compass's heading taken.
 
 ### Finding itself
 
@@ -404,7 +420,7 @@ pressure may move the height (`baro_measurement_gate`, 1.35 m a reading).
   weather is besides: 5 hPa off the standard makes every change of height 0.49% too large.
 - **The gate can lock out for `lost_after`.** A filter more than `gate` standard deviations wrong by
   its own covariance refuses the readings that would put it right, until the way back takes them;
-  until then `rejected_*` climbs at the sensor's rate. Pressures have no way back.
+  until then `rejected_*` climbs at the sensor's rate.
 - **The heading does not correct the tilt.** It is a consider state for the compass (see The
   heading's gain): without fixes the tilt is held by the IMU and the start alone, and its variance
   grows as its error does. The outage is consistent for twenty seconds: a mean NEES of 10.4, 11.4
@@ -452,6 +468,7 @@ src/filter.rs            the prediction, the correction, and a reading held acro
 src/gap.rs               the time between IMU readings, and a filter predicted across it
 src/corrections.rs       each sensor's correction, from its message, and taking a fix or a heading for the truth
 src/readings.rs          the readings held, and the counts of those refused
+src/lockout.rs           the lock-out, and the way back from it
 src/report.rs            the estimate as a Motion, the status, and the covariance against the truth
 src/starting.rs          what a start gathers, and the filter and barometer's anchor it starts from
 src/roscopter.rs         Roscopter and RoscopterSettings: time and order

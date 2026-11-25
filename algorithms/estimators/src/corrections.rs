@@ -2,11 +2,13 @@
 //! noise, and the filter corrected by it.
 use crate::filter::{Filter, Refusal};
 use crate::measurements::{self, PressureAnchor};
-use crate::model::{ANGLES, GYRO_BIAS, POSITION, ROLL, VELOCITY, YAW, rotation, rotation_derivatives, wrapped};
+use crate::model::{
+    ANGLES, Covariance, GYRO_BIAS, PITCH, POSITION, ROLL, VELOCITY, YAW, rotation, rotation_derivatives, wrapped,
+};
 use crate::readings::Reading;
-use nalgebra::{Matrix3, SMatrix, SVector, Vector2, Vector3};
+use nalgebra::{Matrix2, Matrix3, SMatrix, SVector, Vector3};
 use triq_message_types::{Barometer, Gnss, Magnetometer};
-use triq_models::earth::{Origin, Place};
+use triq_models::earth::{self, Origin, Place};
 
 /// How noisy the sensors besides the IMU are, and how far a reading may be from what is expected.
 #[derive(Debug, Clone, PartialEq)]
@@ -15,8 +17,10 @@ pub struct SensorNoise {
     pub gnss_position: f64,
     /// The deviation of a fix's velocity north, east and down, in m/s.
     pub gnss_velocity: [f64; 3],
-    /// The deviation of a pressure, in pascals.
+    /// The deviation of a pressure, in pascals, and how fast the barometer's bias walks, in Pa per
+    /// √s.
     pub barometer: f64,
+    pub barometer_walk: f64,
     /// The deviation of the field on each of the magnetometer's axes, in tesla.
     pub magnetometer: f64,
     /// The deviation of the heading besides what the field's makes of it, in radians.
@@ -111,17 +115,18 @@ pub fn heading(
 }
 
 /// Take a fix for where the vehicle is and how it moves: north, east and the velocity become the
-/// fix's, with the variances a start gives them, and what the filter held of how they go with the
-/// rest is let go. For when every fix has been refused for long enough that the filter, not the
-/// receiver, is the one that is wrong.
+/// fix's, the velocity turned into the body's axes. For when every fix has been refused for long
+/// enough that the filter, not the receiver, is the one that is wrong.
 ///
-/// The velocity's covariance is the fix's turned into the body, and what the attitude's
-/// uncertainty makes of turning it: Rᵀ·Σ·R + D·P_Θ·Dᵀ, with D the slope of Rᵀ·v in the angles.
+/// North and east are off by the fix's own noise alone. The body's velocity, Rᵀ·v, is off by the
+/// fix's velocity's noise turned into the body, Rᵀ·δv, and by what the attitude's error makes of
+/// turning it, D·e_Θ, with D its slope in the angles, (∂R/∂Θᵢ)ᵀ·v: so its covariance is
+/// Rᵀ·Σ·R + D·P_ΘΘ·Dᵀ, and with every state it does not replace D·P_Θs, the attitude's D·P_ΘΘ and
+/// the bias's D·P_Θb among them.
 pub fn take_fix(filter: &mut Filter, fix: &Gnss, origin: &Origin, noise: &SensorNoise) -> Result<(), String> {
     let place = Place { latitude: fix.latitude, longitude: fix.longitude, altitude: fix.altitude };
     let position = origin.position(place)?;
-    let state = filter.state();
-    let angles = state.fixed_rows::<3>(ANGLES).into_owned();
+    let angles = filter.state().fixed_rows::<3>(ANGLES).into_owned();
     let turn = rotation(&angles);
     let velocity = Vector3::from(fix.velocity);
     let [roll_slope, pitch_slope, yaw_slope] = rotation_derivatives(&angles);
@@ -130,19 +135,27 @@ pub fn take_fix(filter: &mut Filter, fix: &Gnss, origin: &Origin, noise: &Sensor
         pitch_slope.transpose() * velocity,
         yaw_slope.transpose() * velocity,
     ]);
-    let attitude = filter.covariance().fixed_view::<3, 3>(ANGLES, ANGLES).into_owned();
+    let mut state = *filter.state();
+    (state[POSITION], state[POSITION + 1]) = (position.x, position.y);
+    state.fixed_rows_mut::<3>(VELOCITY).copy_from(&(turn.transpose() * velocity));
+    let mut follows = Covariance::identity();
+    follows.fixed_rows_mut::<2>(POSITION).fill(0.0);
+    follows.fixed_rows_mut::<3>(VELOCITY).fill(0.0);
+    follows.fixed_view_mut::<3, 3>(VELOCITY, ANGLES).copy_from(&turning);
     let [north, east, down] = noise.gnss_velocity;
     let fix_velocity = Matrix3::from_diagonal(&Vector3::new(north * north, east * east, down * down));
-    let velocity_covariance = turn.transpose() * fix_velocity * turn + turning * attitude * turning.transpose();
-    let horizontal = SMatrix::<f64, 2, 2>::identity() * noise.gnss_position.powi(2);
-    filter.replace(POSITION, &Vector2::new(position.x, position.y), &horizontal)?;
-    filter.replace(VELOCITY, &(turn.transpose() * velocity), &velocity_covariance)
+    let mut own = Covariance::zeros();
+    own.fixed_view_mut::<2, 2>(POSITION, POSITION).copy_from(&(Matrix2::identity() * noise.gnss_position.powi(2)));
+    own.fixed_view_mut::<3, 3>(VELOCITY, VELOCITY).copy_from(&(turn.transpose() * fix_velocity * turn));
+    filter.take(state, &follows, &own)
 }
 
-/// Take the compass's heading for the yaw, with the variance of one heading: the field's noise
-/// across its level part and the heading's own, and what the tilt's uncertainty makes of the
-/// compass. What the filter held of how the yaw goes with the rest is let go. For when every field
-/// has been refused for long enough.
+/// Take the compass's heading for the yaw. For when every field has been refused for long enough.
+///
+/// The heading is levelled with the filter's own roll and pitch, so it is off by what their errors
+/// make of the compass, G·e_tilt, G its slope in them, and by one heading's own noise, the field's
+/// across its level part and the heading's besides: the yaw's covariance becomes G·P_tilt·Gᵀ and
+/// that noise, and with every other state G·P_tilt,s.
 pub fn take_heading(
     filter: &mut Filter,
     magnetometer: &Magnetometer,
@@ -150,9 +163,53 @@ pub fn take_heading(
     noise: &SensorNoise,
 ) -> Result<(), String> {
     let heading = measurements::heading(filter.state(), &Vector3::from(magnetometer.field), declination)?;
+    let mut state = *filter.state();
+    state[YAW] = heading.heading;
+    // The heading less the yaw changes with the tilt as J does, so the heading by −J.
+    let mut follows = Covariance::identity();
+    follows.row_mut(YAW).fill(0.0);
+    follows[(YAW, ROLL)] = -heading.jacobian[(0, ROLL)];
+    follows[(YAW, PITCH)] = -heading.jacobian[(0, PITCH)];
     let field = noise.magnetometer * heading.field_sensitivity;
-    let slope = heading.jacobian.fixed_columns::<2>(ROLL).into_owned();
-    let tilt = filter.covariance().fixed_view::<2, 2>(ROLL, ROLL).into_owned();
-    let variance = field * field + noise.heading.powi(2) + (slope * tilt * slope.transpose())[0];
-    filter.replace(YAW, &SVector::<f64, 1>::new(heading.heading), &SMatrix::<f64, 1, 1>::new(variance))
+    let mut own = Covariance::zeros();
+    own[(YAW, YAW)] = field * field + noise.heading.powi(2);
+    filter.take(state, &follows, &own)
+}
+
+/// Anchor the barometer again, for when every pressure has been refused for long enough that the
+/// weather, not the filter, has changed: at the mean of `pressures`, each a time and pascals, and
+/// at the down the filter has, carried back to their mean time by its velocity down.
+///
+/// The barometer's account of down is from then off from the truth by what the filter's down was:
+/// the variance it reported for down at `time`, under the old anchor; and by the mean pressure's
+/// noise over the slope. The filter's down is off from that account by the mean pressure's noise
+/// and the walk since, and by nothing it held before: its covariances with the rest are let go.
+pub fn anchor_again(
+    filter: &mut Filter,
+    anchor: &PressureAnchor,
+    pressures: &[(f64, f64)],
+    time: f64,
+    altitude: f64,
+    noise: &SensorNoise,
+) -> Result<PressureAnchor, String> {
+    let count = pressures.len() as f64;
+    let mean_time = pressures.iter().map(|(time, _)| time).sum::<f64>() / count;
+    let state = filter.state();
+    let falling = (rotation(&state.fixed_rows::<3>(ANGLES).into_owned()) * state.fixed_rows::<3>(VELOCITY)).z;
+    let down = state[POSITION + 2] - falling * (time - mean_time);
+    let slope = earth::air(altitude - down)?.pressure_slope;
+    let mean_pressure = (noise.barometer / (count.sqrt() * slope)).powi(2);
+    let (first, last) = (pressures[0].0, pressures[pressures.len() - 1].0);
+    let reported = filter.covariance()[(POSITION + 2, POSITION + 2)] + anchor.down_variance(noise.barometer_walk, time);
+    let anchored = PressureAnchor {
+        pressure: pressures.iter().map(|(_, pressure)| pressure).sum::<f64>() / count,
+        down,
+        slope,
+        time: last - (last - first) / 3.0,
+        variance: reported + mean_pressure,
+    };
+    let walked = (noise.barometer_walk / slope).powi(2) * (time - anchored.time);
+    let own = SMatrix::<f64, 1, 1>::new(mean_pressure + walked);
+    filter.replace(POSITION + 2, &SVector::<f64, 1>::new(state[POSITION + 2]), &own)?;
+    Ok(anchored)
 }
