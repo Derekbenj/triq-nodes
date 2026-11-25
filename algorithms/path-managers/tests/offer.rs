@@ -190,6 +190,33 @@ fn its_action_is_a_setting_and_is_done_from_what_it_last_sent() -> triq::Result 
 }
 
 #[test]
+fn the_trajectory_it_sends_as_it_lands_says_so_and_is_the_last() -> triq::Result {
+    // Told to land as it takes off, from the ground, its reference comes down onto it at once; the
+    // vehicle is still, so a second later it has landed. What it sends with LANDED is the only
+    // trajectory to say so, and then it sends nothing.
+    let (rt, vehicle, listener) = started("manager-landed", Value::Null)?;
+    vehicle.mission.send_slice_with(&mission(), Mission { revision: 0, repeat: false })?;
+    wait_until_taken(&rt, "mission", 1);
+    vehicle.estimate.send(at(0))?;
+    assert_eq!(next(&listener)?.1.phase, phases::TAKING_OFF);
+    rt.set_params("manager", json!({ "action": "land" }))?;
+    for n in 1..=40 {
+        vehicle.estimate.send(at(n))?;
+    }
+    let mut landed = None;
+    while landed.is_none() {
+        let (trajectory, navigation) = next(&listener)?;
+        assert_eq!(trajectory.landed, navigation.phase == phases::LANDED, "{navigation:?}");
+        landed = trajectory.landed.then_some(navigation.time);
+    }
+    wait_until_taken(&rt, "estimate", 41);
+    vehicle.estimate.send(at(41))?;
+    wait_until_taken(&rt, "estimate", 42);
+    assert!(listener.trajectory.recv()?.is_none() && listener.navigation.recv()?.is_none(), "landed at {landed:?}");
+    Ok(())
+}
+
+#[test]
 fn misspelt_or_bad_settings_make_no_node() -> triq::Result {
     let rt = Runtime::builder(&format!("manager-settings{}", std::process::id())).start()?;
     triq_algorithm_path_managers::offer(&rt)?;

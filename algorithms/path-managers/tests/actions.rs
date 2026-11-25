@@ -183,12 +183,15 @@ fn stays(flight: Flight, from: f64, until: f64) -> [f64; 3] {
     here.position
 }
 
-/// It lands, on or below the ground, says so once, and then sends nothing.
+/// It lands, on or below the ground, says so once, in its navigation and in its last trajectory,
+/// and then sends nothing.
 fn lands(flight: Flight, until: f64) {
     let flight = flight.run_to(until);
     let landed = flight.log.iter().position(|sent| sent.is_some_and(|(_, n)| n.phase == phases::LANDED));
     let landed = landed.expect("it landed");
     assert!(flight.log[landed].unwrap().0.position[2] >= 0.0);
+    assert!(flight.log[landed].unwrap().0.landed);
+    assert!(flight.log[..landed].iter().flatten().all(|(trajectory, _)| !trajectory.landed));
     assert!(flight.log[landed + 1..].iter().all(Option::is_none));
 }
 

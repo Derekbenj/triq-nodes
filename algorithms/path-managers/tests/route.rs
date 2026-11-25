@@ -378,6 +378,36 @@ fn landing_comes_down_below_the_ground_and_has_landed_once_the_vehicle_has_stopp
 }
 
 #[test]
+fn the_trajectory_sent_with_landed_says_it_has_landed_and_no_other_does() {
+    // Taken off, flown to a waypoint, told to land there, landed, told to fly again and taken off,
+    // and landed again: an estimate every sixteenth of a second, of a vehicle on the ground. Of
+    // everything it sends, the two trajectories sent with LANDED say they have landed, and nothing
+    // else does; after each it is silent until it is told to fly.
+    let mut route = route();
+    route.hear(&[waypoint([2.0, 0.0, -2.0], 1.0, 0.0)], mission(0)).unwrap();
+    let mut said = Vec::new();
+    for n in 0..800 {
+        let time = f64::from(n) / 16.0;
+        if n == 160 || n == 480 {
+            route.set(RouteSettings { action: Action::Land, ..settings() }).unwrap();
+        }
+        if n == 320 {
+            route.set(settings()).unwrap();
+        }
+        if let Some((trajectory, navigation)) = route.step(&still(time, GROUND)).unwrap() {
+            assert_eq!(trajectory.landed, navigation.phase == phases::LANDED, "at {time} s: {navigation:?}");
+            said.push((time, trajectory.landed));
+        }
+    }
+    let landings: Vec<f64> = said.iter().filter(|(_, landed)| *landed).map(|(time, _)| *time).collect();
+    assert_eq!(landings.len(), 2, "{landings:?}");
+    for landed in landings {
+        let next = said.iter().find(|(time, _)| *time > landed).map(|(time, _)| *time);
+        assert!(next.is_none_or(|next| next >= 20.0), "after landing at {landed} s it sent at {next:?} s");
+    }
+}
+
+#[test]
 fn landed_past_a_half_turn_it_takes_off_again_facing_as_it_landed() {
     // Its second waypoint faces -3 rad, which from 3 rad is 2π - 3 the short way: there it lands,
     // 3.75 s each way, and then 2.5 m down from 8 s, past the ground by 12 s. An estimate says the
