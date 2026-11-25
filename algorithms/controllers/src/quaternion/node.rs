@@ -5,7 +5,7 @@
 //! estimate waiting, in order, with `dt` from the estimates' own times, as `following.rs` says.
 //! Told there is nothing to hold, it lets go and sends nothing, and the body it drives stops its
 //! rotors by itself when it hears nothing. When its commands stop coming with no goodbye, it
-//! holds the vehicle level, carrying its weight, and says so on the node, once.
+//! holds the vehicle level, stopping its rise or fall, and says so on the node, once.
 use super::{QuaternionController, QuaternionSettings};
 use crate::Following;
 use triq::prelude::*;

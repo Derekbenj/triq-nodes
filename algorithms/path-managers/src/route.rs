@@ -340,11 +340,11 @@ impl Route {
     /// what is planned lower than their `min_height`, but for a landing, is planned again at that
     /// height: a stay there climbs. `hold`, `return` and `land` are done when the action changes to
     /// them; silent, as a path manager made again in the air is, `land` is done from the next
-    /// estimate, and `hold` and `return` change nothing. `fly` and `go_on` set off for
-    /// the mission from a hold, a return or a landing, and from a hold where the way on could not
-    /// be made, where they try again. `go_on` also goes on now from a stay of the mission, every
-    /// time settings arrive that say it, even when it was the action before. A new profile or new
-    /// limits apply to what is planned after them; the leg being flown goes on as it was.
+    /// estimate, and `hold` and `return` change nothing. `fly` and `go_on` set off for the mission
+    /// from a hold, a return or a landing, and from a hold where the way on could not be made,
+    /// where they try again. `go_on` also goes on now from a stay of the mission, every time
+    /// settings arrive that say it, even when it was the action before. A new profile or new limits
+    /// apply to what is planned after them; the leg being flown goes on as it was.
     pub fn set(&mut self, settings: RouteSettings) -> Result<(), String> {
         settings.check()?;
         let was = self.settings.action;
