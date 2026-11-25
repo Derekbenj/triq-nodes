@@ -7,12 +7,24 @@
 //! `Quadcopter::default()`. Each step every node hears the body's motion as its estimate, as
 //! `quadcopter_truth` wires them, and the wrench the cascade sends for it drives the body over
 //! the next step, as a body of the world acts on what it heard last.
+//!
+//! On its estimate (`fly_on_estimate`), as `quadcopter` wires it, the body's mount is read by the
+//! four sensors' plain structs, `Imu`, `Gnss`, `Barometer` and `Magnetometer`, which the
+//! estimator, `Roscopter`, hears as its node does, and the stack hears the estimate, when there
+//! is one, in the body's place.
+// Each flight uses some of it: those on the truth, `fly`, and those on the estimate,
+// `fly_on_estimate`.
+#![allow(dead_code)]
 use glam::{DMat3, DQuat, DVec3, EulerRot};
 use triq_algorithm_controllers::{Cascade, Follower, Following, Follows};
+use triq_algorithm_estimators::{Answer, Roscopter, RoscopterSettings};
 use triq_algorithm_path_managers::{Action, Route, RouteSettings};
 use triq_algorithm_path_planners::{Plan, PlannerSettings, WaypointSettings};
-use triq_message_types::{self as wire, ControlCommand, Navigation, Trajectory};
+use triq_algorithm_sensors::MagnetometerSettings;
+use triq_algorithm_sensors::{Barometer, BarometerSettings, Gnss, GnssSettings, Imu, ImuSettings, Magnetometer};
+use triq_message_types::{self as wire, ControlCommand, EstimatorStatus, Navigation, Trajectory};
 use triq_models::earth::GRAVITY;
+use triq_models::mount::{self, Mount};
 use triq_models::multirotor::{self, Command, State};
 use triq_models::{Actuation, Motion, rigid};
 use triq_stack_quadcopter::Quadcopter;
@@ -51,11 +63,38 @@ pub enum Fault {
 
 pub const FAULTS: [Fault; 5] = [Fault::Thrust, Fault::Torque(0), Fault::Torque(1), Fault::Torque(2), Fault::DownAsUp];
 
+/// How a quadcopter on its estimate is flown: by sensors of which seed, with the estimate's
+/// height forced off, and put together wrongly.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Sensing {
+    /// Every sensor's seed, which a group gives as 0.
+    pub seed: u64,
+    /// Metres the estimate's height is forced to be off, up: the receiver reads its altitude this
+    /// much high and has no slow error of its own in it, and the barometer's bias does not walk.
+    /// The estimator anchors its barometer at the receiver's altitude, so its height is off by
+    /// this, and stays so. None leaves the errors as the seed has them.
+    pub height_error: Option<f64>,
+    pub mutation: Option<Mutation>,
+}
+
+/// A way of putting a quadcopter on its estimate together wrongly that the flights must catch.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Mutation {
+    /// The stack hears the body's own state, as `quadcopter_truth`'s does.
+    HearsTheTruth,
+    /// The estimator has its own default origin, not its sensors'.
+    EstimatorsOrigin,
+    /// The estimator has its own default date, not its magnetometer's.
+    EstimatorsDate,
+    /// The path manager has the quadcopter's own heights, not raised by its margin.
+    ManagersHeights,
+}
+
 /// What a person tells a quadcopter, as the README's commands do.
 pub enum Told {
-    /// `triq set <runtime>/<name>.planner '{"waypoints": [...]}'`.
+    /// `triq change <runtime>/<name>.planner '{"waypoints": [...]}'`.
     Mission(Vec<WaypointSettings>),
-    /// `triq set <runtime>/<name>.manager '{"action": ...}'`.
+    /// `triq change <runtime>/<name>.manager '{"action": ...}'`.
     Action(Action),
 }
 
@@ -69,6 +108,28 @@ pub struct Moment {
     pub wrench: Option<wire::Wrench>,
     /// How fast each rotor turned, in radians a second.
     pub rotors: Vec<f64>,
+    /// What the stack heard as how the body moves, if it heard anything.
+    pub estimate: Option<wire::Motion>,
+    /// What the estimator said of itself, on an estimate.
+    pub status: Option<EstimatorStatus>,
+}
+
+impl Moment {
+    /// A step at which nothing was heard, and nothing sent.
+    fn quiet(time: f64, body: Motion) -> Self {
+        let rotors = Vec::new();
+        Self {
+            time,
+            body,
+            trajectory: None,
+            navigation: None,
+            command: None,
+            wrench: None,
+            rotors,
+            estimate: None,
+            status: None,
+        }
+    }
 }
 
 /// A flight: each of its moments, and when and how fast the body came down onto the ground.
@@ -122,6 +183,69 @@ pub fn fly(
     flight
 }
 
+/// Fly `quadcopter` on its estimate, as `quadcopter` puts it together, for `seconds` with the
+/// world and the IMU at `rate_hz`, its sensors as `sensing` says, each node hearing the others as
+/// `delivery` says, told what `told` says as the flight goes.
+///
+/// Every node has the settings the group gives it: the estimator's worked out from the sensors',
+/// and the manager's heights raised by the margin. The stack hears the estimate the estimator
+/// answers each IMU reading with, which is of the moment of the mounts it was read from, and
+/// before it has found itself hears nothing.
+pub fn fly_on_estimate(
+    quadcopter: &Quadcopter,
+    rate_hz: f64,
+    delivery: Delivery,
+    sensing: Sensing,
+    seconds: f64,
+    mut told: impl FnMut(&Flight, f64) -> Option<Told>,
+) -> Flight {
+    let dt = 1.0 / rate_hz;
+    // The IMU reads at the world's rate, as `offer` has it.
+    let mut flown = Quadcopter { imu: ImuSettings { hz: rate_hz, ..quadcopter.imu }, ..quadcopter.clone() };
+    let mut estimator = flown.estimator().expect("the quadcopter's sensors make an estimator");
+    flown.manager = flown.manager_on_estimate().expect("the quadcopter's sensors give a margin");
+    let defaults = RoscopterSettings::default();
+    match sensing.mutation {
+        Some(Mutation::EstimatorsOrigin) => estimator.origin = defaults.origin,
+        Some(Mutation::EstimatorsDate) => estimator.date = defaults.date,
+        Some(Mutation::ManagersHeights) => flown.manager = quadcopter.manager,
+        Some(Mutation::HearsTheTruth) | None => {}
+    }
+    let mut body = Body::standing(&flown, dt);
+    let mut sensed = Sensed::new(&flown, estimator, sensing);
+    let mut stack = Stack::new(&flown, delivery, None);
+    let mut flight = Flight { moments: Vec::new(), touchdowns: Vec::new(), refused: Vec::new() };
+    let steps = (seconds * rate_hz).round() as u64;
+    let second = rate_hz.round() as u64;
+    for step in 0..steps {
+        let time = step as f64 * dt;
+        match told(&flight, time) {
+            Some(Told::Mission(waypoints)) => stack.set_waypoints(waypoints),
+            Some(Told::Action(action)) => stack.act(action),
+            None => {}
+        }
+        if step % second == 0 {
+            stack.send_mission(&mut flight.refused);
+        }
+        let answer = sensed.read(&body.mounts(time), &mut flight.refused);
+        let status = answer.as_ref().map(|answer| answer.status);
+        let estimate = match sensing.mutation {
+            Some(Mutation::HearsTheTruth) => Some(body.estimate(time)),
+            _ => answer.and_then(|answer| answer.estimate),
+        };
+        let moment = match estimate {
+            Some(estimate) => stack.answer(&estimate, time, body.motion, &mut flight.refused),
+            None => Moment::quiet(time, body.motion),
+        };
+        let (wrench, rotors) = (moment.wrench, body.state.speeds.clone());
+        flight.moments.push(Moment { rotors, status, ..moment });
+        if let Some(speed) = body.step(wrench) {
+            flight.touchdowns.push((time + dt, speed));
+        }
+    }
+    flight
+}
+
 /// The reference multirotor, which starts still, with its rotors still, where its settings say:
 /// on the ground, if they put it lower than it rests there.
 struct Body {
@@ -138,6 +262,11 @@ struct Body {
     patience: u64,
     steps: u64,
     dt: f64,
+    /// Where its sensors sit: as a body of the world has them, one at its centre if its settings
+    /// give none.
+    places: Vec<Mount>,
+    /// How it moved at the start of its last step.
+    before: Motion,
 }
 
 impl Body {
@@ -166,7 +295,31 @@ impl Body {
             patience: ((settings.timeout / dt).round() as u64).max(1),
             steps: 0,
             dt,
+            places: if settings.mounts.is_empty() { vec![Mount::default()] } else { settings.mounts.clone() },
+            before: motion,
         }
+    }
+
+    /// How each of its mounts moves, at `time`, as a body of the world sends it: each place's
+    /// motion, with the body's rates the turn it made over its last step over the step's time,
+    /// and its spin-up the change of its rates over the step, both means over the step, as the
+    /// world's are.
+    fn mounts(&self, time: f64) -> wire::Mounts {
+        let turned = (self.before.attitude.inverse() * self.motion.attitude).to_scaled_axis();
+        let motion = Motion { rates: turned / self.dt, ..self.motion };
+        let spin_up = (self.motion.rates - self.before.rates) / self.dt;
+        let places = self.places.iter().map(|place| {
+            let Motion { position, velocity, attitude, rates, specific_force } = mount::at(place, &motion, spin_up);
+            wire::Motion {
+                time,
+                position: position.to_array(),
+                velocity: velocity.to_array(),
+                attitude: attitude.to_array(),
+                rates: rates.to_array(),
+                specific_force: specific_force.to_array(),
+            }
+        });
+        wire::Mounts::new(&places.collect::<Vec<_>>())
     }
 
     fn estimate(&self, time: f64) -> wire::Motion {
@@ -191,6 +344,7 @@ impl Body {
     /// less than its weight. A box that comes down tilted is put flat at once, where rapier would
     /// tip it onto its face over a few steps.
     fn step(&mut self, wrench: Option<wire::Wrench>) -> Option<f64> {
+        self.before = self.motion;
         if let Some(wrench) = wrench {
             self.heard = Some((wrench, self.steps));
         }
@@ -236,6 +390,8 @@ impl Body {
 /// what they are told.
 struct Stack {
     planner: Plan,
+    /// The manager's settings, as it was last given them.
+    manager: RouteSettings,
     route: Route,
     follower: Following<Follower>,
     cascade: Following<Cascade>,
@@ -251,6 +407,7 @@ impl Stack {
         let (follower, cascade) = (&quadcopter.follower, &quadcopter.cascade);
         Self {
             planner: Plan::new(&quadcopter.planner).expect("the group's planner settings are a plan"),
+            manager: quadcopter.manager,
             route: Route::new(quadcopter.manager).expect("the group's manager settings are a route"),
             follower: Following::new(
                 Follower::new(follower.clone()).expect("the group's follower settings are a follower"),
@@ -266,16 +423,17 @@ impl Stack {
         }
     }
 
-    /// New waypoints for the planner: the whole of its settings, as `triq set` gives them.
+    /// New waypoints for the planner, as `triq change` gives them: its one other setting, that the
+    /// mission does not repeat, the group's, stays.
     fn set_waypoints(&mut self, waypoints: Vec<WaypointSettings>) {
         let settings = PlannerSettings { waypoints, ..PlannerSettings::default() };
         self.planner.set(&settings).expect("the waypoints told are a mission");
     }
 
-    /// A new action for the manager: the whole of its settings, as `triq set` gives them, so
-    /// that every other setting is its default again.
+    /// A new action for the manager, as `triq change` gives it: every other setting stays.
     fn act(&mut self, action: Action) {
-        self.route.set(RouteSettings { action, ..RouteSettings::default() }).expect("the action can be done");
+        self.manager.action = action;
+        self.route.set(self.manager).expect("the action can be done");
     }
 
     /// The planner's mission, as its node sends it, to the manager.
@@ -310,7 +468,8 @@ impl Stack {
         }
         let wrench = answered("cascade", &mut self.cascade, estimate, refused);
         let wrench = wrench.map(|wrench| self.fault.map_or(wrench, |fault| fault.on_wrench(wrench)));
-        Moment { time, body, trajectory, navigation, command, wrench, rotors: Vec::new() }
+        let (rotors, estimate) = (Vec::new(), Some(*estimate));
+        Moment { time, body, trajectory, navigation, command, wrench, rotors, estimate, status: None }
     }
 }
 
@@ -349,4 +508,77 @@ fn answered<A: Follows>(
         said.push(format!("{name}: {problem}"));
         None
     })
+}
+
+/// A body's sensors, on its mount at its centre, and the estimator that hears them.
+struct Sensed {
+    imu: Imu,
+    gnss: Gnss,
+    barometer: Barometer,
+    magnetometer: Magnetometer,
+    estimator: Roscopter,
+    /// Metres the receiver's altitude is forced high, if it is.
+    altitude_error: Option<f64>,
+}
+
+impl Sensed {
+    /// The sensors `quadcopter` has, of the seed and heights `sensing` says, and an estimator of
+    /// `estimator`'s settings.
+    fn new(quadcopter: &Quadcopter, estimator: RoscopterSettings, sensing: Sensing) -> Self {
+        let seed = sensing.seed;
+        let mut gnss = GnssSettings { seed, ..quadcopter.gnss };
+        let mut barometer = BarometerSettings { seed, ..quadcopter.barometer };
+        if sensing.height_error.is_some() {
+            (gnss.vertical_sigma, barometer.bias_walk) = (0.0, 0.0);
+        }
+        let magnetometer = MagnetometerSettings { seed, ..quadcopter.magnetometer };
+        Self {
+            imu: Imu::new(ImuSettings { seed, ..quadcopter.imu }).expect("the IMU's settings are an IMU"),
+            gnss: Gnss::new(gnss).expect("the receiver's settings are a receiver"),
+            barometer: Barometer::new(barometer).expect("the barometer's settings are a barometer"),
+            magnetometer: Magnetometer::new(magnetometer).expect("the magnetometer's settings are a magnetometer"),
+            estimator: Roscopter::new(estimator).expect("the estimator's settings are an estimator"),
+            altitude_error: sensing.height_error,
+        }
+    }
+
+    /// What each sensor reads of `mounts`, heard by the estimator as its node hears them: every
+    /// IMU reading first, then the others, and then it steps to the IMU's. Its answer, if an IMU
+    /// reading was due; what a sensor refused and what the estimator said goes in `said`.
+    fn read(&mut self, mounts: &wire::Mounts, said: &mut Vec<String>) -> Option<Answer> {
+        let mut refused = |sensor: &str, problem: String| said.push(format!("{sensor}: {problem}"));
+        let imu = self.imu.read(mounts).unwrap_or_else(|problem| {
+            refused("imu", problem);
+            None
+        });
+        if let Some(imu) = &imu {
+            self.estimator.heard(imu);
+        }
+        for mut fix in self.gnss.read(mounts).unwrap_or_else(|problem| {
+            refused("gnss", problem);
+            Vec::new()
+        }) {
+            fix.altitude += self.altitude_error.unwrap_or(0.0);
+            self.estimator.gnss(&fix);
+        }
+        match self.barometer.read(mounts) {
+            Ok(pressure) => pressure.iter().for_each(|pressure| self.estimator.barometer(pressure)),
+            Err(problem) => refused("baro", problem),
+        }
+        match self.magnetometer.read(mounts) {
+            Ok(field) => field.iter().for_each(|field| self.estimator.magnetometer(field)),
+            Err(problem) => refused("mag", problem),
+        }
+        match self.estimator.step(&imu?) {
+            Ok(answer) => {
+                let notes = answer.iter().flat_map(|answer| &answer.notes);
+                said.extend(notes.map(|note| format!("estimator: {note}")));
+                answer
+            }
+            Err(problem) => {
+                said.push(format!("estimator: {problem}"));
+                None
+            }
+        }
+    }
 }
