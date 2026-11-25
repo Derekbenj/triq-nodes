@@ -402,15 +402,67 @@ fn once_landed() {
 
 #[test]
 fn before_it_was_told_to_fly() {
-    // Told to hold from the start, it keeps the mission it hears and waits, silent.
+    // Told to hold from the start, it keeps the mission it hears and waits, silent; told to return,
+    // it goes on waiting. Told to land, it lands from where the estimate is, on the ground: a
+    // landing that ends at once, and harms nothing.
     let waiting = || Flight::new(Action::Hold).run_to(1.0);
     assert!(waiting().log.iter().all(Option::is_none));
-    for action in [Action::Return, Action::Land] {
-        assert!(waiting().tell(action).run_to(5.0).log.iter().all(Option::is_none), "{action:?}");
-    }
+    assert!(waiting().tell(Action::Return).run_to(5.0).log.iter().all(Option::is_none));
+    let landing = waiting().tell(Action::Land).next();
+    assert_eq!((landing.now(), landing.position()), (LANDING, [0.0; 3]));
+    lands(waiting().tell(Action::Land), 10.0);
     let on = waiting().tell(Action::Fly).next();
     assert_eq!(on.now(), TAKING_OFF);
     same_as(waiting, Action::GoOn, Action::Fly, 10.0);
+}
+
+/// 5 m up, 3 m north and 1 m east, going north at 0.5 m/s.
+fn hovering(time: f64) -> Motion {
+    Motion { time, position: [3.0, 1.0, -5.0], velocity: [0.5, 0.0, 0.0], ..Motion::ORIGIN }
+}
+
+#[test]
+fn a_path_manager_made_again_in_the_air_lands_when_its_action_changes_to_land() {
+    // Made again while its vehicle flies, with hold in its settings, or fly and no mission, it is
+    // silent, as before its first mission, and told to return it stays so. Told to land, a change,
+    // it lands from where the estimate is, at the next estimate: braking from the estimate's
+    // 0.5 m/s north, a cubic brake at 10 m/s² goes on 0.75·0.5²/10 = 1.875 cm, and then it comes
+    // straight down to half a metre under the ground, and has landed there.
+    for made in [Action::Hold, Action::Fly] {
+        let mut route = Route::new(RouteSettings { action: made, ..settings() }).unwrap();
+        for n in 0..16 {
+            assert_eq!(route.step(&hovering(f64::from(n) * DT)), Ok(None), "{made:?}");
+        }
+        route.set(RouteSettings { action: Action::Return, ..settings() }).unwrap();
+        assert_eq!(route.step(&hovering(1.0)), Ok(None), "{made:?}");
+        route.set(RouteSettings { action: Action::Land, ..settings() }).unwrap();
+        let (trajectory, navigation) = route.step(&hovering(1.0625)).unwrap().expect("it lands");
+        assert_eq!(navigation, Navigation { time: 1.0625, phase: phases::LANDING, waypoint: -1 }, "{made:?}");
+        assert_eq!((trajectory.position, trajectory.velocity), ([3.0, 1.0, -5.0], [0.5, 0.0, 0.0]));
+        let mut vehicle =
+            Motion { time: 1.0625, position: trajectory.position, velocity: trajectory.velocity, ..Motion::ORIGIN };
+        let mut landed = None;
+        for n in 18..800 {
+            vehicle.time = f64::from(n) * DT;
+            let (trajectory, navigation) = route.step(&vehicle).unwrap().expect("it sends");
+            (vehicle.position, vehicle.velocity) = (trajectory.position, trajectory.velocity);
+            if navigation.phase == phases::LANDED {
+                landed.get_or_insert(trajectory);
+            }
+        }
+        let landed = landed.expect("it landed");
+        assert!((landed.position[0] - 3.01875).abs() < 1e-12 && landed.position[1..] == [1.0, 0.5], "{landed:?}");
+    }
+    // Made with land in its settings, it is silent; told land again, unchanged, it stays so; told to
+    // hold and then to land, it lands.
+    let mut route = Route::new(RouteSettings { action: Action::Land, ..settings() }).unwrap();
+    assert_eq!(route.step(&hovering(0.0)), Ok(None));
+    route.set(RouteSettings { action: Action::Land, ..settings() }).unwrap();
+    assert_eq!(route.step(&hovering(0.0625)), Ok(None));
+    route.set(RouteSettings { action: Action::Hold, ..settings() }).unwrap();
+    assert_eq!(route.step(&hovering(0.125)), Ok(None));
+    route.set(RouteSettings { action: Action::Land, ..settings() }).unwrap();
+    assert_eq!(route.step(&hovering(0.1875)).unwrap().map(|(_, navigation)| navigation.phase), Some(phases::LANDING));
 }
 
 #[test]
