@@ -15,9 +15,9 @@
 //! trajectory it sent, at that trajectory's time.
 //!
 //! The ground is not a place to hold: it holds and flies no lower than `min_height` above the
-//! ground. A mission with a waypoint lower is refused, and so are settings that would put one of
-//! the mission's waypoints lower; a hold or a return from lower climbs there first. Landing is the
-//! one way down.
+//! ground. A mission with a waypoint lower is refused when it is heard; whatever a leg or a stay
+//! is planned for lower, as under settings that came after the mission, is planned at that
+//! height, and so a hold or a return from lower climbs there first. Landing is the one way down.
 mod node;
 
 pub use node::{ManagerNode, ManagerPorts};
@@ -111,10 +111,10 @@ impl Default for RouteSettings {
             landing_depth: 0.5,
             settle_speed: 0.1,
             settle_seconds: 1.0,
-            // Chosen here, as neither reference has one: the reference quad's centre rests 0.1 m
-            // up, and its rotors, 0.19 m in radius, gain less than 1% of thrust from the ground at
-            // half a metre (Cheeseman and Bennett, 1/(1 − (R/4z)²)), so a hold there is a hold in
-            // free air, 0.4 m clear of resting, four times 0.1 m of noise in a height.
+            // Chosen here, as neither reference has one, for clearance: the reference quad's centre
+            // rests 0.1 m up, so half a metre is 0.4 m clear of resting, four times the tenth of a
+            // metre of noise an estimate of height has. The ground's effect on its rotors there is
+            // under 1% of their thrust, as it would be lower too.
             min_height: 0.5,
         }
     }
@@ -271,10 +271,12 @@ enum Step {
     Staying { at: Pose, since: f64 },
 }
 
-/// What follows a step that ends: a stay where its leg ended, or a waypoint, from a stay.
+/// What follows a step that ends: a stay where its leg ended, a waypoint, from a stay, or the way
+/// home from where a return from low climbed to.
 enum Next {
     Stay(Pose),
     Waypoint { number: usize, from: Pose },
+    Home { from: Pose },
 }
 
 /// How an estimate's time stands to the last's.
@@ -304,9 +306,10 @@ impl Route {
         }
     }
 
-    /// New settings, checked, which replace all of the old: if refused, nothing changes. Settings
-    /// that would put a waypoint of the mission it has lower than their `min_height` are refused.
-    /// Then what it is told is done, from the last trajectory sent and at its time. `hold`,
+    /// New settings, checked as settings, alone, which replace all of the old: if refused, nothing
+    /// changes. Then what it is told is done, from the last trajectory sent and at its time, and
+    /// what is planned lower than their `min_height`, but for a landing, is planned again at that
+    /// height: a stay there climbs. `hold`,
     /// `return` and `land` are done when the action changes to them. `fly` and `go_on` set off for
     /// the mission from a hold, a return or a landing, and from a hold where the way on could not
     /// be made, where they try again. `go_on` also goes on now from a stay of the mission, every
@@ -314,14 +317,24 @@ impl Route {
     /// limits apply to what is planned after them; the leg being flown goes on as it was.
     pub fn set(&mut self, settings: RouteSettings) -> Result<(), String> {
         settings.check()?;
-        high_enough(&self.mission.waypoints, &settings)
-            .map_err(|refusal| format!("for the mission it has, {refusal}"))?;
         let was = self.settings.action;
         let mut next = self.clone();
         next.settings = settings;
-        next.act(was).map_err(|error| format!("{:?} cannot be done from where it is: {error}", settings.action))?;
+        let cannot = |error: Error| format!("{:?} cannot be done from where it is: {error}", settings.action);
+        next.act(was).map_err(cannot)?;
+        next.lift().map_err(cannot)?;
         *self = next;
         Ok(())
+    }
+
+    /// The first waypoint of the mission it is told to fly that is lower than `min_height` above
+    /// the ground, as settings that came after the mission may make one; it flies it at that
+    /// height. None while it is told to hold, return or land.
+    pub fn low(&self) -> Option<Refusal> {
+        if !self.settings.action.flies() {
+            return None;
+        }
+        high_enough(&self.mission.waypoints, &self.settings).err()
     }
 
     /// A mission heard. One that cannot be flown is refused and changes nothing: a waypoint lower
@@ -507,14 +520,34 @@ impl Route {
         Ok(())
     }
 
-    /// Where a leg to `goal` from `start` ends, and the limits it keeps. No hold is lower than
-    /// `min_height`: from lower, a hold climbs there straight up, as a takeoff does, and a return
-    /// goes home at that height.
+    /// Plans again at `min_height` what is planned lower: where the leg being flown ends, or the
+    /// stay, unless it is a landing's. The settings are those of the moment.
+    fn lift(&mut self) -> Result<(), Error> {
+        let (Some(doing), Some(from)) = (&self.doing, self.sent) else { return Ok(()) };
+        let planned = match &doing.step {
+            Step::Going { leg, .. } => leg.finish(),
+            Step::Staying { at, .. } => *at,
+        };
+        let goal = doing.goal;
+        if goal == Goal::Ground || planned.position[2] <= self.least() {
+            return Ok(());
+        }
+        self.head_for(goal, &from, from.time)
+    }
+
+    /// The down of `min_height` above the ground: it holds and flies no lower.
+    fn least(&self) -> f64 {
+        self.settings.ground - self.settings.min_height
+    }
+
+    /// Where a leg to `goal` from `start` ends, and the limits it keeps. Nothing but a landing ends
+    /// lower than `min_height`: from lower, a hold climbs there straight up, as a takeoff does, and
+    /// so does a return, before it goes home at that height.
     fn target(&self, goal: Goal, start: Pose) -> (Pose, Limits) {
         let RouteSettings { limits, ground, .. } = self.settings;
         let [north, east, down] = start.position;
         let slower = |speed: f64| Limits { max_speed: limits.max_speed.min(speed), ..limits };
-        let held = down.min(ground - self.settings.min_height);
+        let climbed = Pose { position: [north, east, down.min(self.least())], ..start };
         match goal {
             Goal::Takeoff => {
                 let height = ground - self.settings.takeoff_height;
@@ -525,12 +558,11 @@ impl Route {
                 Some(waypoint) => self.toward(waypoint),
                 None => (start, limits),
             },
-            Goal::Here | Goal::Stuck(_) => {
-                (Pose { position: [north, east, held], ..start }, slower(self.settings.takeoff_speed))
-            }
+            Goal::Here | Goal::Stuck(_) => (climbed, slower(self.settings.takeoff_speed)),
+            Goal::Home if down > self.least() => (climbed, slower(self.settings.takeoff_speed)),
             Goal::Home => {
                 let [north, east, _] = self.home.position;
-                (Pose { position: [north, east, held], yaw: self.home.yaw }, limits)
+                (Pose { position: [north, east, down], yaw: self.home.yaw }, limits)
             }
             Goal::Ground => {
                 let below = ground + self.settings.landing_depth;
@@ -539,10 +571,12 @@ impl Route {
         }
     }
 
-    /// Where a leg to `waypoint` ends, and the limits it keeps: no faster than its speed.
+    /// Where a leg to `waypoint` ends, and the limits it keeps: no faster than its speed, and no
+    /// lower than `min_height`, which a mission heard is not, but may be under later settings.
     fn toward(&self, waypoint: &Waypoint) -> (Pose, Limits) {
         let limits = Limits { max_speed: self.settings.limits.max_speed.min(waypoint.speed), ..self.settings.limits };
-        (Pose { position: waypoint.position, yaw: waypoint.yaw }, limits)
+        let [north, east, down] = waypoint.position;
+        (Pose { position: [north, east, down.min(self.least())], yaw: waypoint.yaw }, limits)
     }
 
     /// Why `heard` cannot be flown as the route would fly it now, if it cannot: a leg from one
@@ -579,15 +613,27 @@ impl Route {
                 }
                 Next::Waypoint { number, from } => {
                     self.waypoint = number;
-                    if let Err(error) = self.head_for(Goal::Waypoint, &from.at_rest(), end) {
-                        if let Some(doing) = &mut self.doing {
-                            doing.goal = Goal::Stuck(error);
-                        }
+                    if !self.hand_over(Goal::Waypoint, from, end) {
+                        return;
+                    }
+                }
+                Next::Home { from } => {
+                    if !self.hand_over(Goal::Home, from, end) {
                         return;
                     }
                 }
             }
         }
+    }
+
+    /// Heads from `from`, at rest, for `goal`, from `end`: whether it could. If it cannot, it holds
+    /// where it is, stuck.
+    fn hand_over(&mut self, goal: Goal, from: Pose, end: f64) -> bool {
+        let Err(error) = self.head_for(goal, &from.at_rest(), end) else { return true };
+        if let Some(doing) = &mut self.doing {
+            doing.goal = Goal::Stuck(error);
+        }
+        false
     }
 
     /// When the step it is on ends, and what follows it; none for a stay that lasts until it is
@@ -597,7 +643,10 @@ impl Route {
         let doing = self.doing.as_ref()?;
         match &doing.step {
             Step::Going { brake, leg, began, .. } => {
-                Some((began + brake.duration() + leg.duration(), Next::Stay(leg.finish())))
+                let (end, at) = (began + brake.duration() + leg.duration(), leg.finish());
+                // A return from low has climbed, and goes home now.
+                let climbed = doing.goal == Goal::Home && at.position[..2] != self.home.position[..2];
+                Some((end, if climbed { Next::Home { from: at } } else { Next::Stay(at) }))
             }
             Step::Staying { at, since } => {
                 let (hold, number) = match doing.goal {
