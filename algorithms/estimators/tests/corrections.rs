@@ -1,9 +1,10 @@
 //! Each sensor's correction, from its message to the filter corrected, worked by hand where the
 //! states it moves are independent of the rest.
+use nalgebra::Vector3;
 use triq_algorithm_estimators::corrections::{self, SensorNoise};
 use triq_algorithm_estimators::filter::Filter;
 use triq_algorithm_estimators::measurements::PressureAnchor;
-use triq_algorithm_estimators::model::{Covariance, GYRO_BIAS, PITCH, ROLL, State, VELOCITY, YAW};
+use triq_algorithm_estimators::model::{Covariance, GYRO_BIAS, PITCH, ROLL, State, VELOCITY, YAW, rotation};
 use triq_message_types::{Gnss, Magnetometer, fixes};
 use triq_models::earth::{self, Origin};
 
@@ -32,6 +33,11 @@ fn field_facing(heading: f64) -> Magnetometer {
     Magnetometer { time: 0.0, field: [20e-6 * heading.cos(), -20e-6 * heading.sin(), 45e-6] }
 }
 
+/// The earth's field those are of, north, east and down: 20 µT north and 45 µT down.
+fn earths() -> Vector3<f64> {
+    Vector3::new(20e-6, 0.0, 45e-6)
+}
+
 #[test]
 fn a_heading_corrects_the_yaw_by_its_own_noise_and_the_fields() {
     // Facing 0.05 rad east of where the filter has it, unsure of its yaw by P = 0.01 rad². The
@@ -42,13 +48,38 @@ fn a_heading_corrects_the_yaw_by_its_own_noise_and_the_fields() {
     for (magnetometer, variance) in [(0.0, heading * heading), (0.2e-6, 1e-4 + heading * heading)] {
         let mut filter = facing_north(yaw);
         let noise = SensorNoise { magnetometer, ..noise() };
-        corrections::heading(&mut filter, &field_facing(0.05), 0.0, &noise).unwrap();
+        corrections::heading(&mut filter, &field_facing(0.05), &earths(), 0.0, &noise).unwrap();
         let gain = yaw / (yaw + variance);
         let (state, covariance) = (filter.state(), filter.covariance());
         assert!((state[YAW] - 0.05 * gain).abs() < 1e-9, "{magnetometer}: {}", state[YAW]);
         assert!((covariance[(YAW, YAW)] / (yaw * variance / (yaw + variance)) - 1.0).abs() < 1e-6, "{covariance}");
         assert_eq!(state[GYRO_BIAS + 2], 0.0);
     }
+}
+
+#[test]
+fn a_headings_correction_leaves_the_same_covariance_whatever_its_noise() {
+    // Rolled 0.2 rad and unsure of its roll and pitch by 0.01 rad² each, as a filter that counts
+    // the accelerometer's bias may be, a heading's covariance after is the same for the field read
+    // exactly and for one 1 µT off on each axis: how sure a reading makes the filter depends on
+    // the filter and on the reading's noise, not on what this one read. Its slope in the tilt
+    // taken where a noisy reading puts the field would move the gain with the noise, and push the
+    // yaw and the bias about down by the gain's change times the noise, a little every reading.
+    let mut covariance = Covariance::identity() * 1e-12;
+    (covariance[(ROLL, ROLL)], covariance[(PITCH, PITCH)], covariance[(YAW, YAW)]) = (0.01, 0.01, 0.01);
+    let mut state = State::zeros();
+    state[ROLL] = 0.2;
+    let tilted = Filter::new(state, covariance).unwrap();
+    let body = rotation(&Vector3::new(0.2, 0.0, 0.0)).transpose() * earths();
+    let noise = SensorNoise { magnetometer: 1e-6, ..noise() };
+    let after = |field: Vector3<f64>| {
+        let mut filter = tilted.clone();
+        let reading = Magnetometer { time: 0.0, field: field.into() };
+        corrections::heading(&mut filter, &reading, &earths(), 0.0, &noise).unwrap();
+        *filter.covariance()
+    };
+    let (exact, noisy) = (after(body), after(body + Vector3::new(1e-6, 1e-6, 1e-6)));
+    assert!((exact - noisy).amax() < 1e-15, "{}", (exact - noisy).amax());
 }
 
 #[test]
@@ -127,7 +158,7 @@ fn a_heading_taken_for_the_truth_has_one_headings_noise_and_goes_with_the_tilt_a
     (covariance[(ROLL, ROLL)], covariance[(PITCH, PITCH)], covariance[(YAW, YAW)]) = (0.01, 0.01, 0.5);
     let mut filter = Filter::new(State::zeros(), covariance).unwrap();
     let noise = SensorNoise { magnetometer: 0.2e-6, ..noise() };
-    corrections::take_heading(&mut filter, &field_facing(0.0), 0.0, &noise).unwrap();
+    corrections::take_heading(&mut filter, &field_facing(0.0), &earths(), 0.0, &noise).unwrap();
     let covariance = filter.covariance();
     let own = 0.01f64.powi(2) + 0.0035f64.powi(2);
     let yaw = covariance[(YAW, YAW)];

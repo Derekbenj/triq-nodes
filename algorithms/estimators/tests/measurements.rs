@@ -148,12 +148,32 @@ fn the_heading_jacobian_is_the_derivative_of_yaw_less_the_compass_in_the_state()
         // A reading of a body turned a little from the state, so that the two disagree.
         let truth = Vector3::from(random.three(-0.2, 0.2)) + x.fixed_rows::<3>(6);
         let body = rotation(&truth).transpose() * field;
-        let analytic = measurements::heading(&x, &body, declination).unwrap().jacobian;
+        let analytic = measurements::heading(&x, &body, &body, declination).unwrap().jacobian;
         let numeric = numerical(x, |x| {
             let heading = measurements::compass(&body, x[6], x[7], declination).unwrap();
             SVector::<f64, 1>::new(wrapped(x[8] - heading))
         });
         assert!((analytic - numeric).amax() < 1e-6, "at {x}:\n{analytic}\n{numeric}");
+    }
+}
+
+#[test]
+fn the_headings_slopes_are_at_the_field_the_filter_expects_and_its_value_at_the_field_read() {
+    // A field read with noise gives the heading it gives; but its slopes in the tilt and in the
+    // field are worked out at the field the filter expects, so that they do not move with the
+    // reading's noise: a gain that moved with it would push the state by its mean, every reading.
+    let field = earths_field();
+    let declination = field.y.atan2(field.x);
+    let mut random = Uniform(6);
+    for _ in 0..200 {
+        let x = random.state();
+        let expected = rotation(&x.fixed_rows::<3>(6).into_owned()).transpose() * field;
+        let read = expected + Vector3::from(random.three(-1e-6, 1e-6));
+        let heading = measurements::heading(&x, &read, &expected, declination).unwrap();
+        let exactly = measurements::heading(&x, &expected, &expected, declination).unwrap();
+        assert_eq!((heading.jacobian, heading.field_sensitivity), (exactly.jacobian, exactly.field_sensitivity));
+        let compass = measurements::compass(&read, x[6], x[7], declination).unwrap();
+        assert_eq!(heading.heading, compass);
     }
 }
 
@@ -171,7 +191,7 @@ fn the_headings_sensitivity_to_the_field_is_one_over_the_level_field_at_any_tilt
         let angles = Vector3::from(random.angles());
         let body = rotation(&angles).transpose() * field;
         let x = state([0.0; 3], [0.0; 3], angles.into());
-        let sensitivity = measurements::heading(&x, &body, declination).unwrap().field_sensitivity;
+        let sensitivity = measurements::heading(&x, &body, &body, declination).unwrap().field_sensitivity;
         assert!((sensitivity * level - 1.0).abs() < 1e-9, "{sensitivity} against {}", 1.0 / level);
         let step = 1e-12;
         let slope = Vector3::from_fn(|axis, _| {
@@ -189,8 +209,9 @@ fn the_headings_sensitivity_to_the_field_is_one_over_the_level_field_at_any_tilt
 #[test]
 fn a_field_with_nothing_level_gives_no_heading() {
     let level = state([0.0; 3], [0.0; 3], [0.0; 3]);
-    assert!(measurements::heading(&level, &Vector3::new(0.0, 0.0, 5e-5), 0.0).is_err());
-    assert!(measurements::heading(&level, &Vector3::zeros(), 0.0).is_err());
+    let down = Vector3::new(0.0, 0.0, 5e-5);
+    assert!(measurements::heading(&level, &down, &down, 0.0).is_err());
+    assert!(measurements::heading(&level, &Vector3::zeros(), &Vector3::zeros(), 0.0).is_err());
     assert!(measurements::compass(&Vector3::new(0.0, 0.0, 5e-5), 0.0, 0.0, 0.0).is_err());
     // Pitched up 90° less a hair, a field along the body's front is all but straight down.
     let field = rotation(&Vector3::new(0.0, FRAC_PI_2 - 1e-9, 0.0)).transpose() * Vector3::new(0.0, 0.0, 5e-5);

@@ -111,12 +111,12 @@ fn readings_of_one_time_are_put_in_the_field_first_and_the_fix_after() {
         ImuReading { specific_force: Vector3::from(imu.acceleration), rates: Vector3::from(imu.angular_rate) };
     let noise = settings.process(run.estimator.anchor().unwrap().slope);
     twin.predict(&reading, 3.0 - run.time(1199), &noise).unwrap();
-    let (noise, declination) = (settings.sensors(), settings.declination().unwrap());
+    let (noise, declination, earths) = (settings.sensors(), settings.declination().unwrap(), settings.field().unwrap());
     let mut other = twin.clone();
-    corrections::heading(&mut twin, &field, declination, &noise).unwrap();
+    corrections::heading(&mut twin, &field, &earths, declination, &noise).unwrap();
     corrections::gnss(&mut twin, &fix, &settings.origin, &noise).unwrap();
     corrections::gnss(&mut other, &fix, &settings.origin, &noise).unwrap();
-    corrections::heading(&mut other, &field, declination, &noise).unwrap();
+    corrections::heading(&mut other, &field, &earths, declination, &noise).unwrap();
     let filter = run.estimator.filter().unwrap();
     assert_eq!((filter.state(), filter.covariance()), (twin.state(), twin.covariance()));
     // Apart by 6e-5 in the state: far more than rounding.
