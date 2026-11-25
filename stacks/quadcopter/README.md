@@ -334,7 +334,7 @@ forced to each end of ±M (`tests/flights.rs`):
 
 | What | Bound, and why | Flown |
 | --- | --- | --- |
-| the estimate from its reference, once it has taken off | 0.55 m: the stack's own tracking along a leg of 10 m, 0.21 m or less by the linear system below, and three deviations of what the estimate's wander leaves, 3 × 0.112 m | 0.371 m; 0.402 m told to return, hold and go on |
+| the estimate from its reference, from the moment its takeoff begins | 0.55 m: the stack's own tracking along a leg of 10 m, 0.21 m or less by the linear system below, and three deviations of what the estimate's wander leaves, 3 × 0.112 m | 0.371 m; 0.402 m told to return, hold and go on |
 | the same on the truth, in the same loop, the stack hearing the body | | 0.147 m |
 | the estimate from where it stays, at the end of each stay | 0.4 m: three deviations of the wander, and 5 cm | 0.207 m; 0.246 m |
 | the truth from its reference, over the whole flight | 13.7 m: 0.55 m, and three deviations of the receiver's slow error north and east and M down, √(2·(3 × 1.5575)² + 11.32²) = 13.11 m | 11.44 m on the seeds, on the one anchored 3.7 deviations off; 11.54 m forced |
@@ -359,13 +359,15 @@ is asked, with none clipped, and it tilts less than 25° (`within_limits`).
 **Taking off on an estimate.** The manager takes off from where the estimate is when it first hears
 one, and the reference climbs from there, slowly at first, as a quintic leg does. Meanwhile the
 estimate wanders, its height by the barometer's walk, 0.25 m in 5 s on sixty-four seeds, while the
-ground holds the body where it is. Where the estimate climbs faster than the reference, the stack
-asks for less lift than the weight, and the vehicle stands on the ground: on sixteen seeds it stood
-up to 13.3 s after its takeoff began, its estimate up to 0.60 m from its reference meanwhile.
-The follower's loops learn what it cannot do while it stands: on sixty-four seeds, one, which stood
-11 s, asked for 4.6° of tilt and 44 N while the ground held it, and lifted off sideways at 0.5 m/s,
-its estimate 1.0 m from its reference. On the truth nothing wanders, and it lifts off at once. So the
-bounds above hold from its first leg on. It stands (below, "What was checked").
+ground holds the body where it is. So while the vehicle has not moved, the path manager keeps its
+takeoff over where the estimate has it, and no lower (`algorithms/path-managers`' README): the
+vehicle is asked to rise as the leg rises, from wherever its estimate has wandered to. On sixteen
+seeds and at both ends of the height's error it stands 0.2 to 1.4 s after its takeoff begins, its
+estimate within 0.31 m of its reference as it takes off; `tests/flights.rs` holds it to 2 s, and
+to the flight's 0.55 m from the moment the takeoff begins. Measured from where the estimate had
+been when the takeoff began, it stood up to 13.3 s, its estimate 0.60 m from its reference, and
+on one seed of sixty-four its loops, having learned what the ground stopped them doing, lifted it
+off sideways at 0.5 m/s.
 
 Told to return 1.5 s into the leg to the second corner, to hold 3.5 s into its return, and to go on
 8 s into that hold, it does so within the same bounds, each place nearer home than the last, and from
@@ -388,7 +390,7 @@ height's error forced to each end of ±M (`tests/flights.rs`):
 | --- | --- | --- | --- | --- |
 | how fast it touches down | 0.62 m/s: the leg's 0.4 m/s at most, and three deviations of how fast the truth moves up and down as it holds its wandering estimate, 0.075 m/s measured in a hold | 0.13 m/s | 0.14 m/s | 0.28 to 0.54 m/s |
 | on the ground with its rotors turning, before `LANDED` | from a second to half its leg and a second, 56.4 s | 41.9 s | 1.0 s | 1.0 to 33.1 s |
-| what it asks of its rotors there | less than its weight, 34.3 N | 22.3 N on the whole, and no less than the cascade's least, 21.13 N | 30.3 N on the whole | 21.1 to 31.4 N |
+| what it asks of its rotors there | less than its weight, 34.3 N | 23.2 N on the whole, and no less than the cascade's least, 21.13 N | 30.5 N on the whole | 21.1 to 31.4 N |
 | `LANDED` | only with the body still on the ground | so | so | so |
 | the follower letting go | within a second of `LANDED` | at `LANDED` | 0.65 s after | at `LANDED`, or within a step |
 
@@ -515,11 +517,10 @@ What was found on its estimate, and how it stands:
   world's origin is go: the group raises the manager's heights by the margin (above, "Its
   heights"). A mission lower than 11.82 m is refused. It flies a mission up to 11.32 m higher or
   lower than asked, as its estimate is off.
-- Taking off on an estimate, the vehicle may stand on the ground for seconds after its takeoff
-  begins while its estimate wanders, and the follower's loops learn meanwhile what the ground stops
-  them doing (above, "Taking off on an estimate"): on sixty-four seeds it lifted off once sideways
-  at 0.5 m/s, its estimate 1.0 m from its reference. The follower has no notion of the ground under
-  a takeoff. It stands.
+- Taking off on an estimate, the vehicle stood on the ground for up to 13 s after its takeoff
+  began while its estimate wandered, and once lifted off sideways (above, "Taking off on an
+  estimate"). Resolved in the path manager: while the vehicle has not moved, its takeoff is over
+  where the estimate has it, and no lower.
 - A `date` wrong by the magnetic model's whole five years turns the estimator's heading by 7.6 mrad
   at the default origin (3.8 mrad for two and a half years at the place the elsewhere flight
   flies), less than its own error of yaw, 20 mrad at most standing: no flight here catches it, and

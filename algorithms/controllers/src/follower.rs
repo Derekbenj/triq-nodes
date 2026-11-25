@@ -42,7 +42,8 @@ pub struct FollowerSettings {
     /// From the heading to how fast it is to turn: rad/s per rad, damped by the error in that
     /// rate, per rad/s.
     pub yaw: PidGains,
-    /// Metres: the most below the body that the down loop is asked to go to.
+    /// Metres: the most below the body that the down loop is asked to go to. A target further
+    /// below is come down to at kp·`descent_window`/kd, faster than it moves by no more than that.
     pub descent_window: f64,
     /// The least of the thrust that is asked for upward, in g: more than 0, and no more than 1.
     pub min_lift: f64,
@@ -73,7 +74,12 @@ impl Default for FollowerSettings {
             position: position::defaults(),
             // Held to the cascade's 60°/s of yaw rate.
             yaw: PidGains { kp: 2.0, ki: 0.0, kd: 1.0, tau: 0.05, min: Some(-most), max: Some(most) },
-            descent_window: 3.0,
+            // Half a metre: a target far below is come down to no faster than 4·0.5/3.5 = 0.57 m/s
+            // more than it moves. Nothing here knows where the ground is, and a target is far below
+            // when the path has run on without the vehicle, or its landing has ended without it:
+            // on ROScopter's 3 m it came down, and touched, at 3.5 m/s. A planned descent is flown
+            // by the trajectory's own velocity, which the window does not hold back.
+            descent_window: 0.5,
             min_lift: 0.4,
             induced_drag: 0.0,
             timeout: 0.5,

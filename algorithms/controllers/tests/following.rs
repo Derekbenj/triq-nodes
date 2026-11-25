@@ -271,6 +271,38 @@ fn with_a_timeout_of_0_a_follower_follows_its_trajectory_until_a_newer_one_comes
     near(&following.answer(&south(0.0625)).unwrap().expect("it answers").values, &following_going());
 }
 
+#[test]
+fn let_go_once_and_flown_again_a_follower_sees_the_ground_for_itself_again_before_it_lets_go() {
+    // It lands, and lets go. Told to fly, it follows again, 3 m up and moving. Told there that it
+    // has landed, while it is in the air, it does not let go because it did before: it follows
+    // the landing down, and lets go only once it rests and has seen the ground for half a second
+    // more. What it saw of the ground on its first landing is not what it sees now.
+    let mut following = Following::new(follower(), 0.5);
+    for n in 0..=20 {
+        following.hear(under_the_ground(true));
+        following.answer(&resting(at(n))).unwrap();
+    }
+    let goodbye = following.answer(&resting(at(21))).unwrap().expect("it has let go");
+    assert!(!goodbye.valid);
+    let aloft =
+        |n: u32| Motion { time: at(n), position: [0.0, 0.0, -3.0], velocity: [0.0, 0.0, 1.0], ..Motion::ORIGIN };
+    for n in 22..=30 {
+        following.hear(Trajectory { position: [0.0, 0.0, -3.0], ..Trajectory::default() });
+        assert!(following.answer(&aloft(n)).unwrap().is_some_and(|command| command.valid), "it flies again");
+    }
+    for n in 31..=40 {
+        following.hear(under_the_ground(true));
+        let command = following.answer(&aloft(n)).unwrap().expect("it answers");
+        assert!(command.valid, "at {} it let go in the air, as it had once on the ground", at(n));
+    }
+    // Resting from the 41st estimate, its half second runs to the 49th: it lets go from the 50th.
+    for n in 41..=55 {
+        following.hear(under_the_ground(true));
+        let answer = following.answer(&resting(at(n))).unwrap().expect("it answers");
+        assert_eq!(answer.valid, n < 50, "at the {n}th estimate");
+    }
+}
+
 /// The flatness follower of the same vehicle, flown as told, with the same north and down loops.
 fn flatness() -> FlatnessFollower {
     let north = PidGains { kp: 1.0, kd: 1.0, ..OFF };

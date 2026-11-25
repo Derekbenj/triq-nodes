@@ -76,7 +76,8 @@ pub struct FlatnessSettings {
     /// From north, east and down position to the acceleration to make: m/s² per m, damped by
     /// the velocity error in m/s² per m/s.
     pub position: [PidGains; 3],
-    /// Metres: the most below the body that the down loop is asked to go to.
+    /// Metres: the most below the body that the down loop is asked to go to. A target further
+    /// below is come down to at kp·`descent_window`/kd, faster than it moves by no more than that.
     pub descent_window: f64,
     /// The least lift asked for, upward, in g, of the vehicle's weight: its least thrust over its
     /// weight. More than 0, and no more than 1.
@@ -108,7 +109,8 @@ impl Default for FlatnessSettings {
             mass: 3.5,
             gravity: 9.81,
             position: position::defaults(),
-            descent_window: 3.0,
+            // As the trajectory follower's, and for its reason.
+            descent_window: 0.5,
             min_lift: 0.4 / 0.65,
             max_tilt: Some(25f64.to_radians()),
             induced_drag: 0.0,

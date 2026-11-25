@@ -535,10 +535,17 @@ fn the_square_flown_at_100_hz_with_each_node_or_the_estimate_a_step_late_keeps_i
 /// which the bounds on the estimate's own tracking are of.
 const SEEDS: u64 = 16;
 
-/// How far the estimate may be from its reference once it has taken off: the stack's own
-/// tracking, 0.21 m along a leg of 8 m or more by the linear system above, and three deviations of
-/// what the estimate's wander leaves, 3 × 0.112 m.
+/// How far the estimate may be from its reference from the moment it begins to take off: the
+/// stack's own tracking, 0.21 m along a leg of 8 m or more by the linear system above, and three
+/// deviations of what the estimate's wander leaves, 3 × 0.112 m.
 const IN_THE_AIR: f64 = 0.55;
+
+/// How long it may stand on the ground once its takeoff has begun, in seconds. The takeoff is
+/// where its estimate has it while it stands, and rises as its leg does, so it is asked for more
+/// than its weight as soon as the leg's rise outweighs what its estimate takes for its own, some
+/// centimetres a second: flown, 0.2 to 1.4 s. Measured from where the estimate had been when the
+/// takeoff began, it stood up to 13.3 s, until the leg had climbed past its barometer's walk.
+const STANDS: f64 = 2.0;
 
 /// How far the estimate may be from where it stays by the end of a stay: three deviations of the
 /// wander, 0.34 m, and the 5 cm the flights on the truth stay within.
@@ -648,7 +655,7 @@ fn kept_on_estimate(flight: &Flight, expected: &[(u32, i32)], sensing: Sensing) 
     if let Some(refused) = flight.refused.first() {
         return Err(format!("a node refused: {refused}"));
     }
-    let mut flying = false;
+    let (mut began, mut flying) = (None, false);
     for moment in &flight.moments {
         let (Some(trajectory), Some((estimate, _))) = (moment.trajectory, estimate_of(moment)) else { continue };
         let reference = DVec3::from_array(trajectory.position);
@@ -659,8 +666,13 @@ fn kept_on_estimate(flight: &Flight, expected: &[(u32, i32)], sensing: Sensing) 
             ));
         }
         flying |= moment.navigation.is_some_and(|navigation| navigation.phase == FLYING);
-        if flying && (estimate - reference).length() > IN_THE_AIR {
+        let began = *began.get_or_insert(time);
+        if (estimate - reference).length() > IN_THE_AIR {
             return Err(format!("at {time} s its estimate {estimate} was more than {IN_THE_AIR} m from {reference}"));
+        }
+        // Its centre rests 0.1 m up.
+        if time > began + STANDS && !flying && -truth.z < 0.101 {
+            return Err(format!("at {time} s it still stood on the ground, its takeoff begun at {began} s"));
         }
         if flying && -truth.z < LOWEST {
             return Err(format!("at {time} s it was {} m above the ground, lower than {LOWEST} m", -truth.z));

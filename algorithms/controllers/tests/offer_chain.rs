@@ -65,7 +65,9 @@ fn started(test: &str) -> triq::Result<(Runtime, Path, Listener)> {
     triq_algorithm_controllers::offer(&rt)?;
     let off = json!({ "kp": 0.0, "ki": 0.0, "kd": 0.0, "tau": 0.05 });
     let down = json!({ "kp": 2.0, "ki": 0.0, "kd": 0.0, "tau": 0.05 });
-    let follower = json!({ "mass": 2.0, "gravity": 10.0, "position": [off, off, down], "yaw": off });
+    // A window wide enough that every trajectory here is followed where it is.
+    let follower =
+        json!({ "mass": 2.0, "gravity": 10.0, "position": [off, off, down], "yaw": off, "descent_window": 3.0 });
     rt.spawn_kind(TRAJECTORY_FOLLOWER, "follower", Placement::Dedicated, follower)?;
     rt.spawn_kind(CASCADE, "cascade", Placement::Dedicated, json!({ "mass": 2.0, "gravity": 10.0 }))?;
     let (path, listener): (Path, Listener) = (rt.attach("path")?, rt.attach("listener")?);

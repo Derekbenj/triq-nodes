@@ -1122,19 +1122,20 @@ fn told_it_has_landed_while_it_hovers_each_track_brings_the_vehicle_down_and_let
     //
     // 12 m up, with the landing depth of 12 m a flight on a receiver's altitude needs, and the
     // estimate reading it 9 m low, right, or 9 m high: the down loop is asked to go no more than its
-    // window, 3 m, below the vehicle all the way down. That is kp·3 = 12 m/s², held to its 3.77, less
-    // kd = 3.5 per m/s of the speed down, with what its integral learns, ki·3 = 0.15 m/s² each second
-    // of the 6 s it takes at most: it comes down no faster than (12 + 0.9)/3.5 = 3.69 m/s, the
-    // window's speed. 0.3 m up at the defaults, a depth of 0.5 m: no faster than kp·0.8/kd = 0.91
-    // m/s. Resting on the ground, it is pressed onto it with at most 0.616 g, or 0.755 g at the
-    // defaults, no more than 0.95, and still: the follower lets go a settle second after it comes to
-    // rest, and the controller with it, so the rotors stop a quarter second later, on the ground.
-    // Let go as soon as it was told, the vehicle fell from where it hovered: 11.9 m at 14 m/s.
+    // window, half a metre, below the vehicle all the way down. That is kp·0.5 = 2 m/s², less kd =
+    // 3.5 per m/s of the speed down: 0.57 m/s, the window's speed, and what its integral learns of
+    // the window meanwhile, ki·0.5 = 0.025 m/s² each second, which is 0.70 m/s by the time it is
+    // down, 20 s on (flown): no faster than 0.75 m/s. 0.3 m up at the defaults, a depth
+    // of 0.5 m, the same window: 0.6 m/s. Resting on the ground, it is pressed onto it with 0.8 g,
+    // no more than 0.95, and still: the follower lets go a settle second after it comes to rest,
+    // and the controller with it, so the rotors stop a quarter second later, on the ground. Let go
+    // as soon as it was told, the vehicle fell from where it hovered: 11.9 m at 14 m/s; on a window
+    // of 3 m, ROScopter's, it came down at 3.5 m/s.
     for (up, depth, reads_high, fastest, seconds) in [
-        (12.0, 12.0, -9.0, 3.69, 10.0),
-        (12.0, 12.0, 0.0, 3.69, 10.0),
-        (12.0, 12.0, 9.0, 3.69, 10.0),
-        (0.3, 0.5, 0.0, 0.91, 3.0),
+        (12.0, 12.0, -9.0, 0.75, 28.0),
+        (12.0, 12.0, 0.0, 0.75, 28.0),
+        (12.0, 12.0, 9.0, 0.75, 28.0),
+        (0.3, 0.5, 0.0, 0.6, 3.0),
     ] {
         for (name, mut stack) in stacks() {
             let said = format!("{name}, {up} m up, a depth of {depth} m, read {reads_high} m high");

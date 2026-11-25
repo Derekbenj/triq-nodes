@@ -9,6 +9,9 @@
 //! the estimates' time alone, and never jumps in position or velocity. A leg that ends short of its
 //! goal heads on for it from where it ends, at rest.
 //!
+//! A takeoff from where the vehicle stands is the one thing that follows the estimate: while the
+//! vehicle has not moved, its takeoff is over where the estimate has it, and no lower ([`Rise`]).
+//!
 //! A brake keeps the profile and limits of what it brakes out of, so that it always starts from a
 //! state they made; the leg after it is planned with the settings of the moment.
 //!
@@ -228,6 +231,59 @@ pub struct Route {
     settled: Option<f64>,
     /// Told to land while it was silent: it lands from where the next estimate has the vehicle.
     land: bool,
+    /// The takeoff it woke to, while that is the leg it flies.
+    rise: Option<Rise>,
+}
+
+/// A takeoff from where the vehicle stands when the route wakes.
+///
+/// An estimate wanders while its vehicle stands on the ground, by a barometer's walk and a
+/// receiver's slow error, a tenth of a metre in a second, and a leg that starts as gently as a
+/// takeoff's climbs slower than that for its first seconds. Measured from where the estimate was
+/// when it began, the takeoff is then under its vehicle, which is asked for less than its weight
+/// and stands until the takeoff comes past, its loops meanwhile learning an error the ground holds
+/// it to. So while the vehicle has not moved, slower than `settle_speed`, its takeoff is moved to
+/// where the estimate has it: over it, and raised to it wherever the leg is lower, so that the
+/// vehicle is asked to rise as the leg rises, from where it is. What it is moved by is `off` where
+/// the leg starts and less as the leg goes on, nothing where it ends: the takeoff ends where its
+/// leg does. Once the vehicle moves, `off` is what it was.
+///
+/// It is only ever raised, and by no more than the estimate is above the leg, so a vehicle that
+/// follows what it is sent exactly is sent the leg as it was planned.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Rise {
+    /// The down the takeoff's leg starts at, and the down it ends at.
+    start: f64,
+    top: f64,
+    off: DVec3,
+    /// The vehicle has not yet moved.
+    stands: bool,
+}
+
+impl Rise {
+    /// `trajectory`, of the takeoff's leg, as it is for a vehicle that `estimate` has moving so.
+    fn carried(&mut self, estimate: &Motion, trajectory: Trajectory, settle_speed: f64) -> Trajectory {
+        // How much of its climb the leg has made, and how fast that changes: each as the leg's
+        // own down is of the whole climb.
+        let climb = self.top - self.start;
+        let part = |of: [f64; 3]| if climb == 0.0 { 0.0 } else { of[2] / climb };
+        let done = part([0.0, 0.0, trajectory.position[2] - self.start]).clamp(0.0, 1.0);
+        self.stands &= DVec3::from(estimate.velocity).length() < settle_speed && done < 1.0;
+        if self.stands {
+            // What would put the takeoff where the estimate has the vehicle, now.
+            let to_it = (DVec3::from(estimate.position) - DVec3::from(trajectory.position)) / (1.0 - done);
+            self.off = DVec3::new(to_it.x, to_it.y, self.off.z.min(to_it.z));
+        }
+        let moved = |of: [f64; 3], by: f64| (DVec3::from(of) + self.off * by).to_array();
+        Trajectory {
+            position: moved(trajectory.position, 1.0 - done),
+            velocity: moved(trajectory.velocity, -part(trajectory.velocity)),
+            acceleration: moved(trajectory.acceleration, -part(trajectory.acceleration)),
+            jerk: moved(trajectory.jerk, -part(trajectory.jerk)),
+            snap: moved(trajectory.snap, -part(trajectory.snap)),
+            ..trajectory
+        }
+    }
 }
 
 /// The mission it has heard, and flies when it is told to fly; none heard yet has no waypoints
@@ -332,6 +388,7 @@ impl Route {
             last: None,
             settled: None,
             land: false,
+            rise: None,
         }
     }
 
@@ -419,6 +476,12 @@ impl Route {
         self.catch_up(time);
         let Some(doing) = &self.doing else { return Ok(None) };
         let mut trajectory = Trajectory { time, ..doing.sample(time).map_err(|error| error.to_string())? };
+        match &mut self.rise {
+            Some(rise) if matches!(doing.step, Step::Going { .. }) => {
+                trajectory = rise.carried(estimate, trajectory, self.settings.settle_speed);
+            }
+            _ => self.rise = None,
+        }
         let mut navigation = Navigation { time, phase: doing.phase(), waypoint: doing.waypoint(self.waypoint) };
         if self.has_landed(estimate, &trajectory) {
             // At rest where its landing ends, under the ground: it says so from now on. Whoever
@@ -478,6 +541,14 @@ impl Route {
         let began = if flies { self.set_off(&from, time) } else { self.head_for(Goal::Ground, &from, time) };
         began.map_err(cannot)?;
         self.land = false;
+        // A takeoff from where the vehicle stands is where the estimate has it, while it stands.
+        let stands = DVec3::from(velocity).length() < self.settings.settle_speed;
+        if let Some(Doing { goal: Goal::Takeoff, step: Step::Going { brake, leg, .. } }) = &self.doing
+            && stands
+        {
+            let (start, top) = (brake.finish().position[2], leg.finish().position[2]);
+            self.rise = Some(Rise { start, top, off: DVec3::ZERO, stands: true });
+        }
         Ok(true)
     }
 
@@ -568,6 +639,7 @@ impl Route {
                 return Ok(());
             }
         };
+        self.rise = None;
         let start = brake.finish();
         // From lower than min_height, a return climbs there first, straight up, as a hold does.
         let short = goal == Goal::Home && start.position[2] > self.least();

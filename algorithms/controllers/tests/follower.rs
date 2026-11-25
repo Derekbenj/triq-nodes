@@ -381,7 +381,9 @@ fn the_defaults_are_flightstacks_for_the_reference_vehicle() {
     let gains = |gains: PidGains| (gains.kp, gains.ki, gains.kd, gains.tau);
     assert_eq!(defaults.position.map(gains), [(1.5, 0.01, 1.0, 0.05), (1.5, 0.01, 1.0, 0.05), (4.0, 0.05, 3.5, 0.05)]);
     assert_eq!(gains(defaults.yaw), (2.0, 0.0, 1.0, 0.05));
-    assert_eq!((defaults.descent_window, defaults.min_lift, defaults.timeout), (3.0, 0.4, 0.5));
+    // A target far below is come down to no faster than kp·0.5/kd = 0.57 m/s more than it moves:
+    // the ground may be anywhere under a vehicle whose trajectory has run on without it.
+    assert_eq!((defaults.descent_window, defaults.min_lift, defaults.timeout), (0.5, 0.4, 0.5));
     // It sees the ground carry the vehicle as a path manager does by default, slower than 0.1 m/s
     // for a second, and asking no more than 0.95 g.
     assert_eq!((defaults.grounded_lift, defaults.settle_speed, defaults.settle_seconds), (0.95, 0.1, 1.0));
