@@ -15,6 +15,7 @@ members = [
     "algorithms/controllers",
     "algorithms/path-managers",
     "algorithms/path-planners",
+    "algorithms/viewpoints",
     "stacks/quadcopter",
     "stacks/stereo-rig",
 ]
@@ -45,6 +46,7 @@ triq-algorithm-estimators = { path = "algorithms/estimators" }
 triq-algorithm-controllers = { path = "algorithms/controllers" }
 triq-algorithm-path-managers = { path = "algorithms/path-managers" }
 triq-algorithm-path-planners = { path = "algorithms/path-planners" }
+triq-algorithm-viewpoints = { path = "algorithms/viewpoints" }
 serde = { version = "1", features = ["derive"] }
 # A setting read back from the JSON it was shown as must be the number it was: without this,
 # some come back one step of rounding away, and count as a change.
