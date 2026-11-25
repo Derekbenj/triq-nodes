@@ -113,7 +113,7 @@ impl Default for FlatnessSettings {
             max_tilt: Some(25f64.to_radians()),
             induced_drag: 0.0,
             timeout: 0.5,
-            grounded_lift: 0.9,
+            grounded_lift: 0.95,
             settle_speed: 0.1,
             settle_seconds: 1.0,
         }

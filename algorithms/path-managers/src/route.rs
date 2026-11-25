@@ -367,8 +367,9 @@ impl Route {
 
     /// What to send for an estimate: where the vehicle should be and what the route is doing, both
     /// at the estimate's time; nothing before it has flown a mission. Once it has landed it says so,
-    /// with `LANDED` and a trajectory that says it has `landed`, at rest where it landed, for every
-    /// estimate until it is told to fly again; no other trajectory says so. An estimate whose time,
+    /// with `LANDED` and a trajectory that says it has `landed`, at rest where its landing ends,
+    /// `landing_depth` under the ground, for every estimate until it is told to fly again; no other
+    /// trajectory says so. An estimate whose time,
     /// position, velocity or attitude is not a number is refused. One of the time of the last, or
     /// less than a second before it, is passed over: nothing is sent for it, and nothing changes.
     /// One a second or more before it is of another world, which started again: the route starts
@@ -390,8 +391,11 @@ impl Route {
         let mut trajectory = Trajectory { time, ..doing.sample(time).map_err(|error| error.to_string())? };
         let mut navigation = Navigation { time, phase: doing.phase(), waypoint: doing.waypoint(self.waypoint) };
         if self.has_landed(estimate, &trajectory) {
-            // At rest where it landed: it says so from now on, and whoever follows it lets go.
-            let Trajectory { position, yaw, .. } = trajectory;
+            // At rest where its landing ends, under the ground: it says so from now on. Whoever
+            // follows it presses a vehicle on the ground onto it, and brings one in the air down, as
+            // far as the landing's depth reaches, before it sees for itself that it is down.
+            let Trajectory { position: [north, east, _], yaw, .. } = trajectory;
+            let position = [north, east, self.settings.ground + self.settings.landing_depth];
             trajectory = Trajectory { time, position, yaw, landed: true, ..Trajectory::default() };
             navigation.phase = phases::LANDED;
             (self.doing, self.settled) = (None, None);

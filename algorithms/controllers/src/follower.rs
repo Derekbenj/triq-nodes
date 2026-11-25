@@ -77,10 +77,13 @@ impl Default for FollowerSettings {
             min_lift: 0.4,
             induced_drag: 0.0,
             timeout: 0.5,
-            // Pressing a vehicle onto the ground at the end of a landing, this asks 0.86 to 0.90 g as
-            // it touches, and less as the landing goes on below the ground; hovering, the weight. In
-            // the air, 0.9 g for a second is a fall of 0.98 m/s, ten times the settle speed.
-            grounded_lift: 0.9,
+            // As near the weight as a fall can still not be taken for the ground: in the air, 0.95 g
+            // for a second is a fall of 0.49 m/s, five times the settle speed. Pressing a vehicle
+            // onto the ground at the end of a landing asks 0.86 to 0.90 g as it touches, and less as
+            // the landing goes on under the ground; at the landing's depth, 0.6 m under the resting
+            // centre by default, 0.76 g, and 0.94 g with the estimate reading the vehicle 0.45 m low,
+            // nearly the most a landing comes down to the ground with.
+            grounded_lift: 0.95,
             // The path manager's: it lets go as the path manager says the vehicle has landed.
             settle_speed: 0.1,
             settle_seconds: 1.0,
