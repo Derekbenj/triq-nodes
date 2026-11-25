@@ -17,23 +17,24 @@ struct Listener {
     wrench: Input<Wrench>,
 }
 
-/// A 20 N vehicle whose roll rate loop only integrates, 1 N m per rad/s each second, and whose
-/// other loops are inert: the roll torque is the integral of the roll rate error, and so says
-/// what time passed between the estimates.
+/// A 20 N vehicle whose roll rate loop only integrates, 1 N m per rad/s each second, so that the
+/// roll torque is the integral of the roll rate error, and says what time passed between the
+/// estimates; whose down velocity loop asks 0.5 g per m/s; and whose other loops are inert.
 fn settings() -> Value {
     let off = json!({ "kp": 0.0, "ki": 0.0, "kd": 0.0, "tau": 0.05, "min": -10.0, "max": 10.0 });
     let learning = json!({ "kp": 0.0, "ki": 1.0, "kd": 0.0, "tau": 0.05, "min": -10.0, "max": 10.0 });
-    json!({ "mass": 2.0, "gravity": 10.0, "rates": [learning, off, off] })
+    let sinking = json!({ "kp": 0.5, "ki": 0.0, "kd": 0.0, "tau": 0.05 });
+    json!({ "mass": 2.0, "gravity": 10.0, "rates": [learning, off, off], "velocity": [off, off, sinking] })
 }
 
 fn roll_at(rate: f64, thrust: f64) -> ControlCommand {
     ControlCommand { time: 0.0, mode: modes::BODY_RATES_THRUST, values: [rate, 0.0, 0.0, thrust], valid: true }
 }
 
-/// Estimates a sixteenth of a second apart in their own time, from 1 s: sent as fast as they go,
-/// so that no wall clock could give these times.
+/// Estimates a sixteenth of a second apart in their own time, from 1 s, of a level vehicle sinking
+/// at 0.4 m/s: sent as fast as they go, so that no wall clock could give these times.
 fn at(n: u32) -> Motion {
-    Motion { time: 1.0 + f64::from(n) / 16.0, ..Motion::ORIGIN }
+    Motion { time: 1.0 + f64::from(n) / 16.0, velocity: [0.0, 0.0, 0.4], ..Motion::ORIGIN }
 }
 
 fn wired(rt: &Runtime) -> triq::Result<(Vehicle, Listener)> {
@@ -78,8 +79,29 @@ fn wait_until_taken(rt: &Runtime, count: u64) {
     }
 }
 
+/// What it holds when its commands stop coming: the vehicle still, at a velocity of nothing. Its
+/// down velocity loop asks 0.5 g per m/s of the 0.4 m/s it sinks at, 0.2 g up, so 1.2 weights,
+/// 24 N; level, as its roll and pitch loops, the defaults', ask nothing of a level body, and its
+/// yaw rate loop is inert. Held level with its weight, it would be asked for 20 N.
+fn held(n: u32) -> Wrench {
+    Wrench { time: at(n).time, force: [0.0, 0.0, -24.0], torque: [0.0; 3] }
+}
+
+/// The node's errors so far, and the last, once it has `count` of them.
+fn errors(rt: &Runtime, count: u64) -> (u64, Option<String>) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let node = rt.inventory().nodes.into_iter().find(|node| node.name == "cascade").expect("the node is there");
+        if node.errors >= count {
+            return (node.errors, node.last_error);
+        }
+        assert!(Instant::now() < deadline, "{} errors of {count} within five seconds", node.errors);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
 #[test]
-fn a_command_is_followed_with_dt_from_the_estimates_until_it_is_stale_or_not_valid() -> triq::Result {
+fn a_command_is_followed_with_dt_from_the_estimates_and_once_stale_the_vehicle_is_held_still() -> triq::Result {
     let rt = Runtime::builder(&format!("cascade{}", std::process::id())).start()?;
     triq_algorithm_controllers::offer(&rt)?;
     assert!(rt.inventory().factories.iter().any(|factory| factory.kind == CASCADE));
@@ -101,14 +123,22 @@ fn a_command_is_followed_with_dt_from_the_estimates_until_it_is_stale_or_not_val
             Wrench { time: at(n).time, force: [0.0, 0.0, -20.0], torque: [f64::from(n - 1) / 16.0, 0.0, 0.0] }
         );
     }
-    // Past that the command is stale. Once the node has taken every estimate, a new command and
-    // an estimate: its answer is the next wrench, and starts from nothing, the loops cleared.
+    // Past that the command is stale, and said no goodbye: every estimate is answered, the vehicle
+    // held still, and the node says so once.
+    for n in 9..=16 {
+        assert_eq!(next_wrench(&listener)?, held(n));
+    }
+    let (count, said) = errors(&rt, 1);
+    assert!(count == 1 && said.as_deref().is_some_and(|said| said.contains("stopped coming")), "{said:?}");
+    // A new command is followed again. The hold uses no roll rate loop, so that loop started again,
+    // and remembers nothing of the 7/16 it learned: its first step is not integrated.
     wait_until_taken(&rt, 17);
     vehicle.command.send(roll_at(1.0, 15.0))?;
     vehicle.estimate.send(at(17))?;
     assert_eq!(next_wrench(&listener)?, Wrench { time: at(17).time, force: [0.0, 0.0, -15.0], torque: [0.0; 3] });
 
-    // A command that is not valid is not followed either, and clears the loops.
+    // A command that is not valid is a goodbye: it lets go at once, sends nothing, and clears the
+    // loops.
     vehicle.command.send(ControlCommand { valid: false, ..roll_at(1.0, 15.0) })?;
     vehicle.estimate.send(at(18))?;
     wait_until_taken(&rt, 19);
@@ -120,25 +150,28 @@ fn a_command_is_followed_with_dt_from_the_estimates_until_it_is_stale_or_not_val
         next_wrench(&listener)?,
         Wrench { time: at(20).time, force: [0.0, 0.0, -15.0], torque: [1.0 / 16.0, 0.0, 0.0] }
     );
+    assert_eq!(errors(&rt, 1).0, 1, "it said only once that it held");
     Ok(())
 }
 
 #[test]
-fn a_gap_in_the_estimates_or_time_going_back_starts_the_loops_again() -> triq::Result {
+fn a_gap_in_the_estimates_starts_the_loops_again_and_a_step_back_of_less_than_a_second_is_passed_over() -> triq::Result
+{
     let rt = Runtime::builder(&format!("cascade-gaps{}", std::process::id())).start()?;
     triq_algorithm_controllers::offer(&rt)?;
     rt.spawn_kind(CASCADE, "cascade", Placement::Dedicated, settings())?;
     let (vehicle, listener) = wired(&rt)?;
     vehicle.command.send(roll_at(1.0, 20.0))?;
     // 1, 1.0625 and 1.125 s; then 1.25, a gap of 0.125 s, which is more than the 0.1 s the loops
-    // step across; then 1.3125; then 1.0, the world started again, and 1.0625.
-    for n in [0, 1, 2, 4, 5, 0, 1] {
+    // step across; then 1.3125; then 1.0 and 1.0625, less than a second back, passed over, as the
+    // path manager passes them over; then 1.375, answered as if they had never come.
+    for n in [0, 1, 2, 4, 5, 0, 1, 6] {
         vehicle.estimate.send(at(n))?;
     }
     let heard: Vec<(f64, f64)> = (0..4)
         .map(|_| next_wrench(&listener).map(|wrench| (wrench.time, wrench.torque[0])))
         .collect::<triq::Result<_>>()?;
-    assert_eq!(heard, [(at(1).time, 0.0), (at(2).time, 1.0 / 16.0), (at(5).time, 0.0), (at(1).time, 0.0)]);
+    assert_eq!(heard, [(at(1).time, 0.0), (at(2).time, 1.0 / 16.0), (at(5).time, 0.0), (at(6).time, 1.0 / 16.0)]);
     Ok(())
 }
 
@@ -212,8 +245,10 @@ fn a_stale_command_is_not_followed_again_when_the_world_starts_again() -> triq::
     for n in 1..=8 {
         assert_eq!(next_wrench(&listener)?.time, at(n).time);
     }
+    assert_eq!(next_wrench(&listener)?, held(9));
     // The world starts again at 0, and its clock runs on past 1 s, when the command came. Were
-    // its age counted from then again, it would be followed from 1 s to 1.5 s of the new world.
+    // its age counted from then again, it would be followed from 1 s to 1.5 s of the new world,
+    // and held after. It is let go of, and nothing is sent until a new command comes.
     let again = |n: u32| Motion { time: f64::from(n) / 16.0, ..Motion::ORIGIN };
     for n in 0..=24 {
         vehicle.estimate.send(again(n))?;
@@ -299,6 +334,9 @@ fn new_settings_change_the_timeout() -> triq::Result {
     }
     for n in 1..=4 {
         assert_eq!(next_wrench(&listener)?.time, at(n).time);
+    }
+    for n in 5..=8 {
+        assert_eq!(next_wrench(&listener)?, held(n));
     }
     wait_until_taken(&rt, 9);
     vehicle.command.send(roll_at(1.0, 15.0))?;

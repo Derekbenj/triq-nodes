@@ -23,6 +23,9 @@ fn settings() -> FlatnessSettings {
         max_tilt: None,
         induced_drag: 0.0,
         timeout: 0.5,
+        grounded_lift: 0.9,
+        settle_speed: 0.1,
+        settle_seconds: 1.0,
     }
 }
 
@@ -269,6 +272,10 @@ fn the_defaults_are_the_trajectory_followers_and_the_controllers_for_the_referen
         (follower.mass, follower.gravity, follower.position)
     );
     assert_eq!((defaults.descent_window, defaults.timeout), (follower.descent_window, 0.5));
+    assert_eq!(
+        (defaults.grounded_lift, defaults.settle_speed, defaults.settle_seconds),
+        (follower.grounded_lift, follower.settle_speed, follower.settle_seconds)
+    );
     let controller = triq_algorithm_controllers::QuaternionSettings::default();
     assert_eq!((defaults.max_tilt, defaults.min_lift), (controller.max_tilt, 0.4 / 0.65));
     assert!((defaults.min_lift * 3.5 * 9.81 - controller.min_thrust).abs() < 1e-12);
@@ -293,6 +300,10 @@ fn settings_arrive_as_json_and_are_refused_by_name() {
         (FlatnessSettings { min_lift: 1.5, ..fine() }, "min_lift"),
         (FlatnessSettings { max_tilt: Some(FRAC_PI_2), ..fine() }, "max_tilt"),
         (FlatnessSettings { max_tilt: Some(-0.1), ..fine() }, "max_tilt"),
+        // Less than its least lift, 0.615 g.
+        (FlatnessSettings { grounded_lift: 0.6, ..fine() }, "grounded_lift"),
+        (FlatnessSettings { settle_speed: -0.1, ..fine() }, "settle_speed"),
+        (FlatnessSettings { settle_seconds: 0.05, ..fine() }, "settle_seconds"),
         (loops, "position[0]"),
     ] {
         let reason = settings.check().expect_err(&format!("{settings:?} should be refused"));

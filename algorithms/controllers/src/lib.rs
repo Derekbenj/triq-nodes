@@ -28,7 +28,9 @@
 //! them, [`Follower`] ROScopter's trajectory follower, [`FlatnessFollower`] the attitude a
 //! trajectory asks for, [`QuaternionController`] an attitude held with no Euler angles,
 //! [`Pilot`] a quadcopter flown by hand, and [`SignalGenerator`] a known signal to tune a loop
-//! with.
+//! with. [`Following`] is what the two followers and the two controllers do with time and with what
+//! they are told: it follows the newest, lets go when told goodbye once it sees for itself that the
+//! flying is over, and holds when it stops coming.
 mod cascade;
 mod flatness;
 mod follower;
@@ -42,6 +44,7 @@ mod signal;
 pub use cascade::{Cascade, CascadeNode, CascadePorts, CascadeSettings};
 pub use flatness::{FlatnessFollower, FlatnessNode, FlatnessPorts, FlatnessSettings, attitude_reference};
 pub use follower::{Follower, FollowerNode, FollowerPorts, FollowerSettings};
+pub use following::{Following, Follows, Told};
 pub use pid::{Pid, PidGains};
 pub use pilot::{Pilot, PilotNode, PilotPorts, PilotSettings};
 pub use quaternion::{QuaternionController, QuaternionNode, QuaternionPorts, QuaternionSettings};

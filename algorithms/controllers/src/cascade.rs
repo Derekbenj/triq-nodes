@@ -16,7 +16,7 @@ mod node;
 pub use node::{CascadeNode, CascadePorts};
 
 use crate::pid::shown;
-use crate::{Pid, PidGains};
+use crate::{Follows, Pid, PidGains};
 use glam::{DMat3, DQuat, DVec3};
 use serde::{Deserialize, Serialize};
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
@@ -46,7 +46,9 @@ pub struct CascadeSettings {
     pub max_angle: [f64; 2],
     /// Radians per second: the most roll, pitch and yaw rate asked for.
     pub max_rate: [f64; 3],
-    /// Newton metres: the most torque about the body's front, right and down.
+    /// Newton metres: the most torque about the body's front, right and down. Asked for more
+    /// about down than its rotors' reaction makes at the thrust they have, a multirotor's
+    /// allocation raises their thrust to make it.
     pub max_torque: [f64; 3],
     /// The least and the most throttle. Every mode's thrust is kept between what these make.
     pub min_throttle: f64,
@@ -59,7 +61,12 @@ pub struct CascadeSettings {
 }
 
 impl Default for CascadeSettings {
-    /// ROScopter's gains and limits as flightstack has them, for its 3.5 kg quadcopter.
+    /// ROScopter's gains and limits as flightstack has them, for its 3.5 kg quadcopter, but for
+    /// the torque about down. The reference quad's rotors make at most κ·T about down without
+    /// raising their thrust T, with κ = k_Q/k_T = 0.0187 m: at the least thrust this sends, 0.4
+    /// over the 0.65 that hovers of the weight, 21.1 N, 0.395 N m. So 0.39 N m, and the two loops
+    /// that make torque about down are held to it, as the quaternion controller's is: no torque
+    /// about down raises the rotors' thrust at any thrust this sends. The reference has 10.
     fn default() -> Self {
         let pid = |kp, ki, kd, min, max| PidGains { kp, ki, kd, tau: 0.05, min, max };
         let free = None;
@@ -80,13 +87,17 @@ impl Default for CascadeSettings {
             attitude: [
                 pid(5.0, 0.0, 0.8, Some(-10.0), Some(10.0)),
                 pid(5.0, 0.0, 0.8, Some(-10.0), Some(10.0)),
-                pid(2.0, 0.002, 1.0, Some(-10.0), Some(10.0)),
+                pid(2.0, 0.002, 1.0, Some(-0.39), Some(0.39)),
             ],
-            rates: [pid(0.5, 0.0, 0.0, Some(-10.0), Some(10.0)); 3],
+            rates: [
+                pid(0.5, 0.0, 0.0, Some(-10.0), Some(10.0)),
+                pid(0.5, 0.0, 0.0, Some(-10.0), Some(10.0)),
+                pid(0.5, 0.0, 0.0, Some(-0.39), Some(0.39)),
+            ],
             yaw: pid(4.0, 0.0, 2.0, Some(-1.0), Some(1.0)),
             max_angle: [25f64.to_radians(); 2],
             max_rate: [60f64.to_radians(); 3],
-            max_torque: [10.0; 3],
+            max_torque: [10.0, 10.0, 0.39],
             min_throttle: 0.4,
             max_throttle: 0.85,
             equilibrium_throttle: 0.65,
@@ -187,7 +198,8 @@ pub struct Cascade {
     rates: [Pid; 3],
     yaw: Pid,
     /// The mode of the last step. When it changes, every loop starts its history again: one
-    /// that sat out the last mode would differentiate across all the time it sat out.
+    /// that sat out the last mode would differentiate across all the time it sat out. A loop the
+    /// new mode uses keeps what it learned; one it does not use forgets it.
     mode: Option<u32>,
 }
 
@@ -238,6 +250,9 @@ impl Cascade {
             next.mode = Some(command.mode);
         }
         let (torque, thrust) = next.follow(command.mode, command.values, &vehicle, dt)?;
+        // A loop with no history now is one this mode does not use: it starts again, and remembers
+        // nothing of an earlier use.
+        next.every_loop().filter(|loop_| !loop_.has_history()).for_each(Pid::reset);
         *self = next;
         let thrust = thrust.clamp(self.thrust(self.settings.min_throttle), self.thrust(self.settings.max_throttle));
         let limit = DVec3::from_array(self.settings.max_torque);
@@ -393,6 +408,36 @@ impl Cascade {
     /// Newtons of a throttle: the weight times throttle over the throttle that hovers.
     fn thrust(&self, throttle: f64) -> f64 {
         self.settings.mass * self.settings.gravity * (throttle / self.settings.equilibrium_throttle)
+    }
+}
+
+/// Told there is nothing to hold, it lets go and sends nothing. When its commands stop coming with
+/// no goodbye, it holds the vehicle still: a velocity of nothing and no yaw rate,
+/// `VELOCITY_YAW_RATE` with nothing. It trusts the estimate's velocity, and holds no place: what
+/// pushes the vehicle moves it.
+impl Follows for Cascade {
+    type Told = ControlCommand;
+    type Answer = Wrench;
+    const HOLDS: &'static str = "the vehicle still, at a velocity of nothing and no yaw rate";
+
+    fn start_again(&mut self) {
+        self.reset();
+    }
+
+    fn sees_it_is_over(&self) -> bool {
+        true
+    }
+
+    fn follow(&mut self, motion: &Motion, command: &ControlCommand, dt: f64) -> Result<Wrench, String> {
+        self.step(motion, command, dt)
+    }
+
+    fn hold(&self, motion: &Motion, _last: &ControlCommand) -> ControlCommand {
+        ControlCommand { time: motion.time, mode: modes::VELOCITY_YAW_RATE, values: [0.0; 4], valid: true }
+    }
+
+    fn farewell(_time: f64) -> Option<Wrench> {
+        None
     }
 }
 

@@ -1,5 +1,6 @@
 //! What both followers share: the loops from where a trajectory is to the acceleration to make,
-//! the rotors' drag fed forward, and what they need of a motion and a trajectory.
+//! whether the ground carries the vehicle, the rotors' drag fed forward, and what they need of a
+//! motion and a trajectory.
 use crate::quaternion::rotation;
 use crate::{Pid, PidGains};
 use glam::{DQuat, DVec3};
@@ -29,6 +30,80 @@ pub(crate) fn check(mass: f64, gravity: f64, position: &[PidGains; 3], descent_w
         return Err(format!("descent_window is {descent_window} m: it must be 0 or more"));
     }
     Ok(())
+}
+
+/// Why a follower of `min_lift` under `gravity` could not tell the ground from the air with these
+/// settings, if it could not. In the air, asked for no more than `grounded_lift` g for
+/// `settle_seconds`, a vehicle falls at least (1 − `grounded_lift`)·`gravity`·`settle_seconds`: that
+/// must be faster than `settle_speed`, so that it is not taken for one the ground carries.
+pub(crate) fn check_ground(
+    gravity: f64,
+    min_lift: f64,
+    grounded_lift: f64,
+    settle_speed: f64,
+    settle_seconds: f64,
+) -> Result<(), String> {
+    if grounded_lift.is_nan() || grounded_lift < min_lift {
+        return Err(format!(
+            "grounded_lift is {grounded_lift} g: it must be no less than min_lift, {min_lift} g, which it never asks less than"
+        ));
+    }
+    if !(settle_speed.is_finite() && settle_speed > 0.0) {
+        return Err(format!("settle_speed is {settle_speed} m/s: it must be more than 0"));
+    }
+    if !(settle_seconds.is_finite() && settle_seconds >= 0.0) {
+        return Err(format!("settle_seconds is {settle_seconds} s: it must be 0 or more"));
+    }
+    let fall = (1.0 - grounded_lift) * gravity * settle_seconds;
+    if fall.is_nan() || fall <= settle_speed {
+        return Err(format!(
+            "grounded_lift is {grounded_lift} g, settle_seconds {settle_seconds} s and settle_speed {settle_speed} m/s: \
+             in the air that lift for that long is a fall of {fall} m/s at least, no faster than that speed, and could \
+             be taken for the ground"
+        ));
+    }
+    Ok(())
+}
+
+/// Whether the ground carries the vehicle, as a follower sees for itself: at every step for
+/// `settle_seconds` running, the lift it asked was no more than `grounded_lift` g, and the vehicle
+/// was slower than `settle_speed`. On the ground the follower of a landing presses the vehicle onto
+/// it, asking less than the weight, and the vehicle stays still; in the air, less lift than the
+/// weight for that long is a fall faster than that.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Ground {
+    grounded_lift: f64,
+    settle_speed: f64,
+    settle_seconds: f64,
+    /// The time of the first step of those since that it has been so.
+    since: Option<f64>,
+    /// It has been so for `settle_seconds`, at the last step.
+    carries: bool,
+}
+
+impl Ground {
+    pub(crate) fn new(grounded_lift: f64, settle_speed: f64, settle_seconds: f64) -> Self {
+        Self { grounded_lift, settle_speed, settle_seconds, since: None, carries: false }
+    }
+
+    /// Forget what it saw.
+    pub(crate) fn reset(&mut self) {
+        (self.since, self.carries) = (None, false);
+    }
+
+    /// What it sees at the step at `time`, for a vehicle going at `velocity` asked for `lift` g.
+    pub(crate) fn step(&mut self, time: f64, lift: f64, velocity: DVec3) {
+        if lift <= self.grounded_lift && velocity.length() < self.settle_speed {
+            let since = *self.since.get_or_insert(time);
+            self.carries = time - since >= self.settle_seconds;
+        } else {
+            self.reset();
+        }
+    }
+
+    pub(crate) fn carries(&self) -> bool {
+        self.carries
+    }
 }
 
 /// The loops from where a trajectory is to the acceleration to make, and what they remember.
@@ -109,6 +184,12 @@ pub(crate) fn check_trajectory(trajectory: &Trajectory) -> Result<(), String> {
         return Err(format!("the trajectory is {trajectory:?}: each of its numbers must be finite"));
     }
     Ok(())
+}
+
+/// Where `trajectory` is, and which way it faces, at rest: what a follower holds when its
+/// trajectories stop coming with no goodbye.
+pub(crate) fn at_rest(trajectory: &Trajectory) -> Trajectory {
+    Trajectory { time: trajectory.time, position: trajectory.position, yaw: trajectory.yaw, ..Trajectory::default() }
 }
 
 /// `trajectory` as the thrust must fly it against the rotors' drag, for rotors that drag

@@ -190,6 +190,41 @@ fn its_action_is_a_setting_and_is_done_from_what_it_last_sent() -> triq::Result 
 }
 
 #[test]
+fn once_it_has_landed_it_says_so_for_every_estimate() -> triq::Result {
+    // Told to land as it takes off, from the ground, its reference comes down onto it at once; the
+    // vehicle is still, so a second later it has landed. What it sends with LANDED, and only that,
+    // says so, and it goes on saying so for every estimate.
+    let (rt, vehicle, listener) = started("manager-landed", Value::Null)?;
+    vehicle.mission.send_slice_with(&mission(), Mission { revision: 0, repeat: false })?;
+    wait_until_taken(&rt, "mission", 1);
+    vehicle.estimate.send(at(0))?;
+    assert_eq!(next(&listener)?.1.phase, phases::TAKING_OFF);
+    rt.set_params("manager", json!({ "action": "land" }))?;
+    // Fewer than the 32 an input keeps waiting: none is lost.
+    for n in 1..=24 {
+        vehicle.estimate.send(at(n))?;
+    }
+    let mut landed = None;
+    while landed.is_none() {
+        let (trajectory, navigation) = next(&listener)?;
+        assert_eq!(trajectory.landed, navigation.phase == phases::LANDED, "{navigation:?}");
+        landed = trajectory.landed.then_some(navigation.time);
+    }
+    let landed = landed.expect("it landed");
+    loop {
+        let (trajectory, navigation) = next(&listener)?;
+        assert!(trajectory.landed && navigation.phase == phases::LANDED, "after {landed} s: {navigation:?}");
+        if navigation.time == at(24).time {
+            break;
+        }
+    }
+    vehicle.estimate.send(at(25))?;
+    let (trajectory, navigation) = next(&listener)?;
+    assert_eq!((trajectory.time, trajectory.landed, navigation.phase), (at(25).time, true, phases::LANDED));
+    Ok(())
+}
+
+#[test]
 fn misspelt_or_bad_settings_make_no_node() -> triq::Result {
     let rt = Runtime::builder(&format!("manager-settings{}", std::process::id())).start()?;
     triq_algorithm_path_managers::offer(&rt)?;
@@ -231,5 +266,66 @@ fn an_estimate_whose_time_is_not_a_number_is_reported_and_passed_over() -> triq:
     assert_eq!(next(&listener)?.0.time, at(0).time);
     assert_eq!(next(&listener)?.0.time, at(2).time);
     assert!(reported(&rt, "time").contains("NaN"));
+    Ok(())
+}
+
+/// The node's count of errors, and its last, once it has `count` of them.
+fn errors(rt: &Runtime, count: u64) -> (u64, Option<String>) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let node = rt.inventory().nodes.into_iter().find(|node| node.name == "manager").expect("the node is there");
+        if node.errors >= count {
+            return (node.errors, node.last_error);
+        }
+        assert!(Instant::now() < deadline, "{} errors of {count} within five seconds", node.errors);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// Send the estimates `estimates` and wait for each to be answered.
+fn answered(vehicle: &Vehicle, listener: &Listener, estimates: std::ops::Range<u32>) -> triq::Result {
+    for n in estimates {
+        vehicle.estimate.send(at(n))?;
+        next(listener)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn that_it_flies_a_waypoint_at_the_least_height_is_said_when_it_becomes_so_and_never_in_place_of_a_refusal()
+-> triq::Result {
+    // Its mission's one waypoint is 1 m up. A least height of 1.5 m puts it lower: the node says it
+    // flies it at that height once, when it becomes so, not in every run, 400 times a second at
+    // 400 Hz. A mission it cannot fly is said, and not overwritten by that again. Back at half a
+    // metre the waypoint is not lower; at 1.5 m again, told while the node is paused with a mission
+    // it cannot fly waiting for it, the node says the refusal in that run, and that the waypoint is
+    // lower in a later one: four things said in all. The node may be run with nothing to take, and
+    // says what it has to then.
+    let (rt, vehicle, listener) = started("manager-low", Value::Null)?;
+    vehicle.mission.send_slice_with(&mission(), Mission { revision: 0, repeat: false })?;
+    wait_until_taken(&rt, "mission", 1);
+    answered(&vehicle, &listener, 0..4)?;
+    rt.set_params("manager", json!({ "min_height": 1.5 }))?;
+    answered(&vehicle, &listener, 4..20)?;
+    let low = "waypoint 0 is 1 m above the ground, lower than min_height, 1.5 m";
+    let (count, said) = errors(&rt, 1);
+    assert!(count == 1 && said.as_deref().is_some_and(|said| said.contains(low)), "{count}: {said:?}");
+    let slow = [Waypoint { speed: 0.0, ..mission()[0] }];
+    vehicle.mission.send_slice_with(&slow, Mission { revision: 1, repeat: false })?;
+    wait_until_taken(&rt, "mission", 2);
+    answered(&vehicle, &listener, 20..36)?;
+    let (count, said) = errors(&rt, 2);
+    assert!(count == 2 && said.as_deref().is_some_and(|said| said.contains("speed")), "{count}: {said:?}");
+    rt.set_params("manager", json!({}))?;
+    answered(&vehicle, &listener, 36..38)?;
+    rt.pause("manager")?;
+    rt.set_params("manager", json!({ "min_height": 1.5 }))?;
+    vehicle.mission.send_slice_with(&slow, Mission { revision: 2, repeat: false })?;
+    vehicle.estimate.send(at(38))?;
+    rt.resume("manager")?;
+    next(&listener)?;
+    answered(&vehicle, &listener, 39..55)?;
+    let (count, said) = errors(&rt, 4);
+    assert!(count == 4 && said.as_deref().is_some_and(|said| said.contains(low)), "{count}: {said:?}");
     Ok(())
 }

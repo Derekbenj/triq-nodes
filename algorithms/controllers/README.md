@@ -34,19 +34,22 @@ wrench:   Output<Wrench>         force [0, 0, −thrust] and torque, body axes, 
 ```
 
 It runs when either input has something. It takes the newest command, then answers every estimate
-waiting, in order, with `dt` from the estimates' own times. The first estimate, time that goes back
-(the world started again) and a gap of more than 0.1 s start the loops again, and are not
-answered. An estimate of the same moment as the last, as two sources of one body would send, is
-passed over and changes nothing; one whose time is not a number is refused, reported, and changes
-nothing.
+waiting, in order, with `dt` from the estimates' own times, as "What the nodes share" says.
 
 A command is followed until a newer one comes or it is `timeout` seconds old, counted in the
-estimates' time from the first estimate after it. One that is stale, or not valid, is let go of
-for good: a command from before the world started again stays stale, however far the new clock
-runs. With no command to follow the node sends nothing and its loops are cleared: the body stops
-its rotors by itself when it hears nothing. A step the cascade refuses (a number that is not
-finite, an attitude its mode cannot work with) sends nothing and is reported as the node's error.
-New settings rebuild the controller; the command and the time stay.
+estimates' time from the first estimate after it. **A command that is not valid is a goodbye**: the
+flying is over, and the node lets go at once, sends nothing, and clears its loops, so the body stops
+its rotors by itself; it stays let go until a command that is valid comes. **One that goes stale
+with no goodbye is a failure** of whoever sent it, with the vehicle in the air: from then on the
+node answers every estimate holding the vehicle still, a velocity of nothing and no yaw rate
+(`VELOCITY_YAW_RATE` with nothing), and says so on the node, once. It trusts the estimate's
+velocity, and holds no place: what pushes the vehicle moves it, and its velocity loops' integrals,
+which learn the distance since the hold began, bring it back part of the way ("How far a
+controller holding with no follower drifts", below). A command that comes again is followed again.
+Before its first command it sends nothing, and after the world starts again it does as "What the
+nodes share" says. A step the cascade refuses (a number that is not finite, an attitude its mode
+cannot work with) sends nothing and is reported as the node's error. New settings rebuild the
+controller; the command and the time stay.
 
 A mode enters the chain where its values are:
 
@@ -85,16 +88,48 @@ controller has no such place; this one is ROScopter's.
 
 Every kind here runs when either of its inputs has something. It takes the newest of what it
 follows, then answers every estimate waiting, in order, with `dt` from the estimates' own times,
-and what it sends has the estimate's time. The first estimate, time that goes back (the world
-started again) and a gap of more than 0.1 s start its loops again, and are not answered. An
-estimate of the same moment as the last is passed over; one whose time is not a number is
-refused and reported. What it follows is followed until something newer comes or it is `timeout`
-seconds old, counted in the estimates' time from the first estimate after it; one that is stale,
-or not valid, is let go of for good. With nothing to follow a node sends nothing and its loops are
-cleared, and whoever hears it lets go in turn, down to the body, which stops its rotors. A step
-the arithmetic refuses sends nothing and is reported as the node's error. New settings rebuild
-the arithmetic; what it follows and the time stay. This is `src/following.rs`, which the
-cascade's node uses too.
+and what it sends has the estimate's time. **Time is the path manager's**: an estimate of the same
+moment as the last, as two sources of one body would send, or less than a second older, is passed
+over, and nothing is sent or changes; one a second or more older is of another world, which
+started again (`src/following.rs`, `ANOTHER_WORLD`, and the path manager's `src/route.rs`, which
+has the same rule). The first estimate, one of another world, and a gap of more than 0.1 s start
+its loops again, and are not answered. One whose time is not a number is refused and reported. A
+step the arithmetic refuses sends nothing and is reported as the node's error. New settings
+rebuild the arithmetic; what it follows and the time stay.
+
+**An end is said, and a failure is a silence.** That is how the two followers and the two
+controllers keep the contract of `Trajectory::landed` and of `valid` (`src/following.rs`, once for
+all four, through `Following` and the trait `Follows`):
+
+- **A goodbye**, a trajectory that has landed or a command that is not valid, is said for as long
+  as it is true, and **it takes two to end a flight**. A path manager judges a landing by how the
+  vehicle moves, and a vehicle that hovers moves as one that stands. So a node lets go once it sees
+  for itself that the flying is over (`Follows::sees_it_is_over`): a controller at once; a follower
+  once it sees the ground carry the vehicle, which is when, for `settle_seconds` running, it has
+  asked no more than `grounded_lift` g and the vehicle has been slower than `settle_speed`. It
+  sees this at every step, whatever it is told, and afresh after a gap or a pause. Until then it
+  follows the landed trajectory as any other: it is at rest where the landing ends, its depth under
+  the ground, so a vehicle on the ground is pressed onto it and one still in the air is brought
+  down. Let go, a follower answers every estimate with a command that is not valid, with the
+  estimate's time, so that the controller after it lets go in turn, and a controller sends
+  nothing, and the body stops its rotors; whatever the age of what it was told, until it is told
+  something that is not a goodbye. A path manager that has landed says so for every estimate until
+  it flies again, so a follower that was busy, paused, or came to listen late hears it.
+- **A silence** is a failure, with the vehicle in the air: a path manager or a follower paused, or
+  whose program died. What it was told last is followed until it is `timeout` seconds old,
+  counted in the estimates' time from the first estimate after it, and then held, answering every
+  estimate: a follower holds the place and yaw it was told last, at rest; the cascade holds the
+  vehicle still, at a velocity of nothing; the quaternion controller, which has no velocity loop,
+  holds it level and stops its rise or fall. The node says so, once, as its error. What comes
+  again is followed again, and nothing more is said; a second failure is said again.
+- **Before the first** it sends nothing. What it was told before the world started again is let go
+  of, and nothing is sent until something new comes, unless it is followed until something newer
+  comes: a goodbye it has let go on is said on, and under a `timeout` of 0 what it was told is
+  followed on. A `timeout` of 0 follows what it is told until something newer comes.
+
+A node resumed after a pause answers the estimates that waited for it, oldest first, with the
+newest it was told, whose age it counts from the oldest of them: past `timeout` of them it holds
+it, and says so, though it is fresh; from the next estimate it follows it.
 
 ## `trajectory_follower`
 
@@ -124,6 +159,10 @@ the heading's turn change the force.
 It refuses a body pitched straight up or down, which has no heading, and one within 10⁻⁶ of being
 on its side, where no thrust holds it up.
 
+Told the vehicle has landed, it follows that until it sees the ground carry the vehicle, and then
+tells the cascade there is nothing to hold ("What the nodes share"). The lift it asks is the upward
+part of the force per unit of mass, over gravity.
+
 With `induced_drag`, the rotors' drag is fed forward: the acceleration to make has c·v more along
 the trajectory's level velocity, c = `induced_drag`·g, and the jerk the pitch rate is worked from
 has c times its level acceleration more. "The drag fed forward", below, says why, and what it
@@ -146,6 +185,9 @@ front is as near the heading as a direction square to the down axis can be (Mell
 the product rule, and the rates are how the axes turn into each other: about the front the right
 turns toward down, ω_x = ẏ·z; ω_y = ż·x; ω_z = ẋ·y. The angular acceleration is their
 derivatives, ω̇_x = ÿ·z + ẏ·ż and so on round.
+
+Told the vehicle has landed, it lets go once it sees the ground carry the vehicle, as the
+trajectory follower does, the lift being the upward part of the force it aims with.
 
 That, of the trajectory, is `reference`. `attitude` and `thrust` are the same construction of the
 acceleration the position loops correct (the trajectory follower's loops), with nothing of how the
@@ -234,7 +276,13 @@ Nothing between the attitude it is given and the torque it sends is an Euler ang
 It refuses a command that is not valid, an attitude (the body's, the target's or the reference's)
 that is no rotation, a thrust less than nothing, and a number that is not finite, given or worked
 out, and nothing it sends is not a number. Quaternions of either sign and of any length but none
-are the rotations they point along.
+are the rotations they point along. As a node, a command that is not valid lets it go at once; one
+that goes stale with no goodbye is held: it aims at the body's own attitude with its tilt taken off
+the shortest way, level and facing as it does, so that nothing about down is off and only the
+damping of the rate about down acts, with the thrust that carries the weight and stops a rise or a
+fall, m·(g + k·v_down) with k its `vertical_damping`, within its thrust limits. It has no loop on a
+velocity across, and does not stop a drift over the ground: from a 3 m/s leg it coasts on 7.8 m,
+slowed by the air alone (`tests/tracks.rs`).
 
 ## `velocity_commander`
 
@@ -323,8 +371,8 @@ xbox node sends one all-zero state when its controller is unplugged), and one no
 `timeout` seconds of the estimates' time, counted from the first estimate after it, is taken as one
 whose sticks are let go: the vehicle stops as above, and keeps the height it held, or, if the
 triggers were moving that, the height it is at. A vehicle in the air must not fall because a
-controller's battery died, and one that heard nothing would: the cascade lets go after its timeout,
-and the body stops its rotors. Lost at 3 m/s it stops 4.1 m on, as if let go. A controller let go
+controller's battery died. Were this node silent the cascade would hold the vehicle still, at a
+velocity of nothing, 5 m on from 3 m/s. Lost at 3 m/s it stops 4.1 m on, as if let go. A controller let go
 of for its age stays let go of, as everything followed here is, until a new state is heard. With
 a pilot heard and the sticks at rest on the ground, the cascade is asked to hold the vehicle where
 it is, and its rotors carry the weight; the right trigger then lifts it off.
@@ -388,7 +436,12 @@ again from the next estimate: so a step is stepped back down by settings with no
 again by its own settings given again.
 
 It is wired in a follower's place, on the cascade's `command`, and so the same warning holds as for
-the velocity commander: a cascade hears one sender at a time. A step of yaw rate on the defaults'
+the velocity commander: a cascade hears one sender at a time.
+
+**Neither this node nor the velocity commander says goodbye**: neither knows when the flying is
+over. With one of them paused or removed, its cascade's commands go stale, and the cascade holds
+the vehicle still for ever, where before the rotors stopped within a second. Only removing or
+pausing the cascade stops them. A step of yaw rate on the defaults'
 `VELOCITY_YAW_RATE`, flown by the cascade on the reference vehicle, turns it at that rate, to the
 right (`tests/signal.rs`).
 
@@ -407,17 +460,18 @@ reference vehicle, 3.5 kg with J = diag(0.08, 0.08, 0.12) kg m², and every `tau
 | `mass`, `gravity` | 3.5 kg, 9.81 m/s² | the vehicle's weight is their product |
 | `position` | kp 0.5, 1, 1; ki 0.01, 0.01, 0; kd 0.1, 0.4, 0.4; no limits | north, east, down: m/s per m |
 | `velocity` | kp 0.1, 0.1, 0.4; ki 0.01; kd 0.1; down from −1/0.65 to 0.5 | north, east, down: g per m/s |
-| `attitude` | kp 5, 5, 2; ki 0, 0, 0.002; kd 0.8, 0.8, 1; ±10 | roll, pitch, yaw: N m per rad |
-| `rates` | kp 0.5; ±10 | roll, pitch, yaw rate: N m per rad/s |
+| `attitude` | kp 5, 5, 2; ki 0, 0, 0.002; kd 0.8, 0.8, 1; ±10, ±10, ±0.39 | roll, pitch, yaw: N m per rad |
+| `rates` | kp 0.5; ±10, ±10, ±0.39 | roll, pitch, yaw rate: N m per rad/s |
 | `yaw` | kp 4, kd 2; ±1 | yaw to yaw rate: rad/s per rad |
 | `max_angle` | 25° in radians, less than π/2 | the most roll and pitch asked for |
 | `max_rate` | 60°/s in radians | the most roll, pitch and yaw rate asked for |
-| `max_torque` | 10 N m | about each of the body's axes |
+| `max_torque` | 10, 10 and 0.39 N m | about the body's front, right and down |
 | `min_throttle`, `max_throttle` | 0.4, 0.85 | the least and the most thrust, as throttle |
 | `equilibrium_throttle` | 0.65, between the two | the throttle that hovers |
 | `timeout` | 0.5 s | how long a command is followed; 0 follows it until a newer one comes |
 
-The gains are flightstack's `ControllerConfig` defaults.
+The gains are flightstack's `ControllerConfig` defaults; the limits about down are not, as the
+quaternion controller's are not (below, and "What was checked and changed").
 
 A loop whose output nothing is added to before it is limited is held within that limit as well as
 its own: the attitude and rate loops within `max_torque`; the north and east velocity loops within
@@ -437,6 +491,8 @@ loop whose own limits leave nothing of that is refused, by its name.
 | `min_lift` | 0.4 g, more than 0 and no more than 1 | the least of the thrust asked for upward |
 | `induced_drag` | 0 s/m, 0 or more | the rotors' drag fed forward, as the multirotor model's `induced_drag`: 0.05 for the reference vehicle; 0 feeds none |
 | `timeout` | 0.5 s | how long a trajectory is followed; 0 follows it until a newer one comes |
+| `grounded_lift` | 0.95 g, no less than `min_lift` | the most lift it asks of a vehicle the ground carries (below) |
+| `settle_speed`, `settle_seconds` | 0.1 m/s, 1 s, the path manager's | told the vehicle has landed, it lets go once, for this long running, it has asked no more than `grounded_lift` and the vehicle has been slower than this |
 
 The gains are flightstack's `FollowerConfig` defaults. The limits are not the reference's, which
 has none: they are what the cascade's default limits make level under 9.81 m/s², as the cascade
@@ -444,6 +500,20 @@ holds its own velocity loops. Across, 9.81·tan 25° = 4.57 m/s² either way; do
 9.81·(1 − 0.85/0.65), 3.02 m/s² up, to 9.81·(1 − 0.4/0.65), 3.77 m/s² down; the heading's rate,
 the cascade's 60°/s. They are plain numbers: a follower told another gravity keeps them, and a
 vehicle with other limits gives its loops its own.
+
+`grounded_lift` is chosen here, as neither reference has one. It is as near the weight as a fall in
+the air can still not be taken for the ground: asked for 0.95 g for a second, a vehicle in the air
+falls at 0.49 m/s, five times `settle_speed` (a follower told it has landed pulls a vehicle in the
+air down besides, so it is never slow there). And it is above what a follower presses with on the
+ground: 0.86 to 0.90 g as the vehicle touches, with its reference still coming down, 0.76 g once it
+is at rest at the landing's depth, 0.6 m under the resting centre by default, and 0.94 g with the
+estimate reading the vehicle 0.45 m low, nearly the most a landing still comes down to the ground
+with (the path manager's README). At 0.9 g a follower whose estimate read 0.15 m low went on
+pressing, rotors turning on the ground, for 11 s after `LANDED`, and 0.45 m low for 111 s. A
+vehicle heavier than `mass`, whose loops learned to ask more, presses with that much more.
+Settings under which a vehicle in the air could look carried, (1 − `grounded_lift`)·`gravity`·
+`settle_seconds` no more than `settle_speed`, are refused, as is a `grounded_lift` below `min_lift`,
+which it never asks less than.
 
 ### `flatness_follower`
 
@@ -456,6 +526,7 @@ vehicle with other limits gives its loops its own.
 | `induced_drag` | 0 s/m, 0 or more | as the trajectory follower's |
 | `max_tilt` | 25° in radians, more than 0 and less than π/2; `null` for none | the most the corrected force leans from upright: kept upright, or, `null`, flown as told |
 | `timeout` | 0.5 s | as the trajectory follower's |
+| `grounded_lift`, `settle_speed`, `settle_seconds` | 0.95 g, 0.1 m/s, 1 s | as the trajectory follower's; the lift is the upward part of the force it aims with |
 
 It has no heading loop: the heading is in the attitude, and the quaternion controller holds it.
 `max_tilt` is the quaternion controller's default, and `min_lift` its least thrust, 0.4 of the
@@ -466,11 +537,13 @@ limits. A vehicle meant to turn over gives the follower and the controller no ti
 
 | Setting | Default | What it is |
 | --- | --- | --- |
+| `mass`, `gravity` | 3.5 kg, 9.81 m/s² | the weight it carries while it holds the vehicle level, when its commands stop coming |
 | `inertia` | diag(0.08, 0.08, 0.12) kg m², row by row | finite, symmetric and positive definite |
 | `attitude` | kp 5, 5, 2; ki 0, 0, 0.002; kd 0.8, 0.8, 1; ±10, ±10, ±0.39 | about front, right, down: N m per unit of error, damped per rad/s of rate error |
 | `max_torque` | 10, 10 and 0.39 N m | about the body's front, right and down |
 | `min_thrust`, `max_thrust` | 21.13 N, 44.90 N | the least and the most thrust, in newtons, for the 3.5 kg vehicle |
 | `max_tilt` | 25° in radians, more than 0 and less than π/2; `null` for none | the most a target's down axis is from the world's |
+| `vertical_damping` | 1/s, more than 0 | how fast a hold stops a rise or fall: it dies in one over this, in seconds |
 | `timeout` | 0.5 s | how long a command is followed; 0 follows it until a newer one comes |
 
 The loops are the cascade's attitude loops, flightstack's `ControllerConfig`, which its geometric
@@ -479,6 +552,12 @@ throttle limits make, 0.4 and 0.85 of the weight over 0.65, and the tilt limit i
 thrust limits are newtons for the 3.5 kg vehicle, not shares of a weight: a lighter vehicle on these
 defaults cannot come down (a 2 kg one weighs 19.6 N, less than the least thrust), and is given its
 own.
+
+`mass`, `gravity` and `vertical_damping` are for its hold alone, when its commands stop with no
+goodbye. A rise or fall dies in one over `vertical_damping` seconds, a second by default: from
+3 m/s, the fastest the path legs fly by default, that asks for 3 m/s² more or less than the weight's
+thrust, within both the least thrust, 3.77 m/s² below it, and the most, 3.02 above it. Faster, it
+is held to those.
 
 About down the reference has 10 N m. A quad's rotors turn it about down only by their reaction,
 κ = k_Q/k_T = 0.0187 m of torque per newton of thrust: at most κ·T without raising the thrust T
@@ -530,7 +609,7 @@ turns a hovering vehicle where it is at 1 rad/s, under the cascade's 60°/s.
 
 ```
 src/lib.rs               offer(), the kinds' names
-src/following.rs         what every node does with time: dt from the estimates, the newest of what it follows
+src/following.rs         Following, Follows, Told: what the followers and controllers do with time and with what they are told
 src/pid.rs               Pid: one loop
 src/cascade.rs           Cascade and CascadeSettings: the modes, as a plain struct
 src/cascade/node.rs      its node
@@ -555,6 +634,8 @@ tests/quaternion.rs      the quaternion controller a step at a time
 tests/tracks.rs          both tracks flying triq-models' reference multirotor at 400 Hz
 tests/offer.rs           the cascade's node over triq
 tests/offer_tracks.rs    the other three nodes over triq
+tests/following.rs       each follower and controller a step at a time: a goodbye, a silence held, and before the first
+tests/offer_chain.rs     a follower and a cascade over triq: one paused and resumed, and the goodbye after a landing
 tests/pilot.rs           the velocity commander a step at a time, and flying the reference vehicle with the cascade
 tests/offer_pilot.rs     the velocity commander over triq
 tests/signal.rs          each waveform at a quarter, a half and three quarters of its period and either side of its edges; a step of yaw rate flown
@@ -582,8 +663,9 @@ rotors', and for the cascade track its lag.
 | the same eight with no air | 0.18 m | 0.0004 m | see below |
 | the same eight, the drag fed forward | 0.144 m | 0.017 m | 0.177 m and 0.043 m: 0.79 of the cascade's 0.184 m in still air, and the air left, 0.029 m across and 0.032 m up |
 | circle, 2 m at 1 rad/s, the drag fed forward | 0.127 m | 0.048 m | 0.178 m and 0.056 m: 0.79 of the cascade's 0.223 m in still air, and the air left, 0.050 m across and 0.025 m up; without it, 0.55 m and 0.70 m |
-| a half turn in place | 4 mm off | 3 mm | 1 cm: no torque about down asked is more than the rotors make |
-| 20 m north-east while turning to face south | tilts 35.5° at most | 27.3° | 40° and 30°: a box of 25° by 25° is 33.4° diagonally, a cone 25° |
+| a half turn in place | 2 mm off | 3 mm | 1 cm: no torque about down asked is more than the rotors make |
+| knocked into a spin of 5 rad/s, or 2, about down | climbs nothing; back on its heading after 6.6 s, or 4.4 s | 0.2 mm; 3.0 s, or 2.3 s | 1 cm, and on its heading after 12 s: the same; on 10 N m the cascade track climbed 3.43 m, or 0.37 m |
+| 20 m north-east while turning to face south | tilts 35.3° at most | 27.3° | 40° and 30°: a box of 25° by 25° is 33.4° diagonally, a cone 25° |
 | a dive at 7 m/s² it cannot keep up with, on the defaults | | level, 1.14 m above at most, within 5 cm by 3.9 s | 1°, 1.5 m, within 5 cm after 7 s; with no floor on the correction and no limits it turns over, 179.6° |
 | a metre down at the path legs' default limits, 5 m/s², on the defaults | | 8.9 cm off at most, below the end at 1.5 s; within 5 cm by 2.2 s | 12 cm, and 5 cm after 2.5 s: the legs ask for more than the vehicle makes either way |
 | upside down, 20 m up | | falls 5.4 m, level in 1.3 s | 7 m, 2 s |
@@ -591,6 +673,17 @@ rotors', and for the cascade track its lag.
 | the same about (1, 0, 1)/√2 | | 33.0°, 0.04 m, 0.81 m | the same |
 | a loop of 3 m at 3 rad/s across the heading, in still air | | within 0.29 m, through upside down | 0.3 m |
 | a flip through 90° of pitch, the controller alone | refused at 90° | within 0.065 rad of the flip, falls 5.6 m | 0.1 rad, 7 m |
+| a hover 3 m up whose trajectory stops for 2 s or 30 s | as if it had not stopped, to the last bit | the same | held at rest, the trajectory is what it was |
+| a 3 m/s leg whose trajectory stops for 2 s or 30 s | 0.98 m behind; goes 1.64 m past where it stopped, within 0.1 m of it 4.8 s after, 3 cm at 30 s | the same | 2 m, and within 0.1 m after 6 s: linear, 1.32 m and 3.5 s, with the cascade's lag 1.66 m and 4.8 s |
+| the follower paused for 2 s or 30 s in that leg | held still, 4.26 m or 5.02 m on; height within 1.8 cm | level, coasts 4.87 m or 7.85 m; height within 1 mm | the cascade 5.45 m: half a second at 3 m/s, its velocity loops' modes, 1.137·v, and its lag; the quaternion track 4.99 m and 7.92 m, the air alone slowing it; 0.18 m of height, both |
+| the follower lost in a climb at 3 m/s | stops 3.19 m on, and creeps back toward where its hold began at no more than 2.3 cm/s | stops 4.43 m on, and is still | 3.3 m, 0.045 m/s; 4.6 m, 1 mm/s |
+| held alone from upside down, 50 m up | | turns over in 0.4 s, falls 5.7 m, and is still | 50 m: aloft |
+| held alone from a tumble at 720°/s | | rises 0.66 m, goes 3.9 m across, and is still | 1 m up, none down |
+| hovering 12 m up, its follower told the vehicle has landed 12 m under the ground, the estimate 9 m low, right or 9 m high | comes down at 3.51 m/s at most, touches at that, and is let go a second after it rests | the same | 3.69 m/s, the descent window's, (kp·3 + ki·3·6 s)/kd; let go a settle second after it rests, to 2 steps |
+| hovering 0.3 m up, told the vehicle has landed half a metre under the ground | touches at 0.66 m/s, let go a second after | the same | 0.91 m/s, kp·0.8/kd |
+| resting, its follower kept from running for 0.6 s or 2 s across a landed trajectory | let go a settle second and a step after it resumes; rests throughout | the same | the same, to 2 steps; 1 mm of height |
+| resting, its estimate reading it up to 0.45 m low, told it has landed | let go a settle second after its first step | the same | the same, to 2 steps: it asks 0.939 g at most, under 0.95 |
+| the follower paused 2 s in a 3 m/s leg, resumed, and paused again in a still hover | moves 0.5 mm in its second hold | 0.9 mm | 5 cm; 2.0 m when the first hold's integrals were kept |
 
 On the same smooth trajectory the quaternion track follows more closely than the cascade track, but
 only where the air does not swamp both. The cascade is told roll and pitch and nothing of how they
@@ -717,8 +810,14 @@ every yaw loop takes the short way (the C++ wrapped yaw in the position modes on
 **A loop that sat out a mode.** Each loop keeps its last measurement however long it sits out, so
 in the reference a loop a new mode starts using differentiates across all the time it was idle:
 held over the origin, flown 100 m by velocity and asked to hold position again, the position loops
-differentiate 100 m in one step. Here a change of mode starts every loop's history again, and keeps
-what each has learned.
+differentiate 100 m in one step. Here a change of mode starts every loop's history again. A loop
+the new mode uses keeps what it has learned; **a loop out of use forgets**: one a step does not use
+starts again, and remembers nothing of an earlier use. A loop learns for the mode it serves, and
+what it learned there is wrong for the next use. The second review found the velocity loops, which
+on the first track a hold uses and nothing else, beginning a second hold with what the first had
+learned: a follower paused 2 s in a 3 m/s leg, resumed, and paused again in a still hover flew the
+vehicle 2.72 m back and kept it there, where with no hold before it stayed (`tests/tracks.rs`,
+`tests/cascade.rs`).
 
 **Euler angles and ±90°.** The angles come from the rotation matrix, pitch as the atan2 of how far
 the front axis points down over how far it points level, which is well conditioned near ±90°.
@@ -727,6 +826,19 @@ Within 10⁻⁶ of cos θ = 0 the modes with angles are refused, where the refer
 refusal is the narrow end of a wider band: φ̇ and ψ̇ grow as 1/cos θ, 115 times the body's rates at
 89.5°, so the angle loops' damping, right as it is, swamps them within a few degrees of vertical,
 and the modes with angles fly poorly there.
+
+**The torque about down** (`ControllerConfig`, 10 N m about each axis). A quad's rotors turn it
+about down only by their reaction, κ = k_Q/k_T = 0.0187 m of torque per newton of thrust for the
+reference quad: at most κ·T without raising the thrust T they make, 0.4 to 0.8 N m between the
+least thrust and the most. Asked for more, the allocation raises their thrust to make it, and the
+body climbs: when the whole stack was flown together, a hovering vehicle knocked into a spin of
+5 rad/s about down climbed 3.43 m, its thrust raised to 50.7 N; at 2 rad/s, 0.37 m. The least thrust
+the cascade sends is 0.4 over the 0.65 that hovers of the weight, 21.13 N, where κ·T is 0.395 N m. So
+0.39 N m about down by default, as the quaternion controller has it, and the loops that make torque
+about down, from yaw (`attitude[2]`) and from the yaw rate (`rates[2]`), are held to it by their
+own limits as well. Spun at either rate it climbs nothing a test can see, and the spin stops at
+0.39 N m on 0.12 kg m², 3.25 rad/s², in 1.5 s from 5 rad/s; the heading the spin carried it from is
+then turned back at 60°/s. A turn asked of it at the yaw rate limit, 60°/s, is reached in 0.32 s.
 
 #### Noted and left as the reference has them
 
@@ -847,8 +959,8 @@ Mellinger and Kumar's are the trajectory's own, whatever it asks. Near free fall
 as one over the thrust: a millimetre a second squared from it, with 0.5 m/s³ of jerk, asks for
 500 rad/s. And a trajectory may ask for less thrust than the vehicle makes: the reference vehicle
 sinks at no more than g − 21.13/3.5 = 3.77 m/s², and the path legs' default limit is 5 m/s², so the
-last metre of a landing asks for 16.8 N. Refused, it would leave the follower silent and the body
-with its rotors stopped. Kept upright, the trajectory's own force is floored at the least lift
+last metre of a landing asks for 16.8 N. Refused, it would leave the follower silent, and the
+controller after it holding the vehicle level where it could not follow. Kept upright, the trajectory's own force is floored at the least lift
 before the reference is built, with its upward jerk and snap dropped while the floor holds: the
 reference is always one the vehicle can fly, and that metre is flown, a little behind. Flown as
 told, the reference is the trajectory's own, as theirs is, and what asks for less than the least
@@ -1055,3 +1167,189 @@ pause, single period and reset services are left out: new settings start any sig
 **Which value.** ROScopter's `controller_output` counts from 1, here `value` from 0, as the
 command's `values` are indexed. ROScopter's `controller_mode` allows 0 to 10 (`:363-364`), leaving
 out its own mode 11; here any of the twelve.
+
+### A silence is not a goodbye
+
+**The fault, as it was first found** when the whole stack was flown together. The stack had one way
+to say that the flying is over: to stop sending. A path manager that has landed went quiet, the
+follower with nothing to follow went quiet, the controller went quiet, and the body, hearing no
+wrench, stopped its rotors. That is right after a landing. But a path manager that is paused, or
+whose program died, with the vehicle in the air, said exactly the same, and the vehicle fell: with
+the manager silent for 2 s at 3 m up it hit the ground at about 7 m/s; the follower silent 2 s, or
+the cascade 0.6 s, did the same, and no node reported anything.
+
+**What the review of the first mend found.** A controller left alone held the vehicle level with
+the weight's thrust, which keeps whatever rise or fall it has, for ever: with the follower lost in
+a climb at 3 m/s it climbed on at 2.6 m/s, 133 m up after 114 s; in a takeoff, 48 m after a minute;
+in a brake or the last metre of a landing it sank to the ground and sat there with its rotors at
+hover; from upside down at 50 m the quaternion controller levelled in 0.9 s and then fell the whole
+50 m; from a tumble it was left sinking at 0.3 to 0.8 m/s. And the goodbye was one message, and one
+message is one chance: with the follower paused at touchdown, its goodbye waited in its queue while
+the hold lifted the vehicle slowly, and when the follower resumed the rotors stopped in the air, a
+drop at 4.35 m/s from 0.98 m after a 30 s pause; and a follower busy for a tenth of a second across
+`LANDED`, its manager's program stopped just after, never heard it, and the rotors turned on the
+ground for good.
+
+**What the second review found.** The path manager, mended to say `LANDED` only of a vehicle no
+higher than its landing's depth, guarded nothing where it was needed. A quadcopter flown on a
+receiver's altitude needs a depth of some 12 m: with that depth, its follower paused in a 12 m hold
+and told to land, the path manager said `LANDED` 57 s later of the vehicle still hovering; resumed,
+the follower heard it and let go, and the vehicle fell 21.3 m (17.6 m/s) with the estimate 9 m low,
+11.9 m (14.0 m/s) with it right, 2.5 m (6.8 m/s) with it 9 m high; at the default depth, 0.16 to
+0.52 m. And an estimate reading the vehicle more than 0.4 m high never landed.
+
+**What changed.** The contract tells an end from a failure, and an end is said for as long as it
+lasts: a path manager that has landed says so for every estimate until it flies again, and so does
+whoever sends commands while it hears it; a command that is not `valid` says there is nothing to
+hold. The followers and the controllers keep it, as "What the nodes share" says. A silence is held:
+a follower at the place and yaw it was told last, at rest; the cascade still, at a velocity of
+nothing; the quaternion controller level, stopping its rise or fall. It takes two to end a flight:
+the path manager says `LANDED` of a vehicle slow for a second with its landing's reference on the
+ground, whatever its height, at rest where the landing ends, its depth under the ground; a follower
+told so lets go only once it sees for itself that the ground carries the vehicle, and until then
+follows it down. The body is the plant, and has no judgement: a wrench that stops coming still
+stops its rotors a quarter second later. Each of these has a test that fails with the rule before
+it (`tests/following.rs`, `tests/tracks.rs`, `tests/offer_chain.rs`, and over triq
+`tests/offer.rs` and `tests/offer_tracks.rs`, which pinned silence before).
+
+**What a vehicle told it has landed now does.** Flown on 25 November 2026 in the second review's
+loop (the whole stack as plain structs at 400 Hz, inputs that keep 32 and take the newest of what
+is followed, the reference multirotor on a ground, both followers feeding the drag forward); not
+pinned by a test unless one is named.
+- *The sequence above, with a depth of 12 m*, the follower resumed 60 s after it was paused in the
+  12 m hold and the path manager said `LANDED` of the hovering vehicle: it comes down at the
+  descent window's speed, 3.61 m/s at most with the estimate 9 m low (21 m up), 3.51 m/s with it
+  right, 3.33 m/s with it 9 m high (3 m up), touches at that speed, and the rotors stop on the
+  ground: the follower lets go a settle second after it touches, on both tracks.
+  `tests/tracks.rs` derives the window's speed, 3.69 m/s, and pins both, from 12 m up.
+- *At the default depth*, the follower paused for 30 s in the last half metre: the path manager
+  says `LANDED` 2.9 s into the pause, of the cascade's vehicle hovering 0.33 m up, and of the
+  quaternion controller's, which its hold has set down on the ground. Resumed, the cascade track
+  comes down at 0.69 m/s and lets go a second after it touches; the quaternion track lets go 0.89 s
+  after it resumes. `tests/tracks.rs` bounds the descent from 0.3 m up, kp·0.8/kd = 0.91 m/s.
+- *An ordinary landing*: the follower lets go at `LANDED`, on both tracks. It presses the vehicle
+  onto the ground from the moment it touches, asking 0.86 to 0.90 g, so its own second ends 0.36 s
+  before the path manager's, which waits for its reference to reach the ground as well. The same
+  with the estimate reading the vehicle up to 0.4 m low; 0.45 m low, 0.31 s after `LANDED`.
+- *The follower kept from running for 0.6 s or 2 s across `LANDED`*, the vehicle on the ground: it
+  lets go 0.93 s after it resumes, seeing afresh over the 80 ms of estimates that waited for it;
+  meanwhile its controller's hold carries the weight, and the vehicle rests. With none waiting, a
+  settle second and a step after it resumes (`tests/tracks.rs`).
+- *The path manager stopped just after `LANDED`*, the follower having heard it: the rotors stop a
+  quarter second later. A landed trajectory that stops coming is held, and still lets the follower
+  go once it sees the ground (`tests/following.rs`).
+- *On the ground with the estimate reading it 3 m or 9 m high*, a depth of 12 m: it sits 8.9 s or
+  27.4 s before `LANDED`, while the landing's reference comes down at 0.4 m/s from where the
+  estimate has the vehicle to the estimated ground, and the rotors stop at `LANDED`: the follower
+  has seen the ground for longer than a second by then.
+
+**What a vehicle now does**, each node paused at 3 m up, or where the phase is, for 2 s, for 30 s,
+and for ever (120 s), on both tracks. Flown on 25 November 2026, after this round's changes, in the
+second review's loop: the whole stack as plain structs at 400 Hz, inputs that keep 32 and take the
+newest of what is followed, a paused node taking the newest of what waited for it when it is
+resumed, both followers feeding the rotors' drag forward, the path manager on its defaults, and the
+reference multirotor on a ground, whose rotors stop a quarter second after their last wrench.
+Heights are of the vehicle's centre, which rests 0.1 m up. Not pinned by a test unless one is
+named: flown again, the numbers may move. Where the tracks differ the cascade's is first.
+
+| Paused | hover | 3 m/s leg | 3 m/s climb | takeoff, 1 m up | brake from 2.9 m/s |
+| --- | --- | --- | --- | --- | --- |
+| path manager | nothing moves | 2.5 m on, and holds; height within 6 cm | stops 2.0 m on and holds | stops 0.27 m on and holds | stops 1.9 m on and holds |
+| follower, 2 s | nothing moves | 4.3 m on, still going 0.9 m/s when resumed; level, 4.9 m on, 1.5 m/s | 3.1 m on; 3.8 m on, still rising 0.6 m/s | 0.49 m on; 0.65 m on, still rising | 3.3 m on, 7 cm lower; 3.5 m on, 12 cm lower |
+| follower, 30 s | nothing moves | 5.0 m on at the farthest, 2.1 m on at 30 s; level, 7.8 m on and still | 3.2 m on at the farthest, 2.7 m on at 30 s; 4.4 m on and still | 0.50 m on at the farthest, 0.38 m at 30 s; 0.76 m on and still | 3.8 m on and still, 8 cm lower; 5.5 m on, 14 cm lower |
+| follower, for ever | nothing moves | 1.5 m on after two minutes, where its hold began; 7.8 m on | 2.24 m on after ten, 0.74 m short of where its hold began; 4.4 m on | 0.27 m on after two minutes; 0.76 m on | 3.8 m on; 5.5 m on |
+| controller | falls: 7.4 m/s | falls: 7.9 m/s | rises 1.2 m and falls: resumed after 2 s, 22.2 m up at 12.9 m/s, it is caught; after 30 s, it hit the ground at 20.2 m/s | falls: 4.5 m/s | falls: 7.6 m/s |
+
+| Paused | last half metre of a landing | the settle second, on the ground |
+| --- | --- | --- |
+| path manager, 2 s or 30 s | the follower holds the last reference, 0.6 m up; resumed, the reference has gone on to its depth, and the vehicle touches at 0.66 m/s or 0.85 m/s; `LANDED` a second later, and the follower lets go at once | rotors at 33 N on the ground for the pause; resumed, `LANDED` a second later, and the follower lets go at once |
+| path manager, for ever | hovers 0.6 m up, for ever | rotors at 31 N on the ground, for ever |
+| follower, 2 s | the cascade stops the descent 0.26 m up, and the quaternion controller 0.15 m up; resumed before `LANDED`, the follower flies the vehicle down, touching at 0.46 m/s or 0.30 m/s, and lets go a settle second after | the rotors carry the weight on the ground for the pause; resumed, the follower is told the vehicle has landed, sees the ground afresh, and lets go 0.93 s after |
+| follower, 30 s | the cascade hovers 0.25 to 0.33 m up; the quaternion controller's hold sets the vehicle down at 0.03 m/s, the rotors at the weight's thrust; `LANDED` is said 2.9 s in. Resumed, the follower is told the vehicle has landed: the cascade's comes down at 0.69 m/s and is let go a second after it touches, the quaternion controller's 0.89 s after it resumes | the same, for 30 s |
+| follower, for ever | the cascade hovers 0.41 m up; the quaternion controller's sits on the ground, rotors at the weight's thrust, for ever | rotors at the weight's thrust on the ground, for ever |
+| controller | drops 0.4 m: 2.9 m/s | the rotors stop |
+
+Resumed, each flies on as its path manager says, from wherever it is. A controller resumed after
+the vehicle hit the ground takes off again, as nothing in the arithmetic knows it hit.
+
+**How far a controller holding with no follower drifts.** The cascade holds still, at a velocity of
+nothing, trusting the estimate's velocity. From 3 m/s across it goes on 5.0 m at the farthest, and
+its velocity loops' integrals, which learn the distance since its hold began, bring it back: 2.1 m
+on at 30 s, and 1.5 m on, where its hold began, after two minutes. In a 3 m/s climb it goes on
+3.2 m, and settles 2.24 m on: its down velocity loop is held at its limit, the least thrust, while
+it brakes, and its integral does not learn there, so it settles 0.74 m short of where its hold
+began (`tests/tracks.rs` bounds both). What pushes it moves it. The quaternion controller holds
+level, which holds no place: from 3 m/s it coasts 7.8 m, slowed by the air alone, but neither rises
+nor falls.
+
+**What the holds take on trust**, recorded with the second review's numbers, flown again here alike,
+and not mended:
+- The quaternion controller's hold takes its weight on trust: it asks for m·(g + k·v_down) of the
+  mass it is told. A vehicle 0.2 kg heavier than its settings sinks at ΔW/(m·k) = 0.56 m/s for
+  ever, and one 0.2 kg lighter climbs as fast. "Neither rising nor falling" is so when the mass is
+  right. The cascade's down velocity loop learns the difference, slowly: 0.2 kg heavier, it sinks
+  3.1 m in 30 s, and is sinking still at 7 cm/s.
+- Both holds trust the estimate's velocity: one that reads 0.5 m/s wrong drifts the cascade's hold
+  at 0.5 m/s for ever, and the quaternion controller's if it is wrong up or down. In a steady wind
+  of 5 m/s the quaternion hold goes downwind at 5 m/s, as it has no loop across; the cascade's
+  leans into it, and in 30 s ends 23 m downwind and 2.5 m higher (the review flew it for longer:
+  26.5 m and 6.3 m).
+- The cascade's hold is hard on a noisy velocity, the first use of ROScopter's derivative on the
+  measured velocity: with white noise of 0.1 m/s at 400 Hz its thrust has a deviation of 7.0 N, is
+  at its most 13% of the time, and the vehicle sinks 2.2 m in 30 s, as the loop's limits clip the
+  noise unevenly. The quaternion hold's thrust has a deviation of 0.35 N, and it does not sink.
+
+**What cannot be mended here,** as it is:
+- A controller that stops drops the vehicle: nothing stands between it and the rotors.
+- A path manager that dies in the last half metre or the settle second leaves the vehicle on or
+  just over the ground with its rotors turning, for good: nothing below it can tell the ground from
+  the air.
+- A follower that dies in the last half metre or the settle second leaves the rotors turning for
+  good: the path manager then says `LANDED` to nobody, and the controller holds.
+- A vehicle that hovers with a dead or paused follower is declared landed, at any height: nothing a
+  path manager hears tells hovering from standing. Its follower, when it hears it, brings it down to
+  the landing's depth under the estimated ground before it lets go; an estimate that reads the
+  vehicle lower than that depth leaves it hovering where the follower brought it, for good.
+- Two failures at once, a follower paused through `LANDED` and the manager's program stopped before
+  the follower takes what it said: the follower never hears it, and holds the last place it knew,
+  at rest. Paused just before `LANDED`, that is under the ground, and it presses the vehicle onto it
+  with 26.5 N for good; paused 0.6 m or 1 m up in the landing, it lifts the vehicle back there and
+  hovers.
+- A goodbye can still be lost one way: triq lets go of an output, and of whatever of it an input
+  had not yet taken, within a quarter second of the node behind it being removed or its program
+  stopping. A manager whose program is stopped within that quarter second of landing, before the
+  follower has taken any of what it said, leaves the follower holding its last reference, on the
+  ground, with its rotors turning, for good. Each node otherwise takes only the newest of what
+  waits for it, which skips a goodbye only for something newer, a new takeoff, which supersedes
+  it; and a full input drops the oldest, never the newest.
+- The velocity commander and the signal generator never say goodbye (above).
+- A path manager made again with `fly` in its settings, its planner sending a mission, flies it
+  from its first waypoint, in the air or from the ground.
+- A stray `Trajectory::default()`, with the path manager gone, is followed to the origin's ground:
+  a follower holds it at rest there, pressing the vehicle onto the ground with 32 N, for good, as
+  it does not say the vehicle has landed.
+- A step back of more than a quarter second in the estimates' time stops the rotors: every node
+  passes over the estimates of the time already flown, sending nothing, and the body stops its
+  rotors a quarter second after its last wrench. Half a second back, a hover 3 m up drops 1.5 m;
+  0.9 s back, it hits the ground at 6.4 m/s. Up to a quarter second, nothing changes.
+
+**Resuming makes the vehicle lunge.** The path manager's timetable runs on while it, or its
+follower, is paused, and when it is resumed the vehicle chases its reference: the review measured up
+to 7.6 m/s after a leg and 9.5 m/s after a climb, past the tilt limit (27.8° against 25°), with a
+step of up to 13 N of thrust. That is the path manager's to decide, how a reference that has run
+away is taken up again, and is not mended here.
+
+**How long after `LANDED` the last wrench is sent.** A follower that has seen the ground carry the
+vehicle for a settle second, as it has in an ordinary landing, answers the estimate it takes the
+landed trajectory with by a command that is not valid, and the controller lets go when it has
+that: the last wrench answers the estimate before `LANDED`, or `LANDED`'s own or the next if the
+follower or the controller runs before the node ahead of it. At 400 Hz that is 2.5 ms either way;
+it was a second, the follower's half second and then the cascade's (`tests/offer_chain.rs`). A
+follower that has not yet seen the ground for a second lets go once it has.
+
+**A step back of less than a second.** The nodes here took any step back in the estimates' time for
+a world that started again, and let go of what they were told; the path manager passes over a step
+back of less than a second and waits. The second review found that, together, a step back of half a
+second in a hover stopped the rotors for a quarter second at 3 m. Now they do as the path manager
+does (`tests/following.rs`, `tests/offer.rs`), and another world is told by the step back itself,
+not by what was told being younger than the new clock.

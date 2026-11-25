@@ -645,6 +645,29 @@ fn what_a_loop_learned_is_kept_when_the_mode_changes() {
 }
 
 #[test]
+fn a_loop_a_mode_does_not_use_forgets_what_it_learned_before() {
+    // Asked to climb at 1 m/s and to turn at 0.5 rad/s, three steps of a quarter second: the down
+    // velocity loop learns 0.5 g up, and the yaw rate loop 0.25 N m, as above. Then roll, pitch, the
+    // same yaw rate and a thrust, for three steps: no velocity loop is used, and the yaw rate loop
+    // learns on, to 0.5 N m. Then a velocity of nothing and the same yaw rate, as a hold asks: the
+    // down velocity loop, out of use in between, starts from nothing, and asks for the weight,
+    // 20 N, not the 30 N of what it learned climbing; the yaw rate loop, which every one of these
+    // modes uses, keeps what it learned, 0.5 N m.
+    let learning = PidGains { ki: 1.0, ..OFF };
+    let settings = CascadeSettings { velocity: [OFF, OFF, learning], rates: [OFF, OFF, learning], ..settings() };
+    let mut cascade = Cascade::new(settings).unwrap();
+    let climb = command(modes::VELOCITY_YAW_RATE, [0.0, 0.0, -1.0, 0.5]);
+    for _ in 0..3 {
+        cascade.step(&Motion::ORIGIN, &climb, 0.25).unwrap();
+    }
+    let turn = command(modes::ATTITUDE_YAW_RATE_THRUST, [0.0, 0.0, 0.5, 20.0]);
+    let turned: Vec<f64> = (0..3).map(|_| cascade.step(&Motion::ORIGIN, &turn, 0.25).unwrap().torque[2]).collect();
+    assert_eq!(turned, [0.25, 0.375, 0.5]);
+    let still = cascade.step(&Motion::ORIGIN, &command(modes::VELOCITY_YAW_RATE, [0.0, 0.0, 0.0, 0.5]), 0.25).unwrap();
+    assert_eq!((still.force, still.torque), ([0.0, 0.0, -20.0], [0.0, 0.0, 0.5]));
+}
+
+#[test]
 fn a_reset_cascade_steps_as_a_new_one_does() {
     let mut cascade = Cascade::new(CascadeSettings::default()).unwrap();
     let asked = command(modes::POSITION_YAW, [1.0, 2.0, -3.0, 0.5]);
@@ -681,6 +704,27 @@ fn the_defaults_are_for_the_reference_vehicle() {
     assert_eq!((defaults.min_throttle, defaults.equilibrium_throttle, defaults.max_throttle), (0.4, 0.65, 0.85));
     assert_eq!(defaults.timeout, 0.5);
     assert_eq!(defaults.check(), Ok(()));
+}
+
+#[test]
+fn by_default_no_torque_about_down_is_asked_that_the_reference_quads_rotors_make_only_by_raising_their_thrust() {
+    // A quad's rotors turn it about down by their reaction alone, κ = k_Q/k_T of torque per newton
+    // of thrust (triq-models' reference multirotor): at most κ·T without raising the thrust T they
+    // make. The least thrust the cascade sends is the weight times 0.4 over the 0.65 that hovers,
+    // 21.13 N, where κ·T is 0.395 N m. So 0.39 N m about down, and the two loops that make torque
+    // about down, from yaw and from the yaw rate, are held to it as well; about the front and the
+    // right, 10 N m as before.
+    let defaults = CascadeSettings::default();
+    assert_eq!(defaults.max_torque, [10.0, 10.0, 0.39]);
+    let kappa = 1.0676952664346183e-6 / 5.707498068750692e-5;
+    let least = kappa * 3.5 * 9.81 * 0.4 / 0.65;
+    assert!(defaults.max_torque[2] < least && least < 0.4, "{least}");
+    for gains in [defaults.attitude[2], defaults.rates[2]] {
+        assert_eq!((gains.min, gains.max), (Some(-0.39), Some(0.39)));
+    }
+    for gains in [defaults.attitude[0], defaults.attitude[1], defaults.rates[0], defaults.rates[1]] {
+        assert_eq!((gains.min, gains.max), (Some(-10.0), Some(10.0)));
+    }
 }
 
 #[test]

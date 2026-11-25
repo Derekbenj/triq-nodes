@@ -26,7 +26,7 @@ mod node;
 pub use node::{QuaternionNode, QuaternionPorts};
 
 use crate::cascade::hold;
-use crate::{Pid, PidGains};
+use crate::{Follows, Pid, PidGains};
 use glam::{DMat3, DQuat, DVec3};
 use serde::{Deserialize, Serialize};
 use std::f64::consts::FRAC_PI_2;
@@ -36,6 +36,10 @@ use triq_message_types::{AttitudeCommand, AttitudeReference, Motion, Wrench};
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct QuaternionSettings {
+    /// Kilograms, and metres per second squared: the weight it carries while it holds the vehicle
+    /// level, when its commands stop coming with no goodbye.
+    pub mass: f64,
+    pub gravity: f64,
     /// About the centre of mass along the body's axes, in kilogram square metres, row by row.
     pub inertia: [[f64; 3]; 3],
     /// From the error about the body's front, right and down to torque: N m per unit of error,
@@ -51,6 +55,10 @@ pub struct QuaternionSettings {
     /// Radians: the most a target's down axis may be from the world's, from more than 0 to less
     /// than π/2. None is no limit, for a vehicle meant to flip.
     pub max_tilt: Option<f64>,
+    /// Per second: how fast a hold stops a rise or a fall, when its commands stop coming with no
+    /// goodbye. It asks for the weight and the mass times this times the speed down more: the
+    /// rise or fall dies in one over this, in seconds.
+    pub vertical_damping: f64,
     /// Seconds a command is followed for, in the time of the motions it answers, unless a newer
     /// one comes. 0 follows it until a newer one comes.
     pub timeout: f64,
@@ -67,12 +75,18 @@ impl Default for QuaternionSettings {
         let pid = |kp, ki, kd, most: f64| PidGains { kp, ki, kd, tau: 0.05, min: Some(-most), max: Some(most) };
         let weight = 3.5 * 9.81;
         Self {
+            mass: 3.5,
+            gravity: 9.81,
             inertia: [[0.08, 0.0, 0.0], [0.0, 0.08, 0.0], [0.0, 0.0, 0.12]],
             attitude: [pid(5.0, 0.0, 0.8, 10.0), pid(5.0, 0.0, 0.8, 10.0), pid(2.0, 0.002, 1.0, 0.39)],
             max_torque: [10.0, 10.0, 0.39],
             min_thrust: weight * 0.4 / 0.65,
             max_thrust: weight * 0.85 / 0.65,
             max_tilt: Some(25f64.to_radians()),
+            // A rise or fall dies in a second. From 3 m/s, the fastest the path legs fly by
+            // default, that asks for 3 m/s² more or less than the weight's thrust, within both the
+            // least thrust, 3.77 m/s² below it, and the most, 3.02 above it.
+            vertical_damping: 1.0,
             timeout: 0.5,
         }
     }
@@ -81,6 +95,11 @@ impl Default for QuaternionSettings {
 impl QuaternionSettings {
     /// Why these settings make no controller, if they do not.
     pub fn check(&self) -> Result<(), String> {
+        let positive = |value: f64| value.is_finite() && value > 0.0;
+        let (mass, gravity) = (self.mass, self.gravity);
+        if !positive(mass) || !positive(gravity) || !(mass * gravity).is_finite() {
+            return Err(format!("mass is {mass} kg and gravity {gravity} m/s²: each must be more than 0"));
+        }
         let inertia = self.inertia();
         if !inertia.is_finite() || inertia != inertia.transpose() {
             return Err(format!("inertia is {:?}: it must be finite and symmetric", self.inertia));
@@ -104,6 +123,9 @@ impl QuaternionSettings {
             && !(tilt > 0.0 && tilt < FRAC_PI_2)
         {
             return Err(format!("max_tilt is {tilt} rad: it must be more than 0 and less than π/2, or null"));
+        }
+        if !(self.vertical_damping.is_finite() && self.vertical_damping > 0.0) {
+            return Err(format!("vertical_damping is {} /s: it must be more than 0", self.vertical_damping));
         }
         if !(self.timeout.is_finite() && self.timeout >= 0.0) {
             return Err(format!("timeout is {} s: it must be 0 or more", self.timeout));
@@ -238,6 +260,46 @@ impl QuaternionController {
         let axis = across.try_normalize().unwrap_or(target * DVec3::X);
         let turned = DQuat::from_axis_angle(axis, tilt - most) * target;
         (turned, (thrust * down.z).max(0.0) / most.cos())
+    }
+}
+
+/// Told there is nothing to hold, it lets go and sends nothing. When its commands stop coming with
+/// no goodbye, it holds the vehicle level, facing as it does: the body's own attitude with its
+/// tilt taken off the shortest way, nothing turning in it, so the error about down is none and
+/// the damping of the rate about down alone stops a turn. Its thrust carries the weight and stops
+/// a rise or fall, m·(g + k·v_down) with k its `vertical_damping`, within its thrust limits. It
+/// has no loop on a velocity across, and does not stop a drift over the ground.
+impl Follows for QuaternionController {
+    type Told = AttitudeCommand;
+    type Answer = Wrench;
+    const HOLDS: &'static str = "the vehicle level, turning at no yaw rate, neither rising nor falling";
+
+    fn start_again(&mut self) {
+        self.reset();
+    }
+
+    fn sees_it_is_over(&self) -> bool {
+        true
+    }
+
+    fn follow(&mut self, motion: &Motion, command: &AttitudeCommand, dt: f64) -> Result<Wrench, String> {
+        self.step(motion, command, dt)
+    }
+
+    fn hold(&self, motion: &Motion, _last: &AttitudeCommand) -> AttitudeCommand {
+        // An attitude that is no rotation is the step's to refuse.
+        let body = rotation("the body's attitude", motion.attitude).unwrap_or(DQuat::IDENTITY);
+        let level = (DQuat::from_rotation_arc(body * DVec3::Z, DVec3::Z) * body).to_array();
+        let QuaternionSettings { mass, gravity, vertical_damping, min_thrust, max_thrust, .. } = self.settings;
+        let thrust = (mass * (gravity + vertical_damping * motion.velocity[2])).clamp(min_thrust, max_thrust);
+        // A speed that is not a number is the step's to refuse; the thrust is then the weight's.
+        let thrust = if thrust.is_finite() { thrust } else { (mass * gravity).clamp(min_thrust, max_thrust) };
+        let reference = AttitudeReference { attitude: level, rates: [0.0; 3], angular_acceleration: [0.0; 3], thrust };
+        AttitudeCommand { time: motion.time, reference, attitude: level, thrust, valid: true }
+    }
+
+    fn farewell(_time: f64) -> Option<Wrench> {
+        None
     }
 }
 

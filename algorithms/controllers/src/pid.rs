@@ -83,6 +83,11 @@ impl Pid {
         self.last = None;
     }
 
+    /// Whether it has a sample to go on from: it has stepped since it was made, reset or restarted.
+    pub(crate) fn has_history(&self) -> bool {
+        self.last.is_some()
+    }
+
     /// The output for a measurement `dt` seconds after the last one, toward `target`.
     ///
     /// `rate`, if it is known, is how fast the measurement changes, and is used in place of the
