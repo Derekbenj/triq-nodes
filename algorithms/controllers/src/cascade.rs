@@ -198,7 +198,8 @@ pub struct Cascade {
     rates: [Pid; 3],
     yaw: Pid,
     /// The mode of the last step. When it changes, every loop starts its history again: one
-    /// that sat out the last mode would differentiate across all the time it sat out.
+    /// that sat out the last mode would differentiate across all the time it sat out. A loop the
+    /// new mode uses keeps what it learned; one it does not use forgets it.
     mode: Option<u32>,
 }
 
@@ -249,6 +250,9 @@ impl Cascade {
             next.mode = Some(command.mode);
         }
         let (torque, thrust) = next.follow(command.mode, command.values, &vehicle, dt)?;
+        // A loop with no history now is one this mode does not use: it starts again, and remembers
+        // nothing of an earlier use.
+        next.every_loop().filter(|loop_| !loop_.has_history()).for_each(Pid::reset);
         *self = next;
         let thrust = thrust.clamp(self.thrust(self.settings.min_throttle), self.thrust(self.settings.max_throttle));
         let limit = DVec3::from_array(self.settings.max_torque);
