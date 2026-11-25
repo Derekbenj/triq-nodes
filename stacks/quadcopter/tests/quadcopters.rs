@@ -84,11 +84,14 @@ fn one_told_to_land_comes_down_on_the_ground_and_its_stack_goes_quiet() -> triq:
     };
     assert!((speed - 0.334).abs() < 0.02, "it touched down at {speed} m/s: {:?}", test.heard.touchdowns);
     // The follower, which has pressed it onto the ground since it touched, sees the ground carry it
-    // and lets go as soon as it hears it has landed, and the cascade after it: over triq each hears
-    // a step late, so its last wrench answers the estimate of `LANDED` or one of the two after it.
+    // and lets go as soon as it hears it has landed, and the cascade after it. Where the manager,
+    // the follower and the cascade each answer an estimate before the next comes, its last wrench
+    // answers the estimate before `LANDED`'s; where each hears a step late, `LANDED`'s or one of
+    // the two after it. The plain flights hold that to the step. Over triq it is as the machine
+    // runs them, and a node it holds back hears some steps later: within a tenth of a second.
     let quiet = test.heard.wrench["alpha"] - landed;
     println!("it touched down {:?}, and its last wrench was {quiet} s after it landed", test.heard.touchdowns);
-    assert!((-0.5 * DT..=2.5 * DT).contains(&quiet), "its last wrench was {quiet} s after it landed");
+    assert!((-1.5 * DT..=0.1).contains(&quiet), "its last wrench was {quiet} s after it landed");
     let body = test.heard.state["alpha"];
     let speed = body.velocity.iter().map(|along| along * along).sum::<f64>().sqrt();
     assert!(speed < 1e-3 && test.heard.off("alpha", [2.0, 0.0, -0.1]) < HELD, "{body:?}");
@@ -257,7 +260,7 @@ fn on_its_estimate_one_told_to_land_lands_and_its_rotors_stop() -> triq::Result 
         "it touched down {:?}, landed at {landed} s, and its last wrench was {quiet} s after",
         test.heard.touchdowns
     );
-    assert!((-0.5 * DT..=1.0 + 2.5 * DT).contains(&quiet), "its last wrench was {quiet} s after it landed");
+    assert!((-1.5 * DT..=1.0 + 0.1).contains(&quiet), "its last wrench was {quiet} s after it landed");
     assert!(test.world.time() - test.heard.wrench["alpha"] > 1.5, "it was quiet only since then");
     let body = test.heard.state["alpha"];
     let speed = body.velocity.iter().map(|along| along * along).sum::<f64>().sqrt();
