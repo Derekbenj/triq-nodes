@@ -33,6 +33,10 @@ impl Kind for DoubleIntegrator {
         heard.listen(&ports.acceleration, step)
     }
 
+    fn told(heard: &Held<wire::Acceleration>, now: Now) -> bool {
+        heard.lately(now).is_some()
+    }
+
     fn drive(
         settings: &model::Settings,
         _: &mut (),

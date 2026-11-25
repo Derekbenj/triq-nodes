@@ -85,6 +85,9 @@ struct Body {
     /// How large its collider is, see [`size`]: how far it moves to start out of another.
     size: f64,
     paused: bool,
+    /// Gravity does not pull it; and how much of gravity pulls it when it does.
+    hung: bool,
+    weighs: f64,
     /// Its velocity, its attitude and its turning, along and about the world's axes, when the
     /// last step ended or it was last put somewhere: what the next step's change is from.
     velocity: DVec3,
@@ -149,6 +152,8 @@ impl World {
             freedom: blueprint.freedom,
             size: size(&blueprint.shape),
             paused: false,
+            hung: false,
+            weighs: gravity_scale(blueprint),
             velocity: DVec3::ZERO,
             attitude: DQuat::IDENTITY,
             turning: DVec3::ZERO,
@@ -217,7 +222,8 @@ impl World {
         rigid.set_body_type(body_type(blueprint.freedom), true);
         rigid.set_locked_axes(locks(blueprint.freedom), true);
         rigid.set_additional_mass_properties(mass(blueprint), true);
-        rigid.set_gravity_scale(gravity_scale(blueprint), true);
+        kept.weighs = gravity_scale(blueprint);
+        rigid.set_gravity_scale(if kept.hung { 0.0 } else { kept.weighs }, true);
         let collider = &mut self.rapier.colliders[kept.collider];
         collider.set_shape(shape(&blueprint.shape));
         collider.set_friction(blueprint.friction);
@@ -232,6 +238,15 @@ impl World {
         let Some(kept) = self.bodies.get_mut(&body) else { return };
         kept.paused = paused;
         self.rapier.bodies[kept.rapier].set_enabled(!paused);
+    }
+
+    /// Hang a body where it is, or let it go: hung, gravity does not pull it, and everything else
+    /// is as it was. It still feels what it would standing there, as what a body feels is its
+    /// change of velocity less gravity's, whether gravity pulls it or not.
+    pub fn hang(&mut self, body: Handle, hung: bool) {
+        let Some(kept) = self.bodies.get_mut(&body) else { return };
+        kept.hung = hung;
+        self.rapier.bodies[kept.rapier].set_gravity_scale(if hung { 0.0 } else { kept.weighs }, true);
     }
 
     /// Take a body out of the world.

@@ -67,6 +67,10 @@ impl Kind for FixedWing {
         heard.listen(&ports.surfaces, step)
     }
 
+    fn told(heard: &Held<wire::Surfaces>, now: Now) -> bool {
+        heard.lately(now).is_some()
+    }
+
     fn drive(
         settings: &model::Settings,
         state: &mut model::State,

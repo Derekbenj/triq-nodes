@@ -32,6 +32,10 @@ impl Kind for Unicycle {
         heard.listen(&ports.drive, step)
     }
 
+    fn told(heard: &Held<wire::Drive>, now: Now) -> bool {
+        heard.lately(now).is_some()
+    }
+
     fn drive(
         settings: &model::Settings,
         _: &mut (),

@@ -62,6 +62,8 @@ pub trait Kind: 'static {
     }
     /// Take what came on its inputs since the last step, as heard at `step`.
     fn hear(ports: &Self::Ports, heard: &mut Self::Heard, step: u64) -> triq::Result;
+    /// Whether its model is told anything now: something an input heard lately.
+    fn told(heard: &Self::Heard, now: Now) -> bool;
     /// What its model asks of the world for the next step of `dt`, moving as `motion` says,
     /// told what it heard lately.
     fn drive(
@@ -96,6 +98,8 @@ struct Node<K: Kind> {
     /// body, and once its motion stopped being a number.
     made: Option<(Handle, K::Memory)>,
     paused: bool,
+    /// It hangs where it started, as its settings say, and has not been driven since.
+    hangs: bool,
 }
 
 /// The bodies of one kind, whichever kind it is: what the world's step does with them.
@@ -123,8 +127,16 @@ impl<K: Kind> Bodies for BodiesOf<K> {
                 Local::Spawn { name, params, ports } => {
                     let settings = params.clone();
                     let heard = K::Heard::default();
-                    let mut node =
-                        Node { ports, settings, heard, places: Vec::new(), size: 0.0, made: None, paused: false };
+                    let mut node = Node {
+                        ports,
+                        settings,
+                        heard,
+                        places: Vec::new(),
+                        size: 0.0,
+                        made: None,
+                        paused: false,
+                        hangs: false,
+                    };
                     if let Err(problem) = node.settle(params, world) {
                         let _ = runtime.report(&name, &problem);
                     }
@@ -166,6 +178,11 @@ impl<K: Kind> Bodies for BodiesOf<K> {
             let Some((handle, memory)) = node.made.as_mut().filter(|_| !node.paused) else { continue };
             let Some(motion) = world.motion(*handle) else { continue };
             let now = Now::new(step, node.settings.timeout, world.dt());
+            // A body that hangs is let go when it is first driven.
+            if node.hangs && K::told(&node.heard, now) {
+                node.hangs = false;
+                world.hang(*handle, false);
+            }
             let actuation = K::drive(&node.settings.model, memory, &node.heard, now, &motion, world.dt());
             world.actuate(*handle, &actuation);
         }
@@ -217,6 +234,7 @@ impl<K: Kind> Node<K> {
                 let handle = world.add(&blueprint, start);
                 world.pause(handle, self.paused);
                 self.made = Some((handle, memory));
+                self.hangs = settings.hangs;
             }
             Some((handle, remembered)) if new_start => {
                 // Asked before anything changes, so that a start that cannot be made changes nothing.
@@ -226,6 +244,7 @@ impl<K: Kind> Node<K> {
                 }
                 world.place(*handle, start);
                 *remembered = memory;
+                self.hangs = settings.hangs;
             }
             Some((handle, remembered)) => {
                 if remodelled {
@@ -233,6 +252,11 @@ impl<K: Kind> Node<K> {
                     *remembered = K::carry(remembered, memory);
                 }
             }
+        }
+        // It hangs from a start, if its settings say so, and never once they say it does not.
+        self.hangs &= settings.hangs;
+        if let Some((handle, _)) = &self.made {
+            world.hang(*handle, self.hangs);
         }
         self.places = settings.mounts();
         self.size = K::size(&settings.model, &blueprint);

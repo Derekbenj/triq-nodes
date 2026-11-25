@@ -53,6 +53,10 @@ impl Kind for Multirotor {
         heard.rotors.listen(&ports.rotors, step)
     }
 
+    fn told(heard: &Heard, now: Now) -> bool {
+        heard.wrench.lately(now).is_some() || heard.rotors.lately(now).is_some()
+    }
+
     fn drive(
         settings: &model::Settings,
         state: &mut model::State,
