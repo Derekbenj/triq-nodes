@@ -52,7 +52,8 @@ pub struct Mission {
 /// to end a flight: whoever follows a trajectory that says `landed` lets go once it sees for
 /// itself that the ground carries the vehicle, which stays still though less lift than its
 /// weight is asked of it. Until then it follows the trajectory, which is at rest where the
-/// landing ended, on the ground or under it: a vehicle still in the air is brought down.
+/// landing ends, under the ground: a vehicle on the ground is pressed onto it, and one still
+/// in the air is brought down.
 ///
 /// A manager that goes quiet has not landed: it has failed, or been paused, with the vehicle
 /// in the air. Whoever follows it then holds the place it was last told, at rest, for as long
