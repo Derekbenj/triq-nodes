@@ -65,7 +65,7 @@ pub fn longest_name(kind: &Group) -> usize {
 /// the body's one mount, at its centre, with the seed 0. Its estimator's settings and its path
 /// manager's heights are worked out from theirs ([`Quadcopter::estimator`],
 /// [`Quadcopter::manager_on_estimate`]).
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Quadcopter {
     pub body: BodySettings,
     pub planner: PlannerSettings,
@@ -76,6 +76,24 @@ pub struct Quadcopter {
     pub gnss: GnssSettings,
     pub barometer: BarometerSettings,
     pub magnetometer: MagnetometerSettings,
+}
+
+impl Default for Quadcopter {
+    fn default() -> Self {
+        Self {
+            // It hangs where it starts until its stack first drives it: on the ground that changes
+            // nothing, and put in the air it stays there until its stack takes its weight.
+            body: BodySettings { hangs: true, ..BodySettings::default() },
+            planner: PlannerSettings::default(),
+            manager: RouteSettings::default(),
+            follower: FollowerSettings::default(),
+            cascade: CascadeSettings::default(),
+            imu: ImuSettings::default(),
+            gnss: GnssSettings::default(),
+            barometer: BarometerSettings::default(),
+            magnetometer: MagnetometerSettings::default(),
+        }
+    }
 }
 
 impl Quadcopter {
