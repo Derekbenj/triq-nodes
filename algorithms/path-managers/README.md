@@ -127,7 +127,12 @@ Landing below).
   landing's last half metre or a takeoff's first, it brakes and climbs straight up to that height
   at no more than `takeoff_speed`, and holds there: a hold told in a landing stops the landing and
   climbs there, if it is lower. Told to return lower, it climbs so first, and then goes home at
-  that height.
+  that height. **A leg ends no lower**, and stops there by itself; but a brake goes on further
+  than a leg's own stop (a cubic brake 0.75·v·|v|/a, where a trapezoid stops in v²/2a), so where
+  a brake from the leg in flight would take it down to lower than `min_height`, as in a descent to
+  a waypoint at that height, there is no brake: the leg is let finish, and what it is told, a
+  hold, a return, a landing or a new mission, is done from its end, at rest. A landing's leg ends
+  under the ground, and is braked; so is a climb, which a brake takes up.
 - **A mission it cannot fly** is refused by name, as a `Refusal`, reported on the node, and what
   it was doing goes on: one with no waypoints (`the mission has no waypoints`); a waypoint lower
   than `min_height`; a waypoint with a number that is not finite, a speed of zero or less, or a hold
@@ -170,7 +175,7 @@ is kept, and flown when it is told to fly.
 | silent, before it flew | sets off at the next estimate | nothing | as `fly` | nothing | nothing |
 | `TAKING_OFF` | nothing | brakes, holds there, or at `min_height` if lower | nothing | brakes, returns above where it started at that height, or at `min_height` if lower | brakes, lands |
 | `TAKEOFF_HOLDING` | nothing | holds there until told to fly | flies to the first waypoint now | holds there, if it started at rest | lands |
-| `FLYING` | nothing | brakes, holds there | nothing | brakes, returns | brakes, lands |
+| `FLYING` | nothing | brakes, holds there; or, coming down to `min_height`, lets its leg finish and holds there | nothing | brakes, returns; or, coming down to `min_height`, from its leg's end | brakes, lands; or, coming down to `min_height`, from its leg's end |
 | `HOLDING` at a waypoint, for its time | nothing | holds there until told to fly | flies to the next waypoint now | returns | lands |
 | `HOLDING` at a waypoint, until told | nothing | holds there until told to fly | flies to the next waypoint, or at the last of a mission that does not repeat, nothing | returns | lands |
 | `HOLDING`, told to | flies to the waypoint it was flying to or holding at, whose hold comes again | — | as `fly` | returns | lands |
@@ -324,6 +329,11 @@ speed, which no leg reaches, can end behind it: by 0.18 m at those limits.
 **Their turn**, for either profile, comes from the yaw rate alone, as the cubic brake's motion
 does: over 1.5|r|/α, 0.75 r|r|/α round, never faster nor back. The yaw limits are a rate and an
 acceleration only, so there is nothing to time a yaw acceleration's coming to rest by.
+
+**A brake goes on further than a leg's own stop**, so the route takes none that would come down
+lower than `min_height` (above, "The ground is not a place to hold"). At the defaults, coming down
+9.5 m at 3 m/s a trapezoid stops in 1.8 m at 2.5 m/s², and its brake from the end of its cruise
+goes on 2.7 m.
 
 ```sh
 cargo test -p triq-algorithm-path-managers
@@ -530,6 +540,19 @@ The route is ported from flightstack's `crates/navigation/src/mission.rs` and RO
   estimated ground, and hovered there. A manager paused in the last half metre of a landing leaves
   the vehicle hovering a few decimetres up, or on the ground with its rotors turning, until it is
   resumed; one that dies there, for good: from the ground it cannot be told apart.
+- **A brake that would end too low.** Told to hold, to return or a new mission while coming down
+  to a waypoint at `min_height`, it braked, and the brake went on further than the leg's own stop:
+  its reference went down to 0.31 m with the quintic profile from 3 m, to -0.34 m (under the
+  ground) with the trapezoidal from 10 m, and to -0.44 m with the spline from 3 m; flown, the
+  vehicle hit the ground at 1.39 m/s, and then climbed back to 0.5 m. Now where a brake would come
+  down lower than `min_height`, there is none: the leg in flight, which ends no lower, is let
+  finish, and what was told is done from its end. Told so at every moment of such descents, with
+  each profile, from 10 m and from 3 m, its reference goes no lower than half a metre
+  (`tests/heights.rs`); flown, the vehicle no lower than 0.50 m. The decision said "where the brake
+  from here would end lower than the least height"; it is taken here only of a brake that comes
+  down, as a descent's does. A brake from a climb, as in a takeoff told to hold 0.2 m up, ends
+  lower than the least height too, but above where it began, and is taken: the hold then climbs to
+  the least height, as before, where letting the takeoff finish would have climbed on to 2 m.
 - **Resuming makes the vehicle lunge.** The timetable runs on while the manager, or its follower,
   is paused, and when it is resumed the vehicle chases its reference: the review measured up to
   7.6 m/s after a leg and 9.5 m/s after a climb, past the tilt limit (27.8° against 25°), with a
