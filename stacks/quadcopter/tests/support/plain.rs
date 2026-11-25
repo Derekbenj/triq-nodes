@@ -404,7 +404,7 @@ struct Stack {
 
 impl Stack {
     fn new(quadcopter: &Quadcopter, delivery: Delivery, fault: Option<Fault>) -> Self {
-        let (follower, cascade) = (&quadcopter.follower, &quadcopter.cascade);
+        let (follower, cascade) = (quadcopter.follower(), quadcopter.cascade().expect("the airframe is flown"));
         Self {
             planner: Plan::new(&quadcopter.planner).expect("the group's planner settings are a plan"),
             manager: quadcopter.manager,

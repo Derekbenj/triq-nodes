@@ -54,14 +54,18 @@ pub fn longest_name(kind: &Group) -> usize {
 /// The default is the reference quadcopter, standing on the ground at the world's origin, or
 /// beside whatever stands there, with a planner that has no waypoints, so that it stands with its
 /// rotors still until it is given a mission. Each node has its crate's own default, which fits the
-/// others (see the README), but for the follower, which feeds forward the drag of its body's
-/// rotors.
+/// others (see the README).
+///
+/// The body's model, `body.model`, is the one description of the airframe. What the follower and
+/// the cascade repeat of it, they are given from it ([`Quadcopter::follower`],
+/// [`Quadcopter::cascade`]): `follower` and `cascade` here hold their gains and limits, and the
+/// vehicle's numbers in them are not read.
 ///
 /// The sensors are those of a quadcopter flown on its estimate, each at its crate's default: on
 /// the body's one mount, at its centre, with the seed 0. Its estimator's settings and its path
 /// manager's heights are worked out from theirs ([`Quadcopter::estimator`],
 /// [`Quadcopter::manager_on_estimate`]).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Quadcopter {
     pub body: BodySettings,
     pub planner: PlannerSettings,
@@ -72,26 +76,6 @@ pub struct Quadcopter {
     pub gnss: GnssSettings,
     pub barometer: BarometerSettings,
     pub magnetometer: MagnetometerSettings,
-}
-
-impl Default for Quadcopter {
-    fn default() -> Self {
-        let body = BodySettings::default();
-        // Fed nothing, the follower falls behind its trajectory by the drag over its position
-        // loop's gain, 0.56 m on a leg of 5 m at the default limits, and its integral learns it.
-        let follower = FollowerSettings { induced_drag: body.model.induced_drag, ..FollowerSettings::default() };
-        Self {
-            body,
-            planner: PlannerSettings::default(),
-            manager: RouteSettings::default(),
-            follower,
-            cascade: CascadeSettings::default(),
-            imu: ImuSettings::default(),
-            gnss: GnssSettings::default(),
-            barometer: BarometerSettings::default(),
-            magnetometer: MagnetometerSettings::default(),
-        }
-    }
 }
 
 impl Quadcopter {
@@ -125,6 +109,41 @@ impl Quadcopter {
         Self { manager, ..self.clone() }.flown(sensed, "estimator/estimate")
     }
 
+    /// The follower's settings, its vehicle numbers the airframe's: its mass, and the drag of its
+    /// rotors, which the follower feeds forward. Fed nothing, it falls behind its trajectory by the
+    /// drag over its position loop's gain, 0.56 m on a leg of 5 m at the default limits, and its
+    /// integral learns it.
+    pub fn follower(&self) -> FollowerSettings {
+        let airframe = &self.body.model;
+        FollowerSettings { mass: airframe.mass, induced_drag: airframe.induced_drag, ..self.follower.clone() }
+    }
+
+    /// The cascade's settings, its vehicle numbers the airframe's; or why it cannot fly this
+    /// airframe. Its mass is the airframe's. Its torque about down is no more than the rotors'
+    /// reaction makes of the least thrust it asks, `torque_constant`/`thrust_constant` newton metres
+    /// for each newton: asked for more, the allocation raises the rotors' thrust to make it, and a
+    /// vehicle told to turn climbs. About the front and the right its limits stay as they are
+    /// given, since there the allocation is meant to raise the thrust. An airframe is not flown if
+    /// its model refuses it, or if the most thrust the cascade asks, its weight times
+    /// `max_throttle` over `equilibrium_throttle`, is more than its rotors make at their top speed.
+    pub fn cascade(&self) -> Result<CascadeSettings, String> {
+        let (airframe, cascade) = (&self.body.model, &self.cascade);
+        multirotor::blueprint(airframe)?;
+        let weight = airframe.mass * cascade.gravity;
+        let asked = |throttle: f64| weight * throttle / cascade.equilibrium_throttle;
+        let made = airframe.rotors.len() as f64 * airframe.thrust_constant * airframe.top_speed.powi(2);
+        if asked(cascade.max_throttle) > made {
+            return Err(format!(
+                "the airframe weighs {weight:.1} N, of which the cascade asks up to {:.1} N, and its rotors make                  {made:.1} N at their top speed: it is too heavy for them",
+                asked(cascade.max_throttle)
+            ));
+        }
+        let reaction = airframe.torque_constant / airframe.thrust_constant;
+        let [front, right, down] = cascade.max_torque;
+        let max_torque = [front, right, down.min(reaction * asked(cascade.min_throttle))];
+        Ok(CascadeSettings { mass: airframe.mass, max_torque, ..cascade.clone() })
+    }
+
     /// The estimator's settings, worked out from its sensors', so that it is told what they are:
     /// where the world is on the earth and when, and how each of them errs. The rest are its own
     /// defaults. Sensors that do not agree on where the world is make none, as an estimator has one
@@ -154,6 +173,7 @@ impl Quadcopter {
             gyroscope_noise: imu.gyroscope_noise_density,
             gyroscope_bias_walk: imu.gyroscope_bias_walk,
             // A bias drawn evenly from -r to r has a deviation of r/√3.
+            accelerometer_bias_deviation: imu.accelerometer_bias_range / 3f64.sqrt(),
             bias_deviation: imu.gyroscope_bias_range / 3f64.sqrt(),
             gnss_horizontal_sigma: gnss.horizontal_sigma,
             gnss_vertical_sigma: gnss.vertical_sigma,
@@ -199,8 +219,10 @@ impl Quadcopter {
     }
 
     /// `others`, with the body and the stack that flies it, which hears how the body moves on
-    /// `estimate`: the body's own `state`, or an output of `others` that estimates it.
+    /// `estimate`: the body's own `state`, or an output of `others` that estimates it. The follower
+    /// and the cascade are given the airframe's numbers.
     fn flown(&self, others: Group, estimate: &str) -> triq::Result<Group> {
+        let cascade = self.cascade().map_err(Error::Mismatch)?;
         let pool = || Placement::pool(POOL);
         // The world runs the body itself, on the program's own thread, and takes no placement for
         // it: a group asks for one, and this one is not used.
@@ -209,8 +231,8 @@ impl Quadcopter {
             .spawn(MULTIROTOR, "body", the_worlds, serde_json::to_value(&self.body)?)
             .spawn(PLANNER, "planner", pool(), serde_json::to_value(&self.planner)?)
             .spawn(MANAGER, "manager", pool(), serde_json::to_value(self.manager)?)
-            .spawn(TRAJECTORY_FOLLOWER, "follower", pool(), serde_json::to_value(&self.follower)?)
-            .spawn(CASCADE, "cascade", pool(), serde_json::to_value(&self.cascade)?)
+            .spawn(TRAJECTORY_FOLLOWER, "follower", pool(), serde_json::to_value(self.follower())?)
+            .spawn(CASCADE, "cascade", pool(), serde_json::to_value(&cascade)?)
             .connect("planner/mission", "manager/mission")
             .connect(estimate, "manager/estimate")
             .connect("manager/trajectory", "follower/trajectory")
