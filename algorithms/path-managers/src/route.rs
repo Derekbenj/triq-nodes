@@ -225,6 +225,8 @@ pub struct Route {
     /// While it lands: since when the vehicle has been slower than `settle_speed`, its reference
     /// on or below the ground.
     settled: Option<f64>,
+    /// Told to land while it was silent: it lands from where the next estimate has the vehicle.
+    land: bool,
 }
 
 /// The mission it has heard, and flies when it is told to fly; none heard yet has no waypoints
@@ -328,14 +330,16 @@ impl Route {
             sent: None,
             last: None,
             settled: None,
+            land: false,
         }
     }
 
     /// New settings, checked as settings, alone, which replace all of the old: if refused, nothing
     /// changes. Then what it is told is done, from the last trajectory sent and at its time, and
     /// what is planned lower than their `min_height`, but for a landing, is planned again at that
-    /// height: a stay there climbs. `hold`,
-    /// `return` and `land` are done when the action changes to them. `fly` and `go_on` set off for
+    /// height: a stay there climbs. `hold`, `return` and `land` are done when the action changes to
+    /// them; silent, as a path manager made again in the air is, `land` is done from the next
+    /// estimate, and `hold` and `return` change nothing. `fly` and `go_on` set off for
     /// the mission from a hold, a return or a landing, and from a hold where the way on could not
     /// be made, where they try again. `go_on` also goes on now from a stay of the mission, every
     /// time settings arrive that say it, even when it was the action before. A new profile or new
@@ -453,10 +457,12 @@ impl Route {
         }
     }
 
-    /// Begins to send, if it is told to fly and has a mission, from the vehicle as the estimate
-    /// has it, which is where it returns to: whether it began.
+    /// Begins to send, from the vehicle as the estimate has it, which is where it returns to: if it
+    /// is told to fly and has a mission, setting off for it, and if it was told to land while it was
+    /// silent, landing. Whether it began.
     fn wake(&mut self, estimate: &Motion) -> Result<bool, String> {
-        if !self.settings.action.flies() || self.mission.waypoints.is_empty() {
+        let flies = self.settings.action.flies() && !self.mission.waypoints.is_empty();
+        if !(flies || self.land) {
             return Ok(false);
         }
         let cannot = |error: Error| format!("it cannot set off from the estimate: {error}");
@@ -468,19 +474,23 @@ impl Route {
         let (time, position, velocity) = (estimate.time, estimate.position, estimate.velocity);
         let from = Trajectory { time, position, velocity, yaw, ..Trajectory::default() };
         self.home = Pose { position, yaw };
-        self.set_off(&from, time).map_err(cannot)?;
+        let began = if flies { self.set_off(&from, time) } else { self.head_for(Goal::Ground, &from, time) };
+        began.map_err(cannot)?;
+        self.land = false;
         Ok(true)
     }
 
     /// Does what it is now told, having been told `was` before, as `set` says. The arms are
     /// tried in order.
     fn act(&mut self, was: Action) -> Result<(), Error> {
+        let told = self.settings.action;
         let (Some(doing), Some(from)) = (&self.doing, self.sent) else {
-            // Silent: the next estimate sets off, if it is told to fly and has a mission.
+            // Silent, the next estimate sets off if it is told to fly and has a mission, and lands
+            // if it has been told since to land; landed, it stays so until it is told to fly.
+            self.land = self.sent.is_none() && told == Action::Land && (was != Action::Land || self.land);
             return Ok(());
         };
         let (goal, staying, at) = (doing.goal, matches!(doing.step, Step::Staying { .. }), from.time);
-        let told = self.settings.action;
         match told {
             Action::Hold | Action::Return | Action::Land if told == was => Ok(()),
             Action::Hold => self.head_for(Goal::Here, &from, at),
