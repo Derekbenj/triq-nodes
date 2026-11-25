@@ -56,8 +56,10 @@ node, and its README has the commands from nothing to seeing it work:
   scene with a game controller, two cameras on it a distance apart that is one
   setting, and the depth they see.
 - [`stacks/quadcopter`](stacks/quadcopter/README.md): a physics world, and a
-  quadcopter with the stack that flies it: given waypoints it takes off, flies
-  them and lands. Any number fly in the one world.
+  quadcopter with the stack that flies it, on its body's own state or on the
+  estimate of its own sensors: given waypoints it takes off and flies them, and
+  told to land it lands. Any number fly in the one world, and an example prints
+  what each is doing for a terminal with no window.
 
 ## Why one workspace
 
