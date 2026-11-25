@@ -679,6 +679,11 @@ rotors', and for the cascade track its lag.
 | the follower lost in a climb at 3 m/s | stops 3.19 m on, and creeps back toward where its hold began at no more than 2.3 cm/s | stops 4.43 m on, and is still | 3.3 m, 0.045 m/s; 4.6 m, 1 mm/s |
 | held alone from upside down, 50 m up | | turns over in 0.4 s, falls 5.7 m, and is still | 50 m: aloft |
 | held alone from a tumble at 720°/s | | rises 0.66 m, goes 3.9 m across, and is still | 1 m up, none down |
+| hovering 12 m up, its follower told the vehicle has landed 12 m under the ground, the estimate 9 m low, right or 9 m high | comes down at 3.51 m/s at most, touches at that, and is let go a second after it rests | the same | 3.69 m/s, the descent window's, (kp·3 + ki·3·6 s)/kd; let go a settle second after it rests, to 2 steps |
+| hovering 0.3 m up, told the vehicle has landed half a metre under the ground | touches at 0.66 m/s, let go a second after | the same | 0.91 m/s, kp·0.8/kd |
+| resting, its follower kept from running for 0.6 s or 2 s across a landed trajectory | let go a settle second and a step after it resumes; rests throughout | the same | the same, to 2 steps; 1 mm of height |
+| resting, its estimate reading it up to 0.45 m low, told it has landed | let go a settle second after its first step | the same | the same, to 2 steps: it asks 0.939 g at most, under 0.95 |
+| the follower paused 2 s in a 3 m/s leg, resumed, and paused again in a still hover | moves 0.5 mm in its second hold | 0.9 mm | 5 cm; 2.0 m when the first hold's integrals were kept |
 
 On the same smooth trajectory the quaternion track follows more closely than the cascade track, but
 only where the air does not swamp both. The cascade is told roll and pitch and nothing of how they
