@@ -57,8 +57,8 @@ the mean of its mounts since its reading before (`algorithms/sensors/src/imu.rs`
 - **A gap longer than `longest_gap`**, 0.2 s, starts the estimator again, and says so. What it
   refused stays counted, and what it holds stays held: a reading from before the start again is
   older than the time it has reached, and refused. Two times that are each a number of a world's
-  steps differ by a gap but for rounding, which is no gap: 0.2 s at 400 Hz is 3.1975 − 2.9975 =
-  0.2000000000000002, the longest and not more.
+  steps differ by a gap but for rounding, which is no gap: from 3 s to 3.2 s is
+  0.20000000000000018 in floating point, the longest and not more.
 - **Time that goes back** is another world: the estimator starts again as a new one, with nothing
   counted and nothing held.
 - **A reading of the same time as the last of its kind** is passed over. A fix whose `fix` is not
