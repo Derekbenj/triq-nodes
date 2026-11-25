@@ -22,6 +22,12 @@ struct Listener {
     magnetometer: Input<Magnetometer>,
 }
 
+#[derive(Ports)]
+struct Late {
+    /// Not read until its test says.
+    imu: Input<Imu>,
+}
+
 /// The time of step `n` of a world of 400 steps a second.
 fn step(n: u32) -> f64 {
     f64::from(n) * (1.0 / 400.0)
@@ -123,6 +129,33 @@ fn every_kind_is_offered_and_reads_the_mounts_at_its_rate_with_their_times() -> 
         let place = (reading.latitude, reading.longitude, reading.altitude, reading.fix);
         assert_eq!(place, (origin.latitude, origin.longitude, origin.altitude, fixes::FULL));
     }
+    Ok(())
+}
+
+#[test]
+fn an_imus_readings_wait_for_whoever_is_late_to_hear_them() -> triq::Result {
+    // Whoever integrates an IMU's readings needs every one: one lost is time it must cross with
+    // the reading before. A node kept from running for half a second by a busy machine is 200
+    // readings behind an IMU of 400 Hz, and an output keeps 32 for each input unless it says
+    // otherwise. The IMU's keeps 256.
+    let mut kinds = perfect();
+    kinds[0].1["hz"] = json!(400.0);
+    let (rt, body, listener) = started("sensors-wait", kinds)?;
+    let late: Late = rt.attach("late")?;
+    rt.connect("imu/reading", "late/imu")?;
+    // Twenty-five mounts at a time, few enough to wait for a listener that keeps up; once it has
+    // heard their readings the IMU has sent them, to the one that is late as well.
+    for batch in 0..8 {
+        for n in 0..25 {
+            body.mounts.send(at(batch * 25 + n))?;
+        }
+        next(&listener.imu, 25)?;
+    }
+    let mut waiting = Vec::new();
+    while let Some(reading) = late.imu.recv()? {
+        waiting.push(reading.time);
+    }
+    assert_eq!(waiting, (0..200).map(step).collect::<Vec<f64>>());
     Ok(())
 }
 

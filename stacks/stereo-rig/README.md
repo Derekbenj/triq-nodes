@@ -55,13 +55,11 @@ How far apart the cameras are is one setting, the rig's `spacing`, 0.24 m unless
 The depth node hears the rig's mounts as the cameras do, so it follows:
 
 ```sh
-triq set stereo-rig/rig1.rig '{"spacing": 0.5}'
+triq change stereo-rig/rig1.rig '{"spacing": 0.5}'
 ```
 
-`triq set` gives a node all its settings, and those left out are their defaults. So a person who
-has changed any other setting of the rig gives it again with the new spacing, in the same command,
-or it goes back to its default: until triq can change one setting alone, that is up to whoever
-sets it.
+`triq change` changes the settings it names and leaves the rest as they are. (`triq set` gives a
+node all its settings, and those left out are their defaults again.)
 
 For a moment after the cameras move apart, the depth of pictures already on their way is wrong by
 the ratio of the two spacings, as the depth crate's README says: a map or two, for as long as a

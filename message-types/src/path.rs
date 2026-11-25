@@ -47,10 +47,16 @@ pub struct Mission {
 ///
 /// Whoever follows it must tell an end from a failure. A manager that has landed says so
 /// (`landed`), and goes on saying so for every motion it hears until it flies again, so that
-/// whoever follows it hears it however late it comes to listen; and whoever follows it lets go:
-/// nothing is left to fly. A manager that goes quiet has not landed: it has failed, or been
-/// paused, with the vehicle in the air. Whoever follows it then holds the place it was last
-/// told, at rest, for as long as it takes.
+/// whoever follows it hears it however late it comes to listen. A manager judges a landing by
+/// how the vehicle moves, and a vehicle that hovers moves as one that stands. So it takes two
+/// to end a flight: whoever follows a trajectory that says `landed` lets go once it sees for
+/// itself that the ground carries the vehicle, which stays still though less lift than its
+/// weight is asked of it. Until then it follows the trajectory, which is at rest where the
+/// landing ended, on the ground or under it: a vehicle still in the air is brought down.
+///
+/// A manager that goes quiet has not landed: it has failed, or been paused, with the vehicle
+/// in the air. Whoever follows it then holds the place it was last told, at rest, for as long
+/// as it takes.
 #[derive(Debug, Clone, Copy, Default, PartialEq, ZeroCopySend, Fields)]
 #[repr(C)]
 #[type_name("Trajectory")]
@@ -66,7 +72,7 @@ pub struct Trajectory {
     pub yaw: f64,
     pub yaw_rate: f64,
     pub yaw_acceleration: f64,
-    /// The vehicle has landed: there is nothing to follow, until one comes that does not say so.
+    /// The path manager takes the vehicle to have landed, until one comes that does not say so.
     pub landed: bool,
 }
 
