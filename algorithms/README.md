@@ -11,11 +11,12 @@ each section of what a robot computes.
 | `triq-algorithm-controllers` | [`controllers/`](controllers) | two controllers of a multirotor, the two followers that tell them where to fly, a pilot's sticks as commands, and a signal generator |
 | `triq-algorithm-path-managers` | [`path-managers/`](path-managers) | from a mission's waypoints to where a vehicle should be at each moment: its takeoff, legs, holds, return and landing |
 | `triq-algorithm-path-planners` | [`path-planners/`](path-planners) | the mission a vehicle is to fly |
+| `triq-algorithm-viewpoints` | [`viewpoints/`](viewpoints) | where to look from: a camera's place behind or around something that moves, and a body to draw where something says it is |
 
 [`firmware-sils/`](firmware-sils) is kept for a flight controller's firmware run as a node; nothing
 is there yet.
 
-The last five are a flight stack. Each hears and sends messages of
+The five from the sensors to the path planners are a flight stack. Each hears and sends messages of
 `triq-message-types` and knows nothing of the others, so they are put together
 by connecting them, and one is exchanged for another the same way: a
 controller hears how its vehicle moves as a `Motion`, whether that is a body's

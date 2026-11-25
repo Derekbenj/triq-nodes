@@ -1,0 +1,16 @@
+[package]
+name = "triq-algorithm-viewpoints"
+description = "Where to look from: a camera's place behind or around a body, and a body drawn from how something moves, as triq nodes"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+triq.workspace = true
+triq-message-types.workspace = true
+serde.workspace = true
+glam.workspace = true
+
+[dev-dependencies]
+# The tests give settings as JSON.
+serde_json.workspace = true

@@ -7325,6 +7325,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "triq-algorithm-viewpoints"
+version = "0.1.0"
+dependencies = [
+ "glam 0.33.12",
+ "serde",
+ "serde_json",
+ "triq",
+ "triq-message-types",
+]
+
+[[package]]
 name = "triq-macros"
 version = "0.2.0"
 source = "git+ssh://git@github-derekbenj/Derekbenj/triq.git?branch=change-params#a903badd13383adf0b7ccb238c12509b82708643"
@@ -7409,6 +7420,7 @@ dependencies = [
  "triq-algorithm-path-managers",
  "triq-algorithm-path-planners",
  "triq-algorithm-sensors",
+ "triq-algorithm-viewpoints",
  "triq-message-types",
  "triq-models",
  "triq-physics-rapier",

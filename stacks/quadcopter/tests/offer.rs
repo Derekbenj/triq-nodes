@@ -48,7 +48,9 @@ fn the_kind_is_offered_and_one_made_is_its_five_nodes_in_its_group_wired_as_the_
     let _world = offer(&runtime, WorldSettings::default())?;
     let factories = runtime.inventory().factories;
     let kinds: Vec<&str> = factories.iter().map(|factory| factory.kind.as_str()).collect();
-    for kind in [KIND, MULTIROTOR, PLANNER, MANAGER, TRAJECTORY_FOLLOWER, CASCADE] {
+    // With the kinds a quadcopter is made of, the two that say where to look from: a camera that
+    // follows one, and one drawn where its estimate is.
+    for kind in [KIND, MULTIROTOR, PLANNER, MANAGER, TRAJECTORY_FOLLOWER, CASCADE, "chase", "shown"] {
         assert!(kinds.contains(&kind), "{kind} is not among {kinds:?}");
     }
     runtime.spawn_kind(KIND, "alpha", Placement::Dedicated, json!(null))?;

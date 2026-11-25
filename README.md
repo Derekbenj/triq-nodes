@@ -23,6 +23,7 @@ triq-nodes/
     controllers/                triq-algorithm-controllers: a multirotor's controllers and followers
     path-managers/              triq-algorithm-path-managers: from waypoints to where to be at each moment
     path-planners/              triq-algorithm-path-planners: the mission to fly
+    viewpoints/                 triq-algorithm-viewpoints: a camera that follows a body, and a body drawn from an estimate
   stacks/
     quadcopter/                 triq-stack-quadcopter: a world and a flight stack, with a whole quadcopter as one kind
     stereo-rig/                 triq-stack-stereo-rig: a rig, two cameras and their depth as one kind
