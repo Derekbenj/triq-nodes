@@ -60,8 +60,8 @@ pub struct Roscopter {
     /// The time it has reached, once it has had an IMU reading: of the last, or of a correction
     /// made since.
     clock: Option<f64>,
-    /// The last IMU reading, held across a gap.
-    last: Option<ImuReading>,
+    /// The last IMU reading, held across a gap, and the seconds it stood for.
+    last: Option<(ImuReading, f64)>,
     /// The IMU's usual interval.
     usual: Usual,
     phase: Phase,
@@ -242,7 +242,7 @@ impl Roscopter {
             }
         }
         notes.extend(self.move_to(reached, time, &crossing).err());
-        (self.clock, self.last) = (Some(time), Some(reading));
+        (self.clock, self.last) = (Some(time), Some((reading, crossing.span(time))));
         if let Phase::Starting(starting) = &mut self.phase {
             match starting.found(time, &self.settings.start(self.declination, self.field)) {
                 Ok(Some(start)) => self.phase = Phase::Located(Box::new(start)),

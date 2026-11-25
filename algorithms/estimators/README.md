@@ -98,7 +98,10 @@ what the vehicle does in the gap. So across a gap the covariance is stepped with
 and the states' own process noise, but not the IMU's white noise, and the filter carries how its
 state depends on the held reading's error, Γ, and on the specific force and the rates changing at a
 steady rate, Γ_m: at each step Γ ← Φ·Γ + G·dt and Γ_m ← Φ·Γ_m + G·τ·dt, τ from the middle of the
-held reading's interval to the middle of the step. To first order these are G·Δ and G·Δ²/2. The
+held reading's interval to the middle of the step. Γ begins at G·T, for the reading's error had moved
+the state over its own interval T already, as white noise of the same variance, 2.5% of the term
+at 0.2 s; Γ_m at nothing, since over the reading's own interval the change is as much before its
+middle as after. To first order these are G·(T + Δ) and G·Δ²/2. The
 covariance gains, at each step, what the error and the change add and their covariance with the
 state, so that with nothing put in during the gap it is, at its end, the covariance stepped without
 the IMU's noise and Γ·R·Γᵀ + Γ_m·M·Γ_mᵀ besides, R the reading's variance and M the squares of
@@ -106,7 +109,8 @@ the IMU's noise and Γ·R·Γᵀ + Γ_m·M·Γ_mᵀ besides, R the reading's var
 takes what it reads out of Γ and Γ_m as it does out of the state's error, (I − K·H)·Γ: the error and
 the change are consider parameters, counted and not estimated. Adding Γ·R·Γᵀ once at the end would
 leave the corrections within the gap blind to it, and starting Γ again at each of them would cut
-one error into as many as there are pressures, a hundred a second (`filter.rs`, `Held`). Tests work
+one error into as many as there are pressures, a hundred a second (`filter.rs`, `Held`, two
+things considered as `Considered` says, as the accelerometer's bias is a third). Tests work
 it by hand: a gap of 0.2 s held level and still, one read exactly half way, and one whose velocity
 is taken for the truth half way.
 
@@ -246,9 +250,10 @@ mean down from the pressures' mean time to the start's, of the fixes' velocity n
 σ²/Σ(t − t̄)² in a. The fixes' altitude is not among them: what it is off by is the barometer's
 account's own, which the anchor carries.
 
-A thousand starts each on sensors as the settings say, the start's own NEES against the accounts
-at the reading it starts at has a mean of 12.11 at rest, 12.11 cruising at 5 m/s, 12.12 rising at
-1 m/s and accelerating up at 2 m/s², and 12.12 turning at 0.5 rad/s at 10 m/s, banked 27°: a right
+A thousand starts each on sensors as the settings say, the accelerometer's bias drawn and counted,
+the start's own NEES against the accounts at the reading it starts at has a mean of 12.02 at rest,
+12.02 cruising at 5 m/s, 12.03 rising at 1 m/s and accelerating up at 2 m/s², and 12.02 turning at
+0.5 rad/s at 10 m/s, banked 27°: a right
 covariance's mean of a thousand is between 11.50 and 12.52 but one time in a thousand. Read
 exactly, the 27° turn starts within 7e-8 rad of the truth, and at 1 rad/s within 4e-7.
 
@@ -276,9 +281,11 @@ level direction together, and it reads the tilt only through the filter's own le
 fixes holding the tilt through gravity, the whole gain puts little on the tilt and does little harm.
 Without them nothing else reads the tilt; fifty headings a second each move it, the levelling they
 are read with moves with it, and the tilt and its covariance run away. At rest on white sensors,
-fixes stopping at 10 s, the mean NEES of sixteen runs 2, 5, 10, 15 and 20 s on is 11.9, 12.2, 28,
-128 and 591 with the whole gain; with the gain kept to yaw and the bias about down it is 11.7,
-10.5, 11.4, 10.3 and 11.6, in the band a consistent filter's is in (see The step).
+fixes stopping at 10 s, the mean NEES of sixteen runs 2, 5, 10, 15 and 20 s on was 11.9, 12.2, 28,
+128 and 591 with the whole gain; with the gain kept to yaw and the bias about down it was 11.7,
+10.5, 11.4, 10.3 and 11.6, in the band a consistent filter's is in (see The step). (Those were
+measured before the accelerometer's bias was counted; counted, 5, 10 and 20 s on it is 10.0, 10.9
+and 10.5.)
 
 Why the bias about down is among s: near level the yaw turns with the gyroscope about down, so its
 bias is what drifts the yaw between headings, and only the headings can find it. The biases about
@@ -336,22 +343,70 @@ the account's 8.8, until the pressures that follow have taken them out of the fi
 
 A consistent filter's mean NEES of sixteen runs is between 8.37 and 16.44, one time in a thousand
 outside, for twelve states, and between 0.22 and 2.58 for one. On this workspace's sensors at their
-defaults, but for the accelerometer's bias (see Limits), each made as the sensors crate makes it
-and the IMU read at 200 Hz, flying the swaying flight for ten minutes with the default settings,
-read half way between fixes:
+defaults, every error on, each made as the sensors crate makes it and the IMU read at 200 Hz, flying
+ten minutes with the default settings, read half way between fixes, reported against the truth and
+the filter's own against the accounts:
 
-| Minute | 1 | 2 | 3 | 4 | 5 | 6 to 10 |
-| --- | --- | --- | --- | --- | --- | --- |
-| reported, against the truth | 12.8 | 15.1 | 13.1 | 13.9 | 13.6 | 11.8 to 13.0 |
-| the filter's own, against the accounts | 11.1 | 12.2 | 10.6 | 11.9 | 11.6 | 10.0 to 11.4 |
-| down's reported, against the truth | 1.99 | 2.18 | 1.96 | 1.93 | 1.69 | 1.49 to 1.64 |
+| Flight | 10 s | 1 min | 5 min | 10 min | without the bias counted |
+| --- | --- | --- | --- | --- | --- |
+| hovering | 12.8, 11.1 | 11.1, 9.0 | 13.1, 10.7 | 11.3, 9.3 | 34, 28, 32, 29 |
+| cruising at 5 m/s | 12.7, 11.0 | 11.2, 9.1 | 13.0, 10.6 | 11.1, 9.1 | 32, 28, 31, 29 |
+| swaying | 12.8, 11.1 | 11.0, 8.9 | 13.0, 10.6 | 11.4, 9.4 | 29, 26, 30, 28 |
+| turning at 1 rad/s at 5 m/s, banked 27° | 15.1, 13.4 | 12.3, 10.2 | 14.4, 11.9 | 12.9, 10.8 | 40, 161, 262, 258 |
+| turning at 2 rad/s at 5 m/s, banked 45° | 13.7, 11.9 | 13.1, 11.0 | 14.1, 11.6 | 12.1, 10.1 | 49, 228, 559, 688 |
 
-At 400 Hz the first two rows are 12.4 to 15.8 and 10.5 to 15.2 over the ten minutes.
+Every minute between is in the band too, 11.1 to 15.8 and 8.9 to 13.9. Down's reported, against
+the truth, is 2.02 at 10 s and 1.99, 2.18, 1.96, 1.94, 1.69, then 1.49 to 1.64 at each minute.
 Down's is high because the runs' draws of the receiver's vertical error where it was anchored are:
 those sixteen draws are 1.99 times their variance, a sample one in a hundred would beat, and the
 walk, which adds 0.009 m² a second, brings it down. Read as a fix is taken, the filter's own is
 lower: this receiver has no white noise, so a fix is exactly its account, and the filter, which
 allows each fix its centimetre, is then fifty times surer of north and east than it says.
+
+### The accelerometer's bias
+
+The accelerometer reads the specific force and its bias, the same in every reading: this
+workspace's is drawn evenly from ±0.05 m/s², a deviation of 0.029 m/s². Twelve states have none for
+it, and fixes cannot tell it from a tilt: held still, a bias b reads as a tilt of b/g, 2.9 mrad,
+and through the field's dip as 2.2 times that of yaw, and it moves the velocity besides. Taken for
+nothing, it left the filter claiming a tilt and a yaw two to four times surer than they were, and in
+a steady turn worse: a tilt that is off by b/g, held against the turn at ω, reads as a rate error
+δθ×ω, which the filter takes for its gyroscope's bias (the table above, without it).
+
+So the filter considers it, as it considers a held reading's error across a gap (`filter.rs`,
+`Considered`): it carries Γ, how its state's error follows the bias, and has what the bias does,
+Γ·V·Γᵀ, in its covariance, without estimating it. A start's Γ is its slope in the mean specific force
+it started from (`starting.rs`); each step adds G_f·dt to it, G_f the columns of the step's slope
+for the specific force, and the covariance gains G_f·V·G_fᵀ·dt² and the covariance of that with
+what the bias had already done; a correction or a take carries Γ as it carries the state's error.
+`accelerometer_bias_deviation` is the sensors crate's, 0.05/√3 m/s². What it claims, and what it is
+off by, on this workspace's sensors at 400 Hz, rms over sixteen runs from 10 s to ten minutes, every
+0.1 s, the bias counted and not:
+
+| Flight | roll, mrad | pitch, mrad | yaw, mrad | velocity front, right and down, mm/s |
+| --- | --- | --- | --- | --- |
+| hovering, counted | 3.0 of 3.2 | 2.5 of 3.2 | 6.3 of 6.7 | 7.1 of 7.1, 7.2 of 7.1, 8.6 of 9.1 |
+| hovering, not | 3.0 of 1.3 | 2.5 of 1.3 | 6.3 of 2.2 | 7.1 of 7.1, 7.2 of 7.1, 11.2 of 6.1 |
+| swaying, counted | 2.9 of 3.1 | 2.4 of 3.0 | 4.8 of 5.1 | 11.8 of 12.4, 12.9 of 13.7, 12.3 of 13.1 |
+| swaying, not | 3.0 of 1.3 | 2.5 of 1.3 | 5.8 of 2.2 | 13.0 of 8.1, 14.8 of 8.3, 14.5 of 7.3 |
+| turning at 1 rad/s, counted | 1.9 of 2.0 | 1.9 of 2.0 | 3.0 of 3.1 | 8.1 of 8.5, 17.5 of 18.0, 14.1 of 14.2 |
+| turning at 1 rad/s, not | 2.8 of 1.3 | 2.2 of 1.3 | 2.8 of 1.8 | 7.7 of 7.3, 15.5 of 12.4, 17.0 of 8.5 |
+| turning at 2 rad/s, counted | 1.5 of 1.5 | 1.5 of 1.5 | 2.3 of 2.6 | 8.2 of 8.4, 13.8 of 15.2, 13.1 of 13.5 |
+| turning at 2 rad/s, not | 2.4 of 1.3 | 4.9 of 1.2 | 4.6 of 1.4 | 8.2 of 7.5, 31.8 of 10.2, 13.7 of 7.8 |
+
+In the turns, counted, the errors themselves are less: the filter no longer takes the bias's tilt
+for its gyroscope's bias. It costs a sensor that has none: the filter then claims a tilt and a yaw
+less sure than they are, as the bias would leave them. Hovering, swaying and turning at 1 rad/s on
+this workspace's sensors without the accelerometer's bias, the mean NEES is still 10.7 to 13.3, and
+no state's mean share is under 0.06, of the yaw hovering: a deviation four times its error. A test
+holds it to 0.03.
+
+When the receiver is silent, nothing holds the bias's tilt, and the velocity runs off by it.
+Hovering on this workspace's sensors, silent from a minute in, the mean NEES of 32 runs is 12.1,
+11.8, 11.3 and 11.0 five, ten, fifteen and twenty seconds on, the vertical velocity off by 0.080 m/s
+rms where it claims 0.080, and when the fixes return not one is refused. Uncounted, the review
+measured the vertical velocity off by 0.29 m/s where 0.033 was claimed, and every fix refused for
+5 s after in 27% of hovers.
 
 ### The step
 
@@ -370,11 +425,12 @@ flight that accelerates every way and turns about every axis at up to 0.3 rad/s,
 
 With Euler's step the level position's was 0.56 and 0.29 mm at 200 and 400 Hz. Down is off by the
 barometer's straight line, 1.8 mm in this flight, at any rate. On white sensors as noisy as the
-settings say, the mean NEES of sixteen runs at 5, 10, 20 and 30 s into that flight is 10.9 to 13.3
-at 100 Hz, 12.0 to 13.0 at 200 Hz and 10.1 to 12.5 at 400 Hz, and at rest 9.2 to 12.6. With
-Euler's step it is 13.9 to 17.0 at 100 Hz. Those trials' settings are the defaults with no slow
-error of the receiver and no walks, since their sensors have none, and with the starting deviations
-what a still start finds.
+settings say, the accelerometer's bias among them, the mean NEES of sixteen runs at 5, 10, 20 and
+30 s into that flight is 11.5 to 13.1 at 100 Hz, 11.3 to 12.1 at 200 Hz and 10.3 to 11.0 at 400 Hz,
+and at rest 9.7 to 11.0. With Euler's step it was 13.9 to 17.0 at 100 Hz, before the bias was
+counted. Those trials' settings are the defaults with no slow error of the receiver and no walks,
+since their sensors have none. An IMU whose rate does not divide the world's is as consistent: 400 Hz
+on a world of 1000 Hz, and 300, 250 and 150 Hz on one of 400 Hz, give 10.6 to 13.2 at those times.
 
 The covariance is carried by the Jacobian of Heun's step itself, Φ = I + dt·(A + Ã)/2 + dt²·Ã·A/2,
 with A the motion's at the state the step starts from and Ã at the end of an Euler step from there,
@@ -417,11 +473,13 @@ converted here to the density that gives the same covariance step at 400 Hz.
 | `magnetometer_noise` | 4.589e-7 T on each axis | `error_sigma` 1.2141e-7 T of time constant `error_time_constant` 1/7 s, as the white noise it amounts to at 50 Hz: σ·√(2τ·f) | `sigma_mag` 0.004, a fraction of the field: 2.025e-7 T, for the C++ divides the reading by its length first (`ecd.cpp:170`, `:345`), and the field at the default origin on the default date is 50.624 µT |
 | `heading_noise` | 0 rad | nothing besides the field moves the heading | `sigma_tilt_mag` 0.0035 rad |
 | `bias_deviation` | 2.887e-3 rad/s | `gyroscope_bias_range` 0.005 rad/s, drawn evenly: over √3 | `bias_x_initial_cov` 1e-4: 0.01 rad/s |
+| `accelerometer_bias_deviation` | 2.887e-2 m/s² | `accelerometer_bias_range` 0.05 m/s², drawn evenly: over √3 | none: its velocity and attitude process noises stand in for it |
 
 Velocity and attitude have no process noise: they move as the IMU says, and the IMU's noise is
 `accelerometer_noise` and `gyroscope_noise`. ROScopter's `vel_horizontal_process_noise` and
 `vel_vertical_process_noise`, 1e-3 a step, and `roll`, `pitch` and `yaw_process_noise`, 1e-4, stand
-for what its model misses; what this one misses is the accelerometer's bias (see Limits).
+for what its model misses; this one counts the accelerometer's bias instead (see The
+accelerometer's bias).
 
 A Gauss–Markov error of steady σ and time constant τ read at f is alike from one reading to the next
 by e^(−1/(τ·f)), 0.87 for the magnetometer. Its spectrum at the slow end is 2σ²τ, which white noise
@@ -466,16 +524,18 @@ pressure may move the height (`baro_measurement_gate`, 1.35 m a reading).
   until then `rejected_*` climbs at the sensor's rate.
 - **The heading does not correct the tilt.** It is a consider state for the compass (see The
   heading's gain): without fixes the tilt is held by the IMU and the start alone, and its variance
-  grows as its error does. The outage is consistent for twenty seconds: a mean NEES of 10.5, 11.4
-  and 11.6 five, ten and twenty seconds on.
-- **A long outage outgrows the linearisation.** Twenty-five and thirty seconds without fixes, at
-  rest on white sensors, the mean NEES is 19.5 and 21.2. Down and the vertical velocity are
-  consistent alone, 1.2 and 2.1 of 2, and so is the rest, 8.1 and 7.7 of 10: what is wrong is the
-  covariance between them. This workspace's gyroscope walks the tilt by 1.1 mrad/√s, and thirty
-  seconds of it leave the horizontal velocity a metre a second off, so the Jacobians, taken at the
+  grows as its error does. At rest on white sensors, the accelerometer's bias drawn and counted,
+  the outage is consistent for thirty seconds: a mean NEES of 10.0, 10.9, 10.5, 11.6 and 13.6 five,
+  ten, twenty, twenty-five and thirty seconds on.
+- **A long outage outgrows the linearisation.** Thirty-five, forty and fifty seconds without fixes,
+  at rest on white sensors, the mean NEES is 19.0, 21.0 and 85. Before the accelerometer's bias was
+  counted it was so from twenty-five seconds, 19.5, and then down and the vertical velocity were
+  consistent alone, 1.2 and 2.1 of 2, and so was the rest, 8.1 and 7.7 of 10: what was wrong was the
+  covariance between them. This workspace's gyroscope walks the tilt by 1.1 mrad/√s, and half a
+  minute of it leaves the horizontal velocity a metre a second off, so the Jacobians, taken at the
   estimate, tie down's rate to the tilt by a velocity the vehicle does not have, and down is known
-  to 3 cm where north and east are known to 8 m. With ROScopter's gyroscope noise, a tenth of
-  this, the same outage is 10.1 to 12.7 to thirty seconds.
+  to centimetres where north and east are known to metres. With ROScopter's gyroscope noise, a
+  tenth of this, the same outage was 10.1 to 12.7 to thirty seconds.
 - **The step needs a reading that is its interval's mean.** An IMU that reads the instant at its
   end, or the mean of a shorter time, as an IMU read more slowly than the world steps does, gives a
   first-order error again, of the order of what the motion changes over half an interval.
@@ -491,15 +551,10 @@ pressure may move the height (`baro_measurement_gate`, 1.35 m a reading).
   states to go back to, which another estimator is to have.
 - **The magnetometer's error is taken for white noise**, of the deviation it amounts to at 50 Hz
   (see Settings): at another rate, `magnetometer_noise` is σ·√(2τ·f) at that one.
-- **No accelerometer bias.** Twelve states have none. This workspace's accelerometer is calibrated
-  to ±0.05 m/s², drawn evenly, a deviation of 0.029 m/s², and walks by 2e-4 m/s² per √s; a bias is
-  taken for tilt, and through the field's dip for yaw, and moves the velocity besides. On this
-  workspace's sensors with it, the IMU at 400 Hz, five minutes into the swaying flight, the rms
-  errors of roll and pitch are 2.6 and 2.2 mrad where the filter says 1.25, of the yaw 5.4 mrad
-  where it says 2.3, and of the velocity 0.8 to 1.6 cm/s where it says 0.7 to 0.9; without it they
-  are 0.9, 1.4 and 1.7 mrad and 0.6 to 0.7 cm/s. The mean NEES against the truth is 26 to 30 over
-  the first five minutes, where without it it is 12.6 to 15.4. The consistency tests on this
-  workspace's sensors leave the accelerometer's bias out.
+- **The accelerometer's bias is counted, not estimated** (see The accelerometer's bias): the tilt
+  is known no better than b/g, and the yaw no better than the dip makes of that, however long it
+  flies. Its walk is not counted: 2e-4 m/s² per √s is 4.9e-3 m/s² in ten minutes, a sixth of the
+  bias's deviation, and the consistency tests run with it.
 - **The IMU is at the body's origin, along its axes**, and the receiver's antenna there too. The
   estimate is of whatever the IMU rides.
 

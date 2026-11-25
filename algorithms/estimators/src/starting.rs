@@ -13,7 +13,7 @@
 //! Its gyroscope's bias is taken to be zero, since a gyroscope's mean reading is its bias only if
 //! the vehicle is not turning. Its covariance is what the noise of every reading it was made
 //! from, and the bias, make of it.
-use crate::filter::Filter;
+use crate::filter::{Considered, Filter};
 use crate::gap::Usual;
 use crate::measurements::PressureAnchor;
 use crate::model::{ANGLES, Covariance, GYRO_BIAS, ImuReading, POSITION, State, VELOCITY, angles, euler_rates};
@@ -45,6 +45,8 @@ pub struct StartSettings<'a> {
     /// The accelerometer's white noise, in m/s² per √Hz, and the gyroscope's, in rad/s per √Hz.
     pub accelerometer: f64,
     pub gyroscope: f64,
+    /// The deviation of the accelerometer's bias on each axis, in m/s².
+    pub accelerometer_bias: f64,
     /// The deviation of a field on each of the magnetometer's axes, in tesla.
     pub magnetometer: f64,
     /// The deviation of the gyroscope's bias about each axis, in rad/s.
@@ -248,8 +250,10 @@ impl Window {
                 .chain([0.0; 3]),
         );
         let errors = Errors { span, imu_span, late, down: down_variance, fields: self.fields.len() };
-        let covariance = errors.covariance(&attitude, &along, &body_force, &field, settings);
-        Ok(Start { filter: Filter::new(state, covariance)?, anchor })
+        let (covariance, by_force) = errors.covariance(&attitude, &along, &body_force, &field, settings);
+        // The accelerometer's bias is in the mean specific force it started from.
+        let bias = Considered::new(Matrix3::identity() * settings.accelerometer_bias.powi(2), by_force);
+        Ok(Start { filter: Filter::considering(state, covariance, bias)?, anchor })
     }
 
     /// The IMU's mean specific force and the mean field over the window, from `from` to `time`,
@@ -360,7 +364,8 @@ type Sources = SVector<f64, 21>;
 impl Errors {
     /// The covariance of the start, J·E·Jᵀ, for E the variances of the errors it is made of and J
     /// how its state follows each, at the `attitude` with the body's velocity `along`, from the
-    /// body's mean specific force `force` and mean field `field`.
+    /// body's mean specific force `force` and mean field `field`; and how it follows an error in
+    /// the mean specific force, as the accelerometer's bias is.
     ///
     /// The attitude's error, as a turn of the body's axes, R̂ = R·exp([δθ]×), is TRIAD's for errors
     /// Δ in the specific force, the world's turned into the body's axes less the body's, and in the
@@ -378,7 +383,7 @@ impl Errors {
         force: &Vector3<f64>,
         field: &Vector3<f64>,
         settings: &StartSettings,
-    ) -> Covariance {
+    ) -> (Covariance, SMatrix<f64, 12, 3>) {
         let [north, east, vertical] = settings.gnss_velocity.map(|deviation| deviation * deviation);
         let fix_velocity = Vector3::new(north, east, vertical);
         let imu = settings.accelerometer.powi(2) / self.imu_span;
@@ -414,7 +419,7 @@ impl Errors {
         follows.fixed_view_mut::<3, 21>(ANGLES, 0).copy_from(&(euler_rates(&angles(attitude)) * turn));
         follows.fixed_view_mut::<3, 3>(GYRO_BIAS, 15).copy_from(&Matrix3::identity());
         let covariance = follows * SMatrix::<f64, 21, 21>::from_diagonal(&variances) * follows.transpose();
-        (covariance + covariance.transpose()) * 0.5
+        ((covariance + covariance.transpose()) * 0.5, follows.fixed_columns::<3>(9).into_owned())
     }
 }
 

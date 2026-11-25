@@ -66,23 +66,33 @@ pub struct Crossing {
     /// Where the gap ends and the reading's own interval begins: where the crossing begins, if
     /// there is no gap.
     gap_ends: f64,
-    /// The reading before, held across the gap.
+    /// The reading before, held across the gap, and the seconds it stood for, over which it moved
+    /// the state already.
     before: ImuReading,
+    before_span: f64,
     reading: ImuReading,
     /// The IMU's usual interval, in seconds; none before it has had two readings.
     usual: Option<f64>,
 }
 
 impl Crossing {
-    /// From `clock`, the time of the reading `before` (or of a correction made since), to the IMU
-    /// reading `reading` of `time`, with the IMU's usual interval before it. A reading after a gap
-    /// stands for the usual interval at the gap's end, and any other for its whole interval.
-    pub fn new(clock: f64, before: Option<ImuReading>, usual: &Usual, time: f64, reading: ImuReading) -> Self {
+    /// From `clock`, the time of the reading `before`, to the IMU reading `reading` of `time`, with
+    /// the IMU's usual interval before it. `before` is the reading and the seconds it stood for. A
+    /// reading after a gap stands for the usual interval at the gap's end, and any other for its
+    /// whole interval.
+    pub fn new(clock: f64, before: Option<(ImuReading, f64)>, usual: &Usual, time: f64, reading: ImuReading) -> Self {
         let gap_ends = match (before, usual.interval()) {
             (Some(_), Some(interval)) if usual.gap(time - clock) => time - interval,
             _ => clock,
         };
-        Self { gap_ends, before: before.unwrap_or(reading), reading, usual: usual.interval() }
+        let (before, before_span) = before.unwrap_or((reading, 0.0));
+        Self { gap_ends, before, before_span, reading, usual: usual.interval() }
+    }
+
+    /// The seconds the reading stands for, which it moves the state over: those from the gap's end,
+    /// or the reading before, to its `time`.
+    pub fn span(&self, time: f64) -> f64 {
+        time - self.gap_ends
     }
 
     /// Predict `filter` from `from` to `to`, within this crossing: across what lies in the gap
@@ -95,7 +105,10 @@ impl Crossing {
             && split > from
         {
             if !filter.holding() {
-                filter.hold(noise, 1.0 / usual, usual / 2.0);
+                // A reading before that stood for no time, the one that started the estimator,
+                // is taken for one of the usual interval.
+                let span = if self.before_span > 0.0 { self.before_span } else { usual };
+                filter.hold(noise, span);
             }
             self.steps(filter, from, split, &self.before, noise)?;
             if split == self.gap_ends {
