@@ -13,6 +13,8 @@ triq-physics-rapier.workspace = true
 triq-algorithm-controllers.workspace = true
 triq-algorithm-path-managers.workspace = true
 triq-algorithm-path-planners.workspace = true
+triq-algorithm-sensors.workspace = true
+triq-algorithm-estimators.workspace = true
 # A group gives each of its nodes its settings as JSON.
 serde_json.workspace = true
 

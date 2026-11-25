@@ -6,12 +6,24 @@
 //!                       ▲ estimate            ▲ estimate          ▲ estimate        │
 //!                       └─────────────────────┴───────────────────┴──── state ◀─────┘
 //! ```
+//!
+//! Flown on its estimate, the same stack hears an estimator, which hears the body's sensors:
+//!
+//! ```text
+//! planner ─mission─▶ manager ─trajectory─▶ follower ─command─▶ cascade ─wrench─▶ body ─mounts─▶ imu, gnss, baro, mag
+//!                       ▲ estimate            ▲ estimate          ▲ estimate                         │ readings
+//!                       └─────────────────────┴───────────────────┴──────── estimate ◀── estimator ◀──┘
+//! ```
 use crate::POOL;
-use triq::{Group, Placement};
+use triq::{Error, Group, Placement};
 use triq_algorithm_controllers::{CASCADE, CascadeSettings, FollowerSettings, TRAJECTORY_FOLLOWER};
+use triq_algorithm_estimators::{ROSCOPTER, RoscopterSettings};
 use triq_algorithm_path_managers::{MANAGER, RouteSettings};
 use triq_algorithm_path_planners::{PLANNER, PlannerSettings};
-use triq_models::multirotor;
+use triq_algorithm_sensors::{
+    BAROMETER, BarometerSettings, GNSS, GnssSettings, IMU, ImuSettings, MAGNETOMETER, MagnetometerSettings,
+};
+use triq_models::{earth, multirotor};
 use triq_physics_rapier::MULTIROTOR;
 
 /// A multirotor body's settings: where it starts, its timeout and mounts, and its model's own.
@@ -20,10 +32,16 @@ pub type BodySettings = triq_physics_rapier::Settings<multirotor::Settings>;
 /// The most characters triq gives the whole name of a node.
 const NODE_NAME: usize = 32;
 
+/// Seconds: how long a flight the margin of an estimate's height is worked out for.
+const FLIGHT: f64 = 600.0;
+
+/// How many deviations of the height's error the margin is.
+const DEVIATIONS: f64 = 3.0;
+
 /// The most characters the name of a quadcopter of `kind` may have: triq's 32 for the whole name
 /// of a node, less a dot and the name of the kind's longest node. A quadcopter called `alpha` is
 /// the nodes `alpha.body`, `alpha.planner` and so on; for `quadcopter_truth` that is 23, as its
-/// longest is `follower`.
+/// longest is `follower`, and for `quadcopter` 22, as its longest is `estimator`.
 pub fn longest_name(kind: &Group) -> usize {
     let longest = kind.nodes.iter().map(|member| member.name.len()).max().unwrap_or(0);
     NODE_NAME.saturating_sub(longest + 1)
@@ -36,31 +54,28 @@ pub fn longest_name(kind: &Group) -> usize {
 /// The default is the reference quadcopter, standing on the ground at the world's origin, or
 /// beside whatever stands there, with a planner that has no waypoints, so that it stands with its
 /// rotors still until it is given a mission. Each node has its crate's own default, which fits the
-/// others (see the README), but for the follower, which feeds forward the drag of its body's
-/// rotors.
-#[derive(Debug, Clone, PartialEq)]
+/// others (see the README).
+///
+/// The body's model, `body.model`, is the one description of the airframe. What the follower and
+/// the cascade repeat of it, they are given from it ([`Quadcopter::follower`],
+/// [`Quadcopter::cascade`]): `follower` and `cascade` here hold their gains and limits, and the
+/// vehicle's numbers in them are not read.
+///
+/// The sensors are those of a quadcopter flown on its estimate, each at its crate's default: on
+/// the body's one mount, at its centre, with the seed 0. Its estimator's settings and its path
+/// manager's heights are worked out from theirs ([`Quadcopter::estimator`],
+/// [`Quadcopter::manager_on_estimate`]).
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Quadcopter {
     pub body: BodySettings,
     pub planner: PlannerSettings,
     pub manager: RouteSettings,
     pub follower: FollowerSettings,
     pub cascade: CascadeSettings,
-}
-
-impl Default for Quadcopter {
-    fn default() -> Self {
-        let body = BodySettings::default();
-        // Fed nothing, the follower falls behind its trajectory by the drag over its position
-        // loop's gain, 0.56 m on a leg of 5 m at the default limits, and its integral learns it.
-        let follower = FollowerSettings { induced_drag: body.model.induced_drag, ..FollowerSettings::default() };
-        Self {
-            body,
-            planner: PlannerSettings::default(),
-            manager: RouteSettings::default(),
-            follower,
-            cascade: CascadeSettings::default(),
-        }
-    }
+    pub imu: ImuSettings,
+    pub gnss: GnssSettings,
+    pub barometer: BarometerSettings,
+    pub magnetometer: MagnetometerSettings,
 }
 
 impl Quadcopter {
@@ -69,9 +84,145 @@ impl Quadcopter {
         self.flown(Group::new(), "body/state")
     }
 
+    /// A quadcopter whose stack hears how its body moves from an estimator, which hears an IMU, a
+    /// satellite receiver, a barometer and a magnetometer on the body's mount. The estimator is
+    /// told what its sensors are ([`Quadcopter::estimator`]), and the path manager keeps clear of
+    /// the ground by how far the estimate's height may be off ([`Quadcopter::manager_on_estimate`]).
+    pub fn on_estimate(&self) -> triq::Result<Group> {
+        let estimator = self.estimator().map_err(Error::Mismatch)?;
+        let manager = self.manager_on_estimate().map_err(Error::Mismatch)?;
+        let pool = || Placement::pool(POOL);
+        let sensed = Group::new()
+            .spawn(IMU, "imu", pool(), serde_json::to_value(self.imu)?)
+            .spawn(GNSS, "gnss", pool(), serde_json::to_value(self.gnss)?)
+            .spawn(BAROMETER, "baro", pool(), serde_json::to_value(self.barometer)?)
+            .spawn(MAGNETOMETER, "mag", pool(), serde_json::to_value(self.magnetometer)?)
+            .spawn(ROSCOPTER, "estimator", pool(), serde_json::to_value(&estimator)?)
+            .connect("body/mounts", "imu/mounts")
+            .connect("body/mounts", "gnss/mounts")
+            .connect("body/mounts", "baro/mounts")
+            .connect("body/mounts", "mag/mounts")
+            .connect("imu/reading", "estimator/imu")
+            .connect("gnss/reading", "estimator/gnss")
+            .connect("baro/reading", "estimator/barometer")
+            .connect("mag/reading", "estimator/magnetometer");
+        Self { manager, ..self.clone() }.flown(sensed, "estimator/estimate")
+    }
+
+    /// The follower's settings, its vehicle numbers the airframe's: its mass, and the drag of its
+    /// rotors, which the follower feeds forward. Fed nothing, it falls behind its trajectory by the
+    /// drag over its position loop's gain, 0.56 m on a leg of 5 m at the default limits, and its
+    /// integral learns it.
+    pub fn follower(&self) -> FollowerSettings {
+        let airframe = &self.body.model;
+        FollowerSettings { mass: airframe.mass, induced_drag: airframe.induced_drag, ..self.follower.clone() }
+    }
+
+    /// The cascade's settings, its vehicle numbers the airframe's; or why it cannot fly this
+    /// airframe. Its mass is the airframe's. Its torque about down is no more than the rotors'
+    /// reaction makes of the least thrust it asks, `torque_constant`/`thrust_constant` newton metres
+    /// for each newton: asked for more, the allocation raises the rotors' thrust to make it, and a
+    /// vehicle told to turn climbs. About the front and the right its limits stay as they are
+    /// given, since there the allocation is meant to raise the thrust. An airframe is not flown if
+    /// its model refuses it, or if the most thrust the cascade asks, its weight times
+    /// `max_throttle` over `equilibrium_throttle`, is more than its rotors make at their top speed.
+    pub fn cascade(&self) -> Result<CascadeSettings, String> {
+        let (airframe, cascade) = (&self.body.model, &self.cascade);
+        multirotor::blueprint(airframe)?;
+        let weight = airframe.mass * cascade.gravity;
+        let asked = |throttle: f64| weight * throttle / cascade.equilibrium_throttle;
+        let made = airframe.rotors.len() as f64 * airframe.thrust_constant * airframe.top_speed.powi(2);
+        if asked(cascade.max_throttle) > made {
+            return Err(format!(
+                "the airframe weighs {weight:.1} N, of which the cascade asks up to {:.1} N, and its rotors make                  {made:.1} N at their top speed: it is too heavy for them",
+                asked(cascade.max_throttle)
+            ));
+        }
+        let reaction = airframe.torque_constant / airframe.thrust_constant;
+        let [front, right, down] = cascade.max_torque;
+        let max_torque = [front, right, down.min(reaction * asked(cascade.min_throttle))];
+        Ok(CascadeSettings { mass: airframe.mass, max_torque, ..cascade.clone() })
+    }
+
+    /// The estimator's settings, worked out from its sensors', so that it is told what they are:
+    /// where the world is on the earth and when, and how each of them errs. The rest are its own
+    /// defaults. Sensors that do not agree on where the world is make none, as an estimator has one
+    /// origin; nor does a receiver whose fixes come late, as the estimator refuses every fix that
+    /// comes after the IMU reading after its time.
+    pub fn estimator(&self) -> Result<RoscopterSettings, String> {
+        let (imu, gnss, barometer, magnetometer) = (&self.imu, &self.gnss, &self.barometer, &self.magnetometer);
+        let origin = gnss.origin;
+        if barometer.origin != origin || magnetometer.origin != origin {
+            return Err(format!(
+                "the receiver's origin is {origin:?}, the barometer's {:?} and the magnetometer's {:?}: an \
+                 estimator has one, and they must be the same",
+                barometer.origin, magnetometer.origin
+            ));
+        }
+        if gnss.latency != 0.0 {
+            return Err(format!(
+                "the receiver's latency is {} s: the estimator refuses a fix that comes after the IMU reading after \
+                 its time, and it must be 0",
+                gnss.latency
+            ));
+        }
+        let settings = RoscopterSettings {
+            origin,
+            date: magnetometer.date,
+            accelerometer_noise: imu.accelerometer_noise_density,
+            gyroscope_noise: imu.gyroscope_noise_density,
+            gyroscope_bias_walk: imu.gyroscope_bias_walk,
+            // A bias drawn evenly from -r to r has a deviation of r/√3.
+            accelerometer_bias_deviation: imu.accelerometer_bias_range / 3f64.sqrt(),
+            bias_deviation: imu.gyroscope_bias_range / 3f64.sqrt(),
+            gnss_horizontal_sigma: gnss.horizontal_sigma,
+            gnss_vertical_sigma: gnss.vertical_sigma,
+            gnss_error_time_constant: gnss.error_time_constant,
+            // White noise of density N, read f times a second, is a deviation of N·√f a reading.
+            gnss_velocity_noise: [gnss.velocity_noise_density * gnss.hz.sqrt(); 3],
+            barometer_noise: barometer.noise_density * barometer.hz.sqrt(),
+            barometer_bias_walk: barometer.bias_walk,
+            // The magnetometer's error wanders over its time constant τ, far quicker than a heading
+            // is followed, and is taken for the white noise it amounts to read at f: σ·√(2τ·f).
+            magnetometer_noise: magnetometer.error_sigma
+                * (2.0 * magnetometer.error_time_constant * magnetometer.hz).sqrt(),
+            ..RoscopterSettings::default()
+        };
+        settings.check()?;
+        Ok(settings)
+    }
+
+    /// How far the estimate's height may be off from the truth, in metres: three deviations of its
+    /// error over a flight of ten minutes. The estimator anchors its barometer at the receiver's
+    /// altitude as it starts, which is off by the receiver's slow vertical error, of deviation
+    /// `vertical_sigma`, and from then on the barometer's bias walks, `bias_walk`·√t pascals, over
+    /// the air's slope at the origin. Nothing in the stack knows the ground's height better.
+    pub fn height_margin(&self) -> Result<f64, String> {
+        let slope = earth::air(self.barometer.origin.altitude)?.pressure_slope.abs();
+        let walked = self.barometer.bias_walk / slope;
+        let variance = self.gnss.vertical_sigma.powi(2) + walked.powi(2) * FLIGHT;
+        Ok(DEVIATIONS * variance.sqrt())
+    }
+
+    /// The path manager of a quadcopter flown on its estimate: this one's, with its least height,
+    /// the height it takes off to and how far below the ground it lands to each raised by
+    /// [`Quadcopter::height_margin`]. Its own are for a height known to a tenth of a metre.
+    pub fn manager_on_estimate(&self) -> Result<RouteSettings, String> {
+        let margin = self.height_margin()?;
+        let RouteSettings { min_height, takeoff_height, landing_depth, .. } = self.manager;
+        Ok(RouteSettings {
+            min_height: min_height + margin,
+            takeoff_height: takeoff_height + margin,
+            landing_depth: landing_depth + margin,
+            ..self.manager
+        })
+    }
+
     /// `others`, with the body and the stack that flies it, which hears how the body moves on
-    /// `estimate`: the body's own `state`, or an output of `others` that estimates it.
+    /// `estimate`: the body's own `state`, or an output of `others` that estimates it. The follower
+    /// and the cascade are given the airframe's numbers.
     fn flown(&self, others: Group, estimate: &str) -> triq::Result<Group> {
+        let cascade = self.cascade().map_err(Error::Mismatch)?;
         let pool = || Placement::pool(POOL);
         // The world runs the body itself, on the program's own thread, and takes no placement for
         // it: a group asks for one, and this one is not used.
@@ -80,8 +231,8 @@ impl Quadcopter {
             .spawn(MULTIROTOR, "body", the_worlds, serde_json::to_value(&self.body)?)
             .spawn(PLANNER, "planner", pool(), serde_json::to_value(&self.planner)?)
             .spawn(MANAGER, "manager", pool(), serde_json::to_value(self.manager)?)
-            .spawn(TRAJECTORY_FOLLOWER, "follower", pool(), serde_json::to_value(&self.follower)?)
-            .spawn(CASCADE, "cascade", pool(), serde_json::to_value(&self.cascade)?)
+            .spawn(TRAJECTORY_FOLLOWER, "follower", pool(), serde_json::to_value(self.follower())?)
+            .spawn(CASCADE, "cascade", pool(), serde_json::to_value(&cascade)?)
             .connect("planner/mission", "manager/mission")
             .connect(estimate, "manager/estimate")
             .connect("manager/trajectory", "follower/trajectory")

@@ -2,12 +2,15 @@
 //! kind.
 //!
 //! [`offer`] puts every kind of node the stack is made of on the program's runtime, the world's
-//! bodies, the path planner, the path manager, the followers and the controllers, and registers
-//! the quadcopters as groups of them:
+//! bodies, the sensors, the estimator, the path planner, the path manager, the followers and the
+//! controllers, and registers the quadcopters as groups of them:
 //!
 //! - `quadcopter_truth`, [`Quadcopter::on_truth`]: a multirotor body, a path planner, a path
 //!   manager, a trajectory follower and a cascade controller, the three after the planner hearing
 //!   how the body moves from the body itself.
+//! - `quadcopter`, [`Quadcopter::on_estimate`]: the same, with an IMU, a satellite receiver, a
+//!   barometer and a magnetometer on the body, and an estimator that hears them, which the three
+//!   hear in the body's place.
 //!
 //! Each one made is another quadcopter, with its own stack, in the same world. The stacks' nodes
 //! share the threads of one pool of the runtime, [`POOL`], which [`runtime`] makes; the world
@@ -25,17 +28,22 @@ mod quadcopter;
 pub use quadcopter::{BodySettings, Quadcopter, longest_name};
 
 use triq::{Error, Runtime};
+use triq_algorithm_sensors::ImuSettings;
 use triq_physics_rapier::{Physics, WorldSettings};
 
 /// The kind of a quadcopter that flies on its body's own state.
 pub const QUADCOPTER_TRUTH: &str = "quadcopter_truth";
 
+/// The kind of a quadcopter that flies on its own estimate.
+pub const QUADCOPTER: &str = "quadcopter";
+
 /// The pool the nodes of every quadcopter's stack run in.
 pub const POOL: &str = "stack";
 
-/// The threads of [`POOL`]: as many as a quadcopter has nodes that the runtime runs, so that a
-/// quadcopter's planner, manager, follower and cascade each have a thread while there is one of
-/// them; more quadcopters share the four, each node keeping one.
+/// The threads of [`POOL`]: as many as a quadcopter on the truth has nodes that the runtime runs,
+/// so that its planner, manager, follower and cascade each have a thread while there is one of
+/// them, and as many as the sensors of one on its estimate, which read its body's mounts together;
+/// more share the four, each node keeping one.
 pub const THREADS: usize = 4;
 
 /// A runtime called `name`, with the pool the quadcopters' stacks run in.
@@ -44,9 +52,12 @@ pub fn runtime(name: &str) -> triq::Result<Runtime> {
 }
 
 /// Offer, on `runtime`, a world of `world`'s settings with a body of every kind, every kind of
-/// node of the planners, managers, followers and controllers, and the quadcopters. The runtime
-/// is the program's, and must have [`POOL`], as [`runtime`] makes it. What comes back is the
-/// world: step it from the program's own loop, or with [`Physics::run`].
+/// node of the sensors, estimators, planners, managers, followers and controllers, and the
+/// quadcopters. The runtime is the program's, and must have [`POOL`], as [`runtime`] makes it.
+/// What comes back is the world: step it from the program's own loop, or with [`Physics::run`].
+///
+/// A quadcopter's IMU reads at the world's rate, so that its stack, which answers every estimate,
+/// answers every step of the world, as the stack on the truth does.
 pub fn offer(runtime: &Runtime, world: WorldSettings) -> triq::Result<Physics<'_>> {
     if !runtime.inventory().pools.iter().any(|pool| pool.name == POOL) {
         return Err(Error::Unknown(format!(
@@ -55,10 +66,16 @@ pub fn offer(runtime: &Runtime, world: WorldSettings) -> triq::Result<Physics<'_
             runtime.name()
         )));
     }
+    let rate_hz = world.rate_hz;
     let world = triq_physics_rapier::offer(runtime, world)?;
+    triq_algorithm_sensors::offer(runtime)?;
+    triq_algorithm_estimators::offer(runtime)?;
     triq_algorithm_path_planners::offer(runtime)?;
     triq_algorithm_path_managers::offer(runtime)?;
     triq_algorithm_controllers::offer(runtime)?;
-    runtime.register_group(QUADCOPTER_TRUTH, Quadcopter::default().on_truth()?)?;
+    let quadcopter = Quadcopter::default();
+    runtime.register_group(QUADCOPTER_TRUTH, quadcopter.on_truth()?)?;
+    let imu = ImuSettings { hz: rate_hz, ..quadcopter.imu };
+    runtime.register_group(QUADCOPTER, Quadcopter { imu, ..quadcopter }.on_estimate()?)?;
     Ok(world)
 }

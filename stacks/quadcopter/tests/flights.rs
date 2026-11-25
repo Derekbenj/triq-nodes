@@ -1,6 +1,8 @@
 //! A quadcopter on its own state, flown as plain structs in one loop: the reference multirotor
 //! on the free rigid body over flat ground, and the planner, path manager, trajectory follower
 //! and cascade, each with the settings `quadcopter_truth` gives it (`tests/support/plain.rs`).
+//! The same quadcopter on its own estimate, as `quadcopter` puts it together, is flown last, below
+//! "On its estimate".
 //!
 //! The bounds come from the legs' limits and what the tracks measured
 //! (`triq-algorithm-controllers`' README, "How the tracks fly" and "The drag fed forward"). The
@@ -26,8 +28,8 @@
 #[path = "support/plain.rs"]
 mod plain;
 
-use glam::DVec3;
-use plain::{Delivery, FAULTS, Fault, Flight, Told, fly};
+use glam::{DQuat, DVec3, EulerRot};
+use plain::{Delivery, FAULTS, Fault, Flight, Moment, Mutation, Sensing, Told, fly, fly_on_estimate};
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 use triq_algorithm_path_managers::Action;
 use triq_algorithm_path_planners::WaypointSettings;
@@ -35,7 +37,9 @@ use triq_message_types::Wrench;
 use triq_message_types::phases::{
     FLYING, HOLDING, LANDED, LANDING, RETURNING, TAKEOFF_HOLDING, TAKING_OFF, name as phase_name,
 };
+use triq_models::earth::Origin;
 use triq_models::multirotor::{self, allocation::Allocation, rotor};
+use triq_stack_quadcopter::Quadcopter;
 
 const RATE: f64 = 400.0;
 
@@ -56,9 +60,6 @@ const LONG_OFF: f64 = 0.1;
 /// The most the body tilts: the cascade's 25° of roll and of pitch, to which the follower's
 /// loops are held. Further, the cascade clips what it is asked, and the path is not flown as asked.
 const TILT: f64 = 25.0;
-
-/// The most torque the cascade gives about each of the body's axes, in newton metres.
-const TORQUE: f64 = 10.0;
 
 fn waypoint(position: [f64; 3], yaw: f64, hold_seconds: f64) -> WaypointSettings {
     WaypointSettings { position, yaw, hold_seconds, ..WaypointSettings::default() }
@@ -157,6 +158,8 @@ fn farthest_off(flight: &Flight) -> f64 {
 struct Stay {
     phase: (u32, i32),
     from: f64,
+    /// The time of its last moment.
+    until: f64,
     place: DVec3,
     off: f64,
     heading: f64,
@@ -178,7 +181,7 @@ fn stays(flight: &Flight) -> Vec<Stay> {
         let place = DVec3::from_array(trajectory.position);
         let front = moment.body.attitude * DVec3::X;
         let (off, heading) = ((moment.body.position - place).length(), front.y.atan2(front.x));
-        let staying = |from| Stay { phase, from, place, off, heading };
+        let staying = |from| Stay { phase, from, until: moment.time, place, off, heading };
         match stays.last_mut().filter(|_| last == Some(phase)) {
             Some(stay) => *stay = staying(stay.from),
             None => stays.push(staying(moment.time)),
@@ -197,7 +200,7 @@ fn turned_off(heading: f64, yaw: f64) -> f64 {
 /// from its reference, each stay reached within 5 cm by its end, nothing refused, and no limit
 /// reached (`within_limits`).
 fn kept(flight: &Flight, expected: &[(u32, i32)], bound: f64) -> Result<(), String> {
-    within_limits(flight)?;
+    within_limits(&flight.moments)?;
     let seen = phases(flight);
     if seen != expected {
         return Err(format!("its phases were {:?}, not {:?}", named(&seen), named(expected)));
@@ -217,16 +220,18 @@ fn kept(flight: &Flight, expected: &[(u32, i32)], bound: f64) -> Result<(), Stri
 
 /// Whether the body tilted less than `TILT`, and its rotors made every wrench the cascade sent as
 /// it was asked (`made_as_asked`), with no torque at the cascade's limit.
-fn within_limits(flight: &Flight) -> Result<(), String> {
-    let model = triq_stack_quadcopter::Quadcopter::default().body.model;
+fn within_limits(moments: &[Moment]) -> Result<(), String> {
+    let quadcopter = Quadcopter::default();
+    let (model, most) = (quadcopter.body.model, quadcopter.cascade.max_torque);
     let allocation = Allocation::new(&model)?;
-    for moment in &flight.moments {
+    for moment in moments {
         let tilt = (moment.body.attitude * DVec3::Z).z.clamp(-1.0, 1.0).acos().to_degrees();
         if tilt >= TILT {
             return Err(format!("it tilted {tilt:.2}° at {} s", moment.time));
         }
         let Some(wrench) = moment.wrench else { continue };
-        if wrench.torque.iter().any(|torque| torque.abs() >= TORQUE) {
+        // The most torque the cascade gives about each of the body's axes: 10, 10 and 0.39 N m.
+        if wrench.torque.iter().zip(most).any(|(torque, most)| torque.abs() >= most) {
             return Err(format!("the cascade asked for {:?} N m at {} s", wrench.torque, moment.time));
         }
         made_as_asked(&model, &allocation, &wrench).map_err(|why| format!("at {} s, {why}", moment.time))?;
@@ -258,6 +263,48 @@ fn made_as_asked(model: &multirotor::Settings, allocation: &Allocation, wrench: 
     } else {
         Err(format!("the rotors make {made:?} of {asked:?}"))
     }
+}
+
+/// When a flight said it had `LANDED`, if what follows is as it takes two to end a flight: the body
+/// on the ground and still then, its centre half its height up; from then on every trajectory
+/// saying it has landed, at rest `depth` metres under the ground beneath it; the follower letting go
+/// once it sees the ground carry the vehicle, no more than `seeing` seconds later, its last command
+/// that is valid and the cascade's last wrench answering the estimate of `LANDED` or the step before
+/// it, or up to two steps after where a node or the estimate is a step late (`dt` is a step), and
+/// nothing after; and the rotors, which the body turns on the last wrench for its 0.25 s, under
+/// 0.01 rad/s half a second after that, and at rest on the ground to the end. What comes back is
+/// when it landed and when it was let go.
+fn let_go(flight: &Flight, depth: f64, seeing: f64, dt: f64) -> Result<(f64, f64), String> {
+    let said = |moment: &&Moment| moment.navigation.is_some_and(|n| n.phase == LANDED);
+    let Some(landed) = flight.moments.iter().find(said) else { return Err("it never landed".into()) };
+    let resting = -Quadcopter::default().body.model.size[2] / 2.0;
+    let on_the_ground = |moment: &Moment| moment.body.position.z == resting && moment.body.velocity == DVec3::ZERO;
+    if !on_the_ground(landed) {
+        return Err(format!("it said it had landed at {} s with its body at {:?}", landed.time, landed.body));
+    }
+    let after = flight.moments.iter().filter(|moment| moment.time >= landed.time);
+    for moment in after.clone() {
+        let Some(trajectory) = moment.trajectory.filter(|trajectory| trajectory.landed) else {
+            return Err(format!("at {} s it sent {:?}, not that it has landed", moment.time, moment.trajectory));
+        };
+        let [_, _, down] = trajectory.position;
+        if (down - depth).abs() > 1e-9 || trajectory.velocity != [0.0; 3] || !on_the_ground(moment) {
+            return Err(format!("at {} s it sent {trajectory:?} for its body at {:?}", moment.time, moment.body));
+        }
+    }
+    let last = |sent: fn(&Moment) -> bool| flight.moments.iter().rev().find(|m| sent(m)).map_or(f64::NAN, |m| m.time);
+    let (command, wrench) = (last(|m| m.command.is_some_and(|c| c.valid)), last(|m| m.wrench.is_some()));
+    if !(landed.time - 1.5 * dt..=landed.time + seeing + 2.5 * dt).contains(&command) || wrench != command {
+        return Err(format!(
+            "its last command was at {command} s and its last wrench at {wrench}, landed at {} s",
+            landed.time
+        ));
+    }
+    let mut stopped = flight.moments.iter().filter(|moment| moment.time >= wrench + 0.75);
+    if let Some(moment) = stopped.find(|moment| moment.rotors.iter().any(|speed| *speed > 0.01)) {
+        return Err(format!("its rotors still turn at {:?} rad/s at {} s", moment.rotors, moment.time));
+    }
+    Ok((landed.time, wrench))
 }
 
 /// Fly `flight` with no fault, which keeps what `check` asks, and with each fault, which does not.
@@ -326,6 +373,8 @@ fn told_to_land_it_comes_down_and_lands_and_the_stack_goes_quiet_and_its_rotors_
         ]);
         fly(RATE, delivery, fault, 70.0, told)
     };
+    // From then on it is as `let_go` says: the follower, which has pressed it onto the ground since
+    // it touched, sees the ground carry it and lets go at once.
     let dt = 1.0 / RATE;
     let check = |flight: &Flight| -> Result<(), String> {
         let expected: Vec<(u32, i32)> = SQUARE.iter().copied().chain([(LANDING, -1), (LANDED, -1)]).collect();
@@ -336,36 +385,13 @@ fn told_to_land_it_comes_down_and_lands_and_the_stack_goes_quiet_and_its_rotors_
         if (speed - 0.2889).abs() > 0.01 {
             return Err(format!("it touched down at {speed:.4} m/s, not at the 0.2889 its reference goes there"));
         }
-        let landed = flight.moments.iter().find(|moment| moment.navigation.is_some_and(|n| n.phase == LANDED));
-        let landed = landed.map_or(f64::INFINITY, |moment| moment.time);
+        let (landed, _) = let_go(flight, Quadcopter::default().manager.landing_depth, 0.0, dt)?;
         if (landed - touched - 1.361).abs() > 0.05 {
             return Err(format!("it landed at {landed} s, not 1.361 s after it touched down at {touched} s"));
         }
-        // The follower follows its last trajectory for its 0.5 s, and the cascade its last command for
-        // its 0.5 s more; the body acts on the last wrench for its 0.25 s and then lets its rotors go.
-        // A step late, each is a step later.
-        let last = |sent: fn(&plain::Moment) -> bool| flight.moments.iter().rev().find(|m| sent(m)).map(|m| m.time);
-        let quiet = [
-            ("trajectory", last(|m| m.trajectory.is_some()), landed),
-            ("command", last(|m| m.command.is_some()), landed + 0.5),
-            ("wrench", last(|m| m.wrench.is_some()), landed + 1.0),
-        ];
-        for (what, sent, when) in quiet {
-            if !sent.is_some_and(|sent| (sent - when).abs() <= 2.5 * dt) {
-                return Err(format!("its last {what} was at {sent:?} s, not at {when} s"));
-            }
-        }
-        let mut stopped = flight.moments.iter().filter(|moment| moment.time >= landed + 1.5);
-        if let Some(moment) = stopped.find(|moment| moment.rotors.iter().any(|speed| *speed > 0.01)) {
-            return Err(format!("its rotors still turn at {:?} rad/s at {} s", moment.rotors, moment.time));
-        }
         let end = flight.moments.last().expect("it flew").body;
-        let beneath = (end.position - DVec3::new(0.0, 0.0, -0.1)).length();
-        if end.velocity != DVec3::ZERO || beneath > HELD {
-            return Err(format!(
-                "it ended at {:?} going {:?}, not on the ground beneath its hold",
-                end.position, end.velocity
-            ));
+        if end.position.truncate().length() > HELD {
+            return Err(format!("it ended at {:?}, not on the ground beneath its hold", end.position));
         }
         Ok(())
     };
@@ -480,4 +506,483 @@ fn the_square_flown_at_100_hz_with_each_node_or_the_estimate_a_step_late_keeps_i
             assert!(kept(&faulted, &SQUARE, bound).is_err(), "at {rate_hz} Hz, {delivery:?}, {fault:?}");
         }
     }
+}
+
+// On its estimate.
+//
+// The same quadcopter as `quadcopter` puts it together: its IMU, receiver, barometer and
+// magnetometer on the body's mount, its estimator, and the stack hearing the estimate, every node
+// with the settings the group gives it (`plain::fly_on_estimate`). The manager's heights are its
+// own raised by the margin M, 3·√(2.9666² + (1/10.493)²·600) = 11.32 m at the defaults
+// (`Quadcopter::height_margin`): it takes off to 13.32 m, holds and flies no lower than 11.82 m,
+// and lands to 11.82 m below the ground.
+//
+// The estimate's north and east are the receiver's account of where the vehicle is, its down the
+// barometer's, and each wanders: the receiver's slow error, of deviation σ = 1.5575 m and time
+// constant τ = 1100 s, at σ·√(2/τ) = 0.0664 m/√s on each axis; the barometer's bias at 1 Pa/√s,
+// over the air's 10.493 Pa/m at the origin, 0.0953 m/√s. The follower holds the estimate on its
+// reference with a position loop, kp and kd, through the estimate's velocity, which does not
+// wander; so a wander n of density q leaves the estimate off by n·(s² + kd·s)/(s² + kd·s + kp),
+// whose variance is q²·(1/(2·kd) + kd/(2·kp)). Across, kp = 1.5 and kd = 1: 0.0606 m on each
+// axis; down, kp = 4 and kd = 3.5: 0.0726 m; together a deviation of 0.112 m. Held for a minute
+// and a half at one place, sixteen seeds flew 0.066, 0.065 and 0.074 m: the cascade's lag adds a
+// little across.
+
+/// The seeds each flight on its estimate is flown with, all four sensors of a flight the same
+/// one, as a group gives them. Each seed draws the receiver's slow error and the barometer's
+/// anchor once, so sixteen are sixteen draws of what puts the truth off its reference, whose ends
+/// the flights with the height's error forced fly besides; and tens of thousands of each noise,
+/// which the bounds on the estimate's own tracking are of.
+const SEEDS: u64 = 16;
+
+/// How far the estimate may be from its reference once it has taken off: the stack's own
+/// tracking, 0.21 m along a leg of 8 m or more by the linear system above, and three deviations of
+/// what the estimate's wander leaves, 3 × 0.112 m.
+const IN_THE_AIR: f64 = 0.55;
+
+/// How far the estimate may be from where it stays by the end of a stay: three deviations of the
+/// wander, 0.34 m, and the 5 cm the flights on the truth stay within.
+const STAYED: f64 = 0.4;
+
+/// How far the truth may be from its reference: `IN_THE_AIR`, and three deviations of the
+/// receiver's slow error on north and east and M down, √(2·(3 × 1.5575)² + 11.32²) = 13.11 m.
+const SENSED: f64 = 13.7;
+
+/// The fastest it touches down on its estimate, in metres a second: its landing's 0.4 m/s at most,
+/// and three deviations of how fast the truth moves up and down as it holds its wandering estimate
+/// on its reference, 0.075 m/s on sixteen seeds held for two minutes at one place.
+const TOUCHDOWN: f64 = 0.62;
+
+/// What the reference quadcopter weighs, in newtons: 3.5 kg under 9.81 m/s².
+const WEIGHT: f64 = 3.5 * 9.81;
+
+/// The least height above the true ground once it has taken off: the manager's least, 11.82 m,
+/// less M, less three deviations of the height's wander, 3 × 0.0726 m.
+const LOWEST: f64 = 0.25;
+
+/// What the sensors allow the estimate of a quadcopter standing still, four deviations of each:
+/// north and east, the receiver's slow error, 4 × 1.5575 m; down, the receiver's vertical error
+/// where the barometer was anchored and its bias's walk for the 10 s it stands,
+/// 4·√(2.9666² + 0.0953²·10) = 11.93 m; velocity, a fix's, 4 × 0.0031623·√10 m/s; tilt, the
+/// accelerometer's bias, which the estimator has no state for and takes for tilt, at most its
+/// range over g, 0.05/9.81, and four deviations of the start's own, √(0.01²/1 + 2·0.01²/1)/9.81 =
+/// 1.77 mrad over a window of a second; yaw, what that tilt makes of the compass, tan 65.23° times
+/// it, and four of the start's heading, 3.0 mrad (the estimators' README, "Finding itself").
+const STANDING: [f64; 5] = [6.23, 11.93, 0.04, 0.0122, 0.0384];
+
+/// The square of 10 m at the least height `quadcopter`'s manager flies at on its estimate, facing
+/// north, each corner held 5 s: the first 10 m north of where it takes off, and the last above it.
+fn square_on_estimate(quadcopter: &Quadcopter) -> Vec<WaypointSettings> {
+    let least = quadcopter.manager_on_estimate().expect("the quadcopter's sensors give a margin").min_height;
+    let corners = [[10.0, 0.0], [10.0, 10.0], [0.0, 10.0], [0.0, 0.0]];
+    corners.map(|[north, east]| waypoint([north, east, -least], 0.0, 5.0)).to_vec()
+}
+
+/// The margin of the group's quadcopter: 11.32 m.
+fn margin() -> f64 {
+    Quadcopter::default().height_margin().expect("the group's sensors give a margin")
+}
+
+/// Each seed, and the height's error forced to each end of ±M.
+fn sensings(mutation: Option<Mutation>) -> Vec<Sensing> {
+    let seeds = (0..SEEDS).map(|seed| Sensing { seed, mutation, ..Sensing::default() });
+    let forced =
+        [margin(), -margin()].map(|error| Sensing { height_error: Some(error), mutation, ..Sensing::default() });
+    seeds.chain(forced).collect()
+}
+
+/// `check` of a flight of each of `sensings`, flown by `flight`, a few at once, as each flight
+/// holds some tens of megabytes: what each kept, or why not.
+fn each_flown(
+    sensings: &[Sensing],
+    flight: impl Fn(Sensing) -> Flight + Sync,
+    check: impl Fn(&Flight, Sensing) -> Result<(), String> + Sync,
+) -> Vec<Result<(), String>> {
+    let (flight, check) = (&flight, &check);
+    let mut kept = Vec::new();
+    for chunk in sensings.chunks(4) {
+        std::thread::scope(|scope| {
+            let flying: Vec<_> = chunk
+                .iter()
+                .map(|sensing| {
+                    scope.spawn(move || {
+                        let flown = flight(*sensing);
+                        let kept = check(&flown, *sensing);
+                        if kept.is_ok() {
+                            measured_on_estimate(&flown, *sensing);
+                        }
+                        kept.map_err(|why| format!("{sensing:?}: {why}"))
+                    })
+                })
+                .collect();
+            kept.extend(flying.into_iter().map(|flown| flown.join().expect("a flight does not panic")));
+        });
+    }
+    kept
+}
+
+/// Every flight of `sensings` keeps what `check` asks.
+fn all_kept(kept: Vec<Result<(), String>>) {
+    let broken: Vec<String> = kept.into_iter().filter_map(Result::err).collect();
+    assert!(broken.is_empty(), "{}", broken.join("\n"));
+}
+
+/// The estimate a moment heard, and how far it was from the truth, north, east and down.
+fn estimate_of(moment: &Moment) -> Option<(DVec3, DVec3)> {
+    let estimate = DVec3::from_array(moment.estimate?.position);
+    Some((estimate, estimate - moment.body.position))
+}
+
+/// What a flight on its estimate promises: the phases it was told to go through, nothing refused
+/// and no limit reached; over the whole flight the truth within `SENSED` of its reference; once it
+/// has taken off, from when it first flies, the estimate within `IN_THE_AIR` of it, and the truth
+/// never lower than `LOWEST` above the ground; and at the end of each stay the estimate within
+/// `STAYED` of where it stays, and, with the height's error forced, the truth that far below it as
+/// well, within `STAYED`.
+fn kept_on_estimate(flight: &Flight, expected: &[(u32, i32)], sensing: Sensing) -> Result<(), String> {
+    within_limits(&flight.moments)?;
+    let seen = phases(flight);
+    if seen != expected {
+        return Err(format!("its phases were {:?}, not {:?}", named(&seen), named(expected)));
+    }
+    if let Some(refused) = flight.refused.first() {
+        return Err(format!("a node refused: {refused}"));
+    }
+    let mut flying = false;
+    for moment in &flight.moments {
+        let (Some(trajectory), Some((estimate, _))) = (moment.trajectory, estimate_of(moment)) else { continue };
+        let reference = DVec3::from_array(trajectory.position);
+        let (truth, time) = (moment.body.position, moment.time);
+        if (truth - reference).length() > SENSED {
+            return Err(format!(
+                "at {time} s the truth {truth} was more than {SENSED} m from its reference {reference}"
+            ));
+        }
+        flying |= moment.navigation.is_some_and(|navigation| navigation.phase == FLYING);
+        if flying && (estimate - reference).length() > IN_THE_AIR {
+            return Err(format!("at {time} s its estimate {estimate} was more than {IN_THE_AIR} m from {reference}"));
+        }
+        if flying && -truth.z < LOWEST {
+            return Err(format!("at {time} s it was {} m above the ground, lower than {LOWEST} m", -truth.z));
+        }
+    }
+    for stay in stays(flight) {
+        let end = flight.moments.iter().find(|moment| moment.time == stay.until);
+        let Some((estimate, error)) = end.and_then(estimate_of) else { continue };
+        if (estimate - stay.place).length() > STAYED {
+            return Err(format!("its estimate was {estimate} at the end of {stay:?}"));
+        }
+        let forced = sensing.height_error.map(|height| (-error.z - height).abs());
+        if forced.is_some_and(|off| off > STAYED) {
+            return Err(format!("the truth was {} m below its estimate at the end of {stay:?}", -error.z));
+        }
+    }
+    Ok(())
+}
+
+/// What a flight on its estimate measured, to read with `--nocapture`: the most its estimate was
+/// off its reference while it took off and once it flew, how long it stood on the ground once its
+/// takeoff began, the most the truth was off its reference and the least it was above the ground
+/// once it flew, how far its estimate was from where it stayed and the truth below its estimate at
+/// the ends of its stays, and how hard its rotors worked to hold it at its last stay.
+fn measured_on_estimate(flight: &Flight, sensing: Sensing) {
+    let taking_off = |moment: &&Moment| moment.navigation.is_some_and(|navigation| navigation.phase == TAKING_OFF);
+    let began = flight.moments.iter().find(taking_off).map_or(0.0, |moment| moment.time);
+    let rose = flight.moments.iter().find(|moment| moment.body.position.z < -0.101).map_or(0.0, |moment| moment.time);
+    let off = |moment: &Moment, from: DVec3| match moment.trajectory {
+        Some(trajectory) => (from - DVec3::from_array(trajectory.position)).length(),
+        None => 0.0,
+    };
+    let estimated = |moment: &Moment| estimate_of(moment).map_or(0.0, |(estimate, _)| off(moment, estimate));
+    let first = flight.moments.iter().position(|moment| moment.navigation.is_some_and(|n| n.phase == FLYING));
+    let (takeoff, flown) = flight.moments.split_at(first.unwrap_or(flight.moments.len()));
+    let most = |moments: &[Moment], of: &dyn Fn(&Moment) -> f64| moments.iter().map(of).fold(0.0, f64::max);
+    let lowest = flown.iter().map(|moment| -moment.body.position.z).fold(f64::INFINITY, f64::min);
+    let ends: Vec<(f64, f64)> = stays(flight)
+        .iter()
+        .filter_map(|stay| {
+            let end = flight.moments.iter().find(|moment| moment.time == stay.until)?;
+            estimate_of(end).map(|(estimate, error)| ((estimate - stay.place).length(), -error.z))
+        })
+        .collect();
+    let stayed = ends.iter().map(|(off, _)| *off).fold(0.0, f64::max);
+    let below = ends.iter().map(|(_, below)| *below);
+    let (least, most_below) =
+        below.fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), below| (a.min(below), b.max(below)));
+    let end = flight.moments.last().map_or(0.0, |moment| moment.time);
+    let wrenches: Vec<Wrench> = flight.moments.iter().filter(|m| m.time > end - 4.0).filter_map(|m| m.wrench).collect();
+    let deviation = |of: fn(&Wrench) -> f64| {
+        let mean = wrenches.iter().map(of).sum::<f64>() / wrenches.len() as f64;
+        (wrenches.iter().map(|wrench| (of(wrench) - mean).powi(2)).sum::<f64>() / wrenches.len() as f64).sqrt()
+    };
+    println!(
+        "{sensing:?}: off its reference {:.3} m taking off, standing {:.2} s of it, {:.3} m once flying; the truth \
+         off it {:.3} m, {:.3} m up at the least once flying; at the ends of its stays its estimate {stayed:.3} m from \
+         where it stays, the truth {least:.3} to {most_below:.3} m below it; in its last 4 s the thrust's deviation \
+         {:.3} N, the torques' {:.4}, {:.4}, {:.4} N m",
+        most(takeoff, &estimated),
+        rose - began,
+        most(flown, &estimated),
+        most(&flight.moments, &|moment| off(moment, moment.body.position)),
+        lowest,
+        deviation(|wrench| wrench.force[2]),
+        deviation(|wrench| wrench.torque[0]),
+        deviation(|wrench| wrench.torque[1]),
+        deviation(|wrench| wrench.torque[2]),
+    );
+}
+
+/// The yaw, pitch and roll of an attitude.
+fn angles(attitude: DQuat) -> (f64, f64, f64) {
+    attitude.to_euler(EulerRot::ZYX)
+}
+
+#[test]
+fn standing_on_its_estimate_it_finds_itself_in_a_second_within_what_its_sensors_allow_and_nothing_turns_its_rotors() {
+    // The estimator's window begins with the first fix, at the first mounts, and ends with the
+    // first fix after 100 pressures, of 0 s to 0.99 s at 100 Hz: the fix of 1 s, at whose IMU
+    // reading it starts.
+    let check = |flight: &Flight, _| -> Result<(), String> {
+        let start = flight.moments[0].body;
+        let mut found = None;
+        for moment in &flight.moments {
+            let sent = (moment.trajectory, moment.navigation, moment.command, moment.wrench);
+            if sent != (None, None, None, None) || moment.rotors.iter().any(|speed| *speed != 0.0) {
+                return Err(format!(
+                    "at {} s something reached its rotors: {sent:?}, {:?}",
+                    moment.time, moment.rotors
+                ));
+            }
+            if moment.body != start {
+                return Err(format!("at {} s it moved: {:?}", moment.time, moment.body));
+            }
+            let located = moment.status.is_some_and(|status| status.located);
+            if located != moment.estimate.is_some() {
+                return Err(format!(
+                    "at {} s it says it is located {located} with an estimate {:?}",
+                    moment.time, moment.estimate
+                ));
+            }
+            let Some(estimate) = moment.estimate else { continue };
+            found.get_or_insert(moment.time);
+            let (_, error) = estimate_of(moment).expect("there is an estimate");
+            let velocity = (DVec3::from_array(estimate.velocity) - start.velocity).abs().max_element();
+            let (yaw, pitch, roll) = angles(DQuat::from_array(estimate.attitude));
+            let (true_yaw, ..) = angles(start.attitude);
+            let tilt = roll.abs().max(pitch.abs());
+            let errors = [error.x.abs().max(error.y.abs()), error.z.abs(), velocity, tilt, turned_off(yaw, true_yaw)];
+            if let Some((state, (error, allowed))) =
+                errors.iter().zip(STANDING).enumerate().find(|(_, (error, allowed))| *error > allowed)
+            {
+                let named = ["north or east", "down", "velocity", "tilt", "yaw"][state];
+                return Err(format!("at {} s its {named} was {error} off, more than {allowed}", moment.time));
+            }
+        }
+        match found {
+            Some(time) if (time - 1.0).abs() < 1e-9 => Ok(()),
+            found => Err(format!("it found itself at {found:?} s, not at 1 s")),
+        }
+    };
+    let standing =
+        |sensing| fly_on_estimate(&Quadcopter::default(), RATE, Delivery::ON_TIME, sensing, 10.0, |_, _| None);
+    all_kept(each_flown(&sensings(None)[..SEEDS as usize], standing, check));
+}
+
+#[test]
+fn on_its_estimate_given_a_square_before_it_has_found_itself_it_takes_off_flies_it_and_holds_at_each_corner() {
+    // Given at 0 s, the mission is heard and kept; the manager is silent until the first estimate,
+    // at 1 s, and takes off from there. It climbs from its estimate, 0.1 m up give or take its
+    // error, to 13.32 m at 0.5 m/s, holds 1 s, and flies the corners at 11.82 m: forced to read M
+    // low, it climbs 24.5 m, in 92 s, and the last hold ends 140 s in.
+    let square = |sensing| {
+        let mut told = Some(Told::Mission(square_on_estimate(&Quadcopter::default())));
+        fly_on_estimate(&Quadcopter::default(), RATE, Delivery::ON_TIME, sensing, 150.0, move |_, _| told.take())
+    };
+    let check = |flight: &Flight, sensing| kept_on_estimate(flight, &SQUARE, sensing);
+    all_kept(each_flown(&sensings(None), square, check));
+    // Hearing the body's own state, it holds at the corners themselves, and not as far off them as
+    // its estimate's height is forced to be.
+    let truth = sensings(Some(Mutation::HearsTheTruth));
+    let kept = each_flown(&truth[SEEDS as usize..], square, check);
+    assert!(kept.iter().all(Result::is_err), "hearing the truth, {kept:?}");
+}
+
+#[test]
+fn on_its_estimate_told_to_return_in_mid_leg_it_turns_for_home_then_holds_where_it_is_told_and_goes_on() {
+    // As on the truth: 1.5 s into the leg to the second corner it is told to return, 3.5 s into
+    // its return to hold, and 8 s into that hold to go on. Held at the least height, lower than
+    // the height it takes off to, it sets off again as it does from the ground: it climbs 1.5 m
+    // to that height, holds 1 s, and flies on, as the manager's README says.
+    let actions = |sensing| {
+        let told = script(vec![
+            cue(None, 0.0, Told::Mission(square_on_estimate(&Quadcopter::default()))),
+            cue(Some((FLYING, 1)), 1.5, Told::Action(Action::Return)),
+            cue(Some((RETURNING, -1)), 3.5, Told::Action(Action::Hold)),
+            cue(Some((HOLDING, -1)), 8.0, Told::Action(Action::GoOn)),
+        ]);
+        fly_on_estimate(&Quadcopter::default(), RATE, Delivery::ON_TIME, sensing, 170.0, told)
+    };
+    let returned = [(RETURNING, -1), (HOLDING, -1), (TAKING_OFF, -1), (TAKEOFF_HOLDING, -1), (FLYING, 1), (HOLDING, 1)];
+    let expected = [&SQUARE[..5], &returned, &SQUARE[6..]].concat();
+    let check = |flight: &Flight, sensing| -> Result<(), String> {
+        kept_on_estimate(flight, &expected, sensing)?;
+        let told = |phase: (u32, i32)| {
+            let moment = flight.moments.iter().find(|m| m.navigation.is_some_and(|n| (n.phase, n.waypoint) == phase));
+            moment.and_then(|moment| moment.trajectory).map(|trajectory| DVec3::from_array(trajectory.position))
+        };
+        let held = stays(flight).into_iter().find(|stay| stay.phase == (HOLDING, -1)).map(|stay| stay.place);
+        let places = [told((RETURNING, -1)), told((HOLDING, -1)), held];
+        let [returned, holding, stayed] = places.map(|place| place.map_or(f64::NAN, |place| place.truncate().length()));
+        if returned > holding && holding > stayed {
+            Ok(())
+        } else {
+            Err(format!(
+                "told to return at {:?}, told to hold at {:?}, it held at {:?}",
+                places[0], places[1], places[2]
+            ))
+        }
+    };
+    all_kept(each_flown(&sensings(None), actions, check));
+}
+
+#[test]
+fn on_its_estimate_a_mission_lower_than_its_estimate_can_be_trusted_to_is_refused_and_it_stands() {
+    // A waypoint 2 m up, the path manager's own takeoff height: on an estimate whose height may be
+    // 11.32 m off, that may be under the ground. The manager refuses it, as lower than its least
+    // height of 11.82 m, and nothing flies. With the manager's own heights it is taken, and flown.
+    let low = |sensing| {
+        let mut told = Some(Told::Mission(vec![waypoint([5.0, 0.0, -2.0], 0.0, 0.0)]));
+        fly_on_estimate(&Quadcopter::default(), RATE, Delivery::ON_TIME, sensing, 5.0, move |_, _| told.take())
+    };
+    let check = |flight: &Flight, _| -> Result<(), String> {
+        let refused = flight.refused.iter().all(|said| said.contains("waypoint 0 is 2 m above the ground"));
+        if flight.refused.is_empty() || !refused {
+            return Err(format!("it was not refused as too low: {:?}", flight.refused));
+        }
+        match flight.moments.iter().find(|moment| moment.wrench.is_some() || moment.trajectory.is_some()) {
+            Some(moment) => Err(format!("at {} s it flew", moment.time)),
+            None => Ok(()),
+        }
+    };
+    let forced = |mutation| sensings(mutation).split_off(SEEDS as usize);
+    all_kept(each_flown(&forced(None), low, check));
+    let kept = each_flown(&forced(Some(Mutation::ManagersHeights)), low, check);
+    assert!(kept.iter().all(Result::is_err), "with the manager's own heights, {kept:?}");
+}
+
+#[test]
+fn on_its_estimate_a_quadcopter_whose_sensors_are_elsewhere_flies_as_its_estimator_is_told_they_are() {
+    // Its sensors 0.01° north and east of the default origin, 1.1 km away, 100 m higher, and two
+    // and a half years later: the estimator is given the same, and it flies the square there as at
+    // the default origin. Given its own default origin, its estimate is 1.1 km and 100 m off.
+    let mut elsewhere = Quadcopter::default();
+    let Origin { latitude, longitude, altitude } = elsewhere.gnss.origin;
+    let origin = Origin { latitude: latitude + 0.01, longitude: longitude + 0.01, altitude: altitude + 100.0 };
+    (elsewhere.gnss.origin, elsewhere.barometer.origin, elsewhere.magnetometer.origin) = (origin, origin, origin);
+    elsewhere.magnetometer.date = 2027.5;
+    let square = |sensing| {
+        let mut told = Some(Told::Mission(square_on_estimate(&elsewhere)));
+        fly_on_estimate(&elsewhere, RATE, Delivery::ON_TIME, sensing, 150.0, move |_, _| told.take())
+    };
+    let check = |flight: &Flight, sensing| kept_on_estimate(flight, &SQUARE, sensing);
+    let some = |mutation| sensings(mutation)[..4].to_vec();
+    all_kept(each_flown(&some(None), square, check));
+    let kept = each_flown(&some(Some(Mutation::EstimatorsOrigin)), square, check);
+    assert!(kept.iter().all(Result::is_err), "with the estimator's own origin, {kept:?}");
+}
+
+#[test]
+fn on_its_estimate_told_to_land_it_touches_down_lands_only_once_it_stands_and_its_rotors_stop() {
+    // A waypoint above where it took off, at the least height, held until it is told to land, 5 s
+    // into its hold. Its landing is a quintic leg from 11.82 m up by its estimate to 11.82 m under
+    // the ground, 23.64 m at no more than 0.4 m/s, in 1.875 × 23.64/0.4 = 110.8 s. The body's
+    // centre rests 0.1 m up, which its estimate reads 0.1 m up plus its error: read M high, it
+    // touches 0.40 m into the leg, near its start, and sits on the ground while its reference comes
+    // down another 23 m; it is `LANDED` once its reference is on the ground, half way, 55.4 s in,
+    // and it has stood still a second. Read M low, it touches 0.6 m from the leg's end, going as
+    // the leg does there, 0.10 m/s, and is `LANDED` a second after it stops; its follower, which
+    // sees the ground carry it only once its reference is under it, lets go a second after that at
+    // most. Either way it touches no faster than `TOUCHDOWN`.
+    let least = Quadcopter::default().manager_on_estimate().expect("the group's sensors give a margin");
+    let mission = vec![WaypointSettings {
+        position: [0.0, 0.0, -least.min_height],
+        hold_forever: true,
+        ..WaypointSettings::default()
+    }];
+    let landing = |sensing| {
+        let told = script(vec![
+            cue(None, 0.0, Told::Mission(mission.clone())),
+            cue(Some((HOLDING, 0)), 5.0, Told::Action(Action::Land)),
+        ]);
+        fly_on_estimate(&Quadcopter::default(), RATE, Delivery::ON_TIME, sensing, 220.0, told)
+    };
+    let leg = 1.875 * 2.0 * least.landing_depth / least.landing_speed;
+    let check = |flight: &Flight, sensing: Sensing| -> Result<(), String> {
+        let expected =
+            [(TAKING_OFF, -1), (TAKEOFF_HOLDING, -1), (FLYING, 0), (HOLDING, 0), (LANDING, -1), (LANDED, -1)];
+        let seen = phases(flight);
+        if seen != expected {
+            return Err(format!("its phases were {:?}, not {:?}", named(&seen), named(&expected)));
+        }
+        if let Some(refused) = flight.refused.first() {
+            return Err(format!("a node refused: {refused}"));
+        }
+        let told =
+            flight.moments.iter().find(|m| m.navigation.is_some_and(|n| n.phase == LANDING)).map_or(0.0, |m| m.time);
+        let Some(&(touched, speed)) = flight.touchdowns.iter().find(|(time, _)| *time > told) else {
+            return Err("it never touched down".into());
+        };
+        if speed > TOUCHDOWN {
+            return Err(format!("it touched down at {speed:.4} m/s, faster than {TOUCHDOWN} m/s"));
+        }
+        // No limit is reached in the air. The step it touches in puts it level at once, a turn of
+        // some hundredths of a radian in 2.5 ms, which its IMU reads, and its cascade answers.
+        let aloft = flight.moments.iter().position(|moment| moment.time >= touched);
+        within_limits(&flight.moments[..aloft.unwrap_or(flight.moments.len())])?;
+        let (landed, let_go_at) = let_go(flight, least.landing_depth, least.settle_seconds, 1.0 / RATE)?;
+        let sat = landed - touched;
+        if !(least.settle_seconds..=leg / 2.0 + least.settle_seconds).contains(&sat) {
+            return Err(format!("it sat on the ground for {sat} s before it landed"));
+        }
+        // On the ground until it was let go, what it asked of its rotors: never what would lift it.
+        let sitting = flight.moments.iter().filter(|moment| (touched..let_go_at).contains(&moment.time));
+        let thrust = sitting.filter_map(|moment| moment.wrench).map(|wrench| -wrench.force[2]);
+        let thrust: Vec<f64> = thrust.collect();
+        let mean = thrust.iter().sum::<f64>() / thrust.len() as f64;
+        let (least_thrust, most_thrust) =
+            thrust.iter().fold((f64::INFINITY, 0.0_f64), |(a, b), thrust| (a.min(*thrust), b.max(*thrust)));
+        if most_thrust >= WEIGHT {
+            return Err(format!("sitting on the ground it asked for {most_thrust} N, as much as it weighs"));
+        }
+        println!(
+            "{sensing:?}: touched down at {speed:.3} m/s {:.2} s after it was told to land, sat {sat:.2} s with \
+             its rotors pushing {least_thrust:.2} to {most_thrust:.2} N, {mean:.2} N on the whole, landed {:.2} s after it was told, and \
+             was let go {:.3} s after that",
+            touched - told,
+            landed - told,
+            let_go_at - landed
+        );
+        Ok(())
+    };
+    all_kept(each_flown(&sensings(None), landing, check));
+}
+
+#[test]
+fn on_its_estimate_a_quadcopter_half_as_heavy_again_in_its_bodys_model_alone_flies_the_square() {
+    // The body's model is the one description of the airframe. Carrying 1.75 kg more at its centre,
+    // said there and nowhere else, the follower and the cascade are given 5.25 kg and fly the square
+    // within the bounds the reference keeps. Left with the reference's 3.5 kg it never leaves the
+    // ground: the most its cascade then asks is 3.5 × 9.81 × 0.85/0.65 = 44.9 N, and it weighs
+    // 51.5 N (tried: its estimate is 12 m and more from its reference on every seed).
+    let heavy = || {
+        let mut quadcopter = Quadcopter::default();
+        quadcopter.body.model.mass = 5.25;
+        quadcopter
+    };
+    let square = |sensing| {
+        let mut told = Some(Told::Mission(square_on_estimate(&heavy())));
+        fly_on_estimate(&heavy(), RATE, Delivery::ON_TIME, sensing, 150.0, move |_, _| told.take())
+    };
+    let check = |flight: &Flight, sensing| kept_on_estimate(flight, &SQUARE, sensing);
+    all_kept(each_flown(&sensings(None)[..4], square, check));
 }
