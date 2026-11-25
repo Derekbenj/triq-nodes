@@ -1,8 +1,9 @@
 # triq-stack-quadcopter
 
 One program that hosts a physics world and every kind of node of a flight stack on one runtime,
-and offers a whole quadcopter, its body and its stack, as one kind: `quadcopter_truth`. Each one
-made is another quadcopter in the same world, with its own stack.
+and offers a whole quadcopter, its body and its stack, as one kind, in two ways: `quadcopter`,
+which flies on its own estimate, from its own sensors, and `quadcopter_truth`, which flies on its
+body's own state. Each one made is another quadcopter in the same world, with its own stack.
 
 ```
                      ┌──────────────────────── alpha, a quadcopter_truth ────────────────────────┐
@@ -11,9 +12,17 @@ alpha.planner ─mission─▶ alpha.manager ─trajectory─▶ alpha.follower 
                             └───────────────────────────┴─────────────────────────┴──────── state ◀────────┘
 ```
 
-Every node that wants an estimate hears the body's own `state`: the truth. A kind that flies on
-an estimator's estimate is the same wiring with the estimate in place of the state
-(`Quadcopter::flown` in `src/quadcopter.rs`), and is not here yet.
+In `quadcopter_truth` every node that wants an estimate hears the body's own `state`: the truth.
+`quadcopter` is the same stack with an IMU, a satellite receiver, a barometer and a magnetometer
+on the body's mount, and an estimator that hears them, whose estimate the stack hears in the
+state's place (`Quadcopter::on_estimate`, by way of `flown()` in `src/quadcopter.rs`):
+
+```
+                     ┌───────────────────────────── alpha, a quadcopter ─────────────────────────────┐
+alpha.planner ─mission─▶ alpha.manager ─trajectory─▶ alpha.follower ─command─▶ alpha.cascade ─wrench─▶ alpha.body ─mounts─▶ alpha.imu, alpha.gnss, alpha.baro, alpha.mag
+                            ▲ estimate                  ▲ estimate                ▲ estimate                                         │ readings
+                            └───────────────────────────┴─────────────────────────┴─────────── estimate ◀── alpha.estimator ◀───────────┘
+```
 
 ```sh
 cargo run --release -p triq-stack-quadcopter [runtime name]     # runtime "quadcopter" by default
@@ -42,20 +51,24 @@ cargo run --release -p triq-stack-quadcopter                      # runtime "qua
 cargo run --release -p triq-simulator-bevy                        # runtime "bevy", a window
 triq connect quadcopter/world/bodies bevy/bodies/bodies           # Bevy draws every body of the world
 
-triq spawn quadcopter quadcopter_truth alpha                      # alpha.body, alpha.planner, ... on the ground at the origin
-triq spawn quadcopter quadcopter_truth bravo                      # beside it, 1.07 m east: it stands with its rotors still
-triq set quadcopter/alpha.planner '{"waypoints": [{"position": [5, 0, -3], "hold_seconds": 5}, {"position": [5, -4, -3]}]}'
-triq set quadcopter/bravo.planner '{"waypoints": [{"position": [5, 5, -2], "hold_seconds": 5}, {"position": [0, 5, -2]}]}'
+triq spawn quadcopter quadcopter alpha                            # alpha.imu, alpha.gnss, ... on the ground at the origin, on its estimate
+triq spawn quadcopter quadcopter_truth bravo                      # beside it, 1.07 m east, on its body's state
+triq change quadcopter/alpha.planner '{"waypoints": [{"position": [10, 0, -12], "hold_seconds": 5}, {"position": [10, 10, -12]}]}'
+triq change quadcopter/bravo.planner '{"waypoints": [{"position": [5, 0, -3], "hold_seconds": 5}, {"position": [5, 5, -3]}]}'
 ```
 
-Within a second each planner sends its mission, and each quadcopter takes off to 2 m up, holds a
-second, flies its waypoints and holds at its last for ever. Places are metres north, east and
-down from the world's origin, so 3 m up is a down of -3. Then:
+Each stands with its rotors still until it is given a mission; alpha's estimator finds itself a
+second after it is made, and until then its stack has nothing to answer. Within a second each
+planner sends its mission. bravo takes off to 2 m up, holds a second, flies its waypoints and holds
+at its last for ever. alpha does the same on its estimate, no lower than 11.82 m up and taking off
+to 13.32 m (below, "The kind `quadcopter`"): it climbs for some 50 s, at the 0.5 m/s a takeoff
+keeps to. Places are metres north, east and down from the world's origin, so 12 m up is a down of
+-12. Then:
 
 ```sh
-triq set quadcopter/alpha.manager '{"action": "land"}'            # it comes down where it is, lands, and its stack goes quiet
-triq set quadcopter/alpha.manager '{"action": "fly"}'             # it takes off again, to the waypoint it was at
-for node in body planner manager follower cascade; do triq remove quadcopter/bravo.$node; done
+triq change quadcopter/bravo.manager '{"action": "land"}'         # it comes down where it is, lands, and its stack goes quiet
+triq change quadcopter/bravo.manager '{"action": "fly"}'          # it takes off again, to the waypoint it was at
+for node in imu gnss baro mag estimator body planner manager follower cascade; do triq remove quadcopter/alpha.$node; done
 triq shutdown quadcopter                                          # the program stops, and clears its files away
 ```
 
@@ -65,23 +78,26 @@ Stop the program with `triq shutdown`. Ctrl-C stops it too, but leaves its files
 The manager's other actions are `"hold"`, `"go_on"` and `"return"`, as
 `algorithms/path-managers`' README says.
 
-**Settings are replaced whole.** Until triq can change one setting at a time, a `triq set` gives a
-node all of its settings, and what it leaves out is its default again. The commands above work
-because the planner's settings are its mission, and the group gives the manager every one of its
-defaults: `{"action": "land"}` changes the action and nothing else. A set of the follower must
-carry `"induced_drag": 0.05` with it, which the group gives it (below).
+**Changing a setting.** `triq change <runtime>/<node> '<json>'` changes the settings it names and
+leaves the rest, as every command here does. `triq set` gives a node all of its settings, and
+what it leaves out is its default again: `triq set quadcopter/alpha.manager '{"action": "land"}'`
+would also put the heights the group gives a quadcopter on its estimate back to the manager's own,
+which are for a height known to a tenth of a metre, and it would hold as low as half a metre up by
+an estimate that may be 11 m off.
 
 **Names.** A quadcopter called `alpha` is the nodes `alpha.body`, `alpha.planner`,
-`alpha.manager`, `alpha.follower` and `alpha.cascade`, in the group `alpha`. Its name is one triq
-takes for a node, letters, digits, `_`, `-` and `.`, not beginning with `_`, but shorter: the whole
-name of a node is at most 32 characters, so a quadcopter's is at most 23, 32 less `.follower`
-(`longest_name()` works it out from a kind's nodes). A longer one is refused, by the node that
-does not fit, and nothing is made: `node name "a_name_far_too_long_to_use.planner" must be 1 to
-32 letters, digits, '_', '-' or '.'`. A dot is a name like any other: `d.e` is the nodes
-`d.e.body` and so on, in the group `d.e`. triq removes a node at a time, so a quadcopter is removed
-by removing its five, as the line above does.
+`alpha.manager`, `alpha.follower` and `alpha.cascade`, and on its estimate `alpha.imu`,
+`alpha.gnss`, `alpha.baro`, `alpha.mag` and `alpha.estimator` besides, in the group `alpha`. Its
+name is one triq takes for a node, letters, digits, `_`, `-` and `.`, not beginning with `_`, but
+shorter: the whole name of a node is at most 32 characters, so a quadcopter's is at most 23 on the
+truth, 32 less `.follower`, and 22 on its estimate, 32 less `.estimator` (`longest_name()` works it
+out from a kind's nodes). A longer one is refused, by the node that does not fit, and nothing is
+made: `node name "a_name_far_too_long_to_use.planner" must be 1 to 32 letters, digits, '_', '-' or
+'.'`. A dot is a name like any other: `d.e` is the nodes `d.e.body` and so on, in the group `d.e`.
+triq removes a node at a time, so a quadcopter is removed by removing its five, or its ten, as the
+line above does.
 
-## The kind and what it gives each node
+## The kind `quadcopter_truth` and what it gives each node
 
 A node of a group takes the settings its group gives it, not those of the request that made the
 group, so a quadcopter is made with these (`Quadcopter::default()`), standing on the ground at the
@@ -96,7 +112,7 @@ pool `stack`.
 | --- | --- | --- | --- |
 | `body` | `multirotor` | `triq-physics-rapier` | none: the reference multirotor, 3.5 kg, at the origin, `timeout` 0.25 s |
 | `planner` | `path_planner` | `triq-algorithm-path-planners` | none: no waypoints |
-| `manager` | `path_manager` | `triq-algorithm-path-managers` | none, so that a person's `{"action": ...}` keeps the rest |
+| `manager` | `path_manager` | `triq-algorithm-path-managers` | none |
 | `follower` | `trajectory_follower` | `triq-algorithm-controllers` | `induced_drag` 0.05 s/m, the body model's own, in place of 0: it feeds the rotors' drag forward |
 | `cascade` | `controller_cascade` | `triq-algorithm-controllers` | none |
 
@@ -121,6 +137,168 @@ value is worse than none (`algorithms/controllers`' README): the setting is the 
 taken from `BodySettings::default()`, so a body made with another `induced_drag` needs the follower
 given the same.
 
+## The kind `quadcopter`: on its own estimate
+
+The same quadcopter, with four sensors in its group, each riding the body's one mount, at its
+centre (its settings give it none, and a body of the world has one there then), and ROScopter's
+estimator, which hears them and which the manager, the follower and the cascade hear in place of
+the body's state. The sensors, the estimator and the stack run in the pool `stack`; the body is
+the world's.
+
+| Node | Kind | Crate | Settings the group gives it that are not its crate's default |
+| --- | --- | --- | --- |
+| `body`, `planner`, `follower`, `cascade` | as `quadcopter_truth`'s | | as `quadcopter_truth`'s |
+| `manager` | `path_manager` | `triq-algorithm-path-managers` | `min_height` 11.82 m, `takeoff_height` 13.32 m and `landing_depth` 11.82 m: its own 0.5, 2 and 0.5 m, each raised by the margin of the estimate's height, 11.32 m (below) |
+| `imu` | `imu` | `triq-algorithm-sensors` | `hz` the world's rate, which is its own 400 in the program's world |
+| `gnss` | `gnss` | `triq-algorithm-sensors` | none |
+| `baro` | `barometer` | `triq-algorithm-sensors` | none |
+| `mag` | `magnetometer` | `triq-algorithm-sensors` | none |
+| `estimator` | `estimator_roscopter` | `triq-algorithm-estimators` | worked out from the four sensors' (below), which at their defaults is its own but for `gnss_velocity_noise`, 0.0100001 m/s where its own is 0.01: the receiver's default density is 0.01/√10 to five figures |
+
+**The IMU reads at the world's rate.** The estimator answers every IMU reading with an estimate and
+the stack answers every estimate, so the IMU's rate is the rate the vehicle is flown at. `offer`
+gives the IMU the rate of the world it offers: in a world of 250 Hz it reads 250 times a second
+(`tests/offer.rs`), and the estimator, whose IMU noises are densities, is told the same of it at
+any rate. The other sensors keep their own, 10, 100 and 50 Hz, which a world of 100 Hz or more
+steps at least as often; a slower world was not tried.
+
+**What must agree is made to agree in one place.** `Quadcopter::estimator()` works the
+estimator's settings out from the sensors', as the estimators' README pairs them: its `origin` is
+the receiver's, which the barometer's and the magnetometer's must be too; its `date` the
+magnetometer's; its IMU noises and gyroscope walk the IMU's own; its `bias_deviation` the
+gyroscope's `bias_range` over √3, the deviation of a bias drawn evenly within it; the receiver's
+slow error as it is; each white noise its density times the square root of its sensor's rate,
+the deviation of a reading; and the magnetometer's wandering error, of deviation σ and time
+constant τ, the white noise it amounts to read at f, σ·√(2τ·f). The rest are the estimator's own.
+`tests/settings.rs` shows that at the sensors' defaults it gives the estimator's own default, and
+that it follows each of those settings and nothing else. A quadcopter whose sensors do not agree
+on where the world is makes no group, and `on_estimate` says which; nor does one whose receiver
+has a latency, as the estimator refuses every fix that comes after the IMU reading after its time
+(below, "What was checked"), or whose gyroscope has no bias, as the estimator refuses a starting
+deviation of none.
+
+**A sensor changed on a running quadcopter**, by `triq change`, starts again with its new
+settings, and the estimator does not hear of it. Change the estimator's setting that goes with it
+as well, as above: `triq change quadcopter/alpha.baro '{"bias_walk": 2}'` and then
+`triq change quadcopter/alpha.estimator '{"barometer_bias_walk": 2}'`. A new origin starts the
+estimator again, and must be given to all four sensors and to it. A change that moves the margin
+(the receiver's `vertical_sigma`, the barometer's `bias_walk`) moves the manager's three heights
+by as much as it moves the margin.
+
+**Every quadcopter of the kind has the same seeds**, 0, as a group gives every one the same
+settings. Two of them have the same errors at the same times: the same biases, the receiver off the
+same way and walking the same way, the barometer anchored as far off: two that stand side by side
+are estimated off the same way, and fly the same mission off the same way. A person gives one its
+own by changing the seed of each of its four sensors, `triq change quadcopter/alpha.imu
+'{"seed": 1}'` and so on, at once after it is made, since each starts again with it: after the
+estimator has found itself, a receiver that starts again moves its fixes by its new error at once,
+some 2 m, and the estimator refuses them until its way back takes them, 5 s later (the estimators'
+README). That was not tried.
+
+### Its heights
+
+The estimate's height is the barometer's account of it: the estimator anchors the barometer at the
+receiver's altitude as it starts, which is off by the receiver's slow vertical error there, of
+deviation 2.9666 m by default, and from then on the barometer's bias walks, at 1 Pa/√s, over the
+air's 10.493 Pa/m at the origin: 2.33 m in ten minutes. Nothing in the stack knows the true
+height of the ground better. So the margin, `Quadcopter::height_margin()`, is three deviations of
+that error over a flight of ten minutes, M = 3·√(2.9666² + 0.0953²·600) = 11.32 m at the
+defaults; at an origin higher up, where the air is thinner, it is a little more. (The mean of the
+100 pressures it is anchored at adds 3.8 cm of deviation, and is left out.) The manager is given its own heights raised by it: it holds and flies no lower than 11.82 m
+by its estimate, takes off to 13.32 m, and lands to 11.82 m below the ground. A mission lower
+than 11.82 m is refused, by the waypoint, as the path manager refuses one lower than its least
+height, and nothing flies (`tests/flights.rs`).
+
+Each way the estimate can be off by M, standing on the ground, where it reads the vehicle 11.42 m
+up (M high) or 11.22 m below the ground (M low):
+
+| Rule | Read M high | Read M low |
+| --- | --- | --- |
+| the takeoff, to 13.32 m by its estimate | climbs 1.9 m: truly 2.0 m up | climbs 24.5 m, for 92 s: truly 24.6 m up |
+| a waypoint at the least height, 11.82 m | truly 0.5 m up | truly 23.1 m up |
+| a hold, or a return from lower, climbs first to 11.82 m | truly 0.5 m up at least | truly 23.1 m up at least |
+| a hold told in the first metres of a takeoff | climbs to 11.82 m: truly 0.5 m | climbs to 11.82 m: truly 23.1 m |
+| setting off again from a hold at the least height | climbs 1.5 m to 13.32 m first, holds 1 s, and flies on, as from the ground | the same |
+
+None of these does the wrong thing with an estimate off by less than M; 0.5 m is the clearance the
+manager's own least height has over an estimate good to a tenth of a metre. The last is the
+manager's rule for any hold lower than the height it takes off to, as on the truth between 0.5 and
+2 m. What the landing does, and what says `LANDED`, each way, is not told here yet.
+
+Heights measured from where it took off, as an autopilot's are, would need the path manager to
+learn its ground from the estimate it stands at: the anchor's error, 2.97 m of the 3.77 m, would
+then be in the ground as in the vehicle, and cancel. What would be left is the barometer's walk
+since the takeoff, 3 × 2.33 = 7.0 m over ten minutes and 2.2 m over one, and no takeoff of 24.6 m
+when it reads low. That is not here.
+
+### Finding itself
+
+It finds itself 1.0 s after it is made: its window begins with the first fix, read at the first
+mounts, and ends with the first fix after 100 pressures, those of 0 to 0.99 s, at whose IMU reading
+it starts (`tests/flights.rs`, on sixteen seeds). Over triq it does too, but a fix later, at
+1.1 s, when a busy machine holds a reading back past the IMU's (below, "What was checked"). Until then it has no estimate and
+the stack hears nothing: the manager says and sends nothing, so nothing reaches the rotors, which
+stand still. What a person sees meanwhile is the estimator's `status`, sent for every IMU reading
+from the first, `located: false`, its gyroscope's bias zero and every variance infinite; the
+node's error is nothing, unless it cannot find itself, when it says why (a fall, a stalled sensor;
+the estimators' README). A mission given before then is heard and kept, and flown from the first
+estimate: the plain flights are given theirs at 0 s.
+
+On sixteen seeds, standing still for 10 s, its estimate was never further from the truth than
+four deviations of what the sensors allow of each state (`tests/flights.rs`, `STANDING`): north
+and east the receiver's slow error, 4 × 1.5575 m; down, its vertical error and the barometer's walk,
+11.93 m; velocity, a fix's, 0.04 m/s; tilt, the accelerometer's bias, which the estimator has no
+state for and takes for tilt, 0.05/9.81, and four deviations of the start's own, 12.2 mrad; yaw,
+what that tilt makes of the compass, tan 65.23° of it, and four of the start's heading, 38.4 mrad.
+Measured, the most of each: 2.91 m north or east; 11.21 m down, on the seed whose receiver
+anchored the barometer 3.7 of its deviations off; 0.032 m/s; 9.8 mrad of tilt; 20.1 mrad of yaw.
+
+### Flying on its estimate
+
+The square of 10 m at the least height, given before it found itself, taking off, holding a second
+and flying the four corners, each held 5 s, flown on sixteen seeds and with the height's error
+forced to each end of ±M (`tests/flights.rs`):
+
+| What | Bound, and why | Flown |
+| --- | --- | --- |
+| the estimate from its reference, once it has taken off | 0.55 m: the stack's own tracking along a leg of 10 m, 0.21 m or less by the linear system below, and three deviations of what the estimate's wander leaves, 3 × 0.112 m | 0.369 m; 0.403 m told to return, hold and go on |
+| the same on the truth, in the same loop, the stack hearing the body | | 0.147 m |
+| the estimate from where it stays, at the end of each stay | 0.4 m: three deviations of the wander, and 5 cm | 0.209 m; 0.247 m |
+| the truth from its reference, over the whole flight | 13.7 m: 0.55 m, and three deviations of the receiver's slow error north and east and M down, √(2·(3 × 1.5575)² + 11.32²) = 13.11 m | 11.44 m on the seeds, on the one anchored 3.7 deviations off; 11.59 m forced |
+| the truth above the ground, once it has taken off | 0.25 m at least: 11.82 m less M, less three deviations of the height's wander, 3 × 0.0726 m | 0.98 m on the seeds; 0.46 m read M high |
+| the truth below its estimate at the end of each stay, the error forced | the forced error, within 0.4 m | within 0.14 m: 11.20 to 11.29 m below it read M high, 11.31 to 11.47 m above it read M low |
+
+**The estimate's wander.** The estimate's north and east are the receiver's account of where the
+vehicle is, its down the barometer's, and each wanders: the receiver's slow error, of deviation σ
+and time constant τ, at σ·√(2/τ) = 0.0664 m/√s on each axis, and the barometer's bias at
+1 Pa/√s over 10.493 Pa/m, 0.0953 m/√s. The follower holds the estimate on its reference with its
+position loop, kp and kd, through the estimate's velocity, which does not wander; so a wander n of
+density q leaves the estimate off by n·(s² + kd·s)/(s² + kd·s + kp), of variance
+q²·(1/(2·kd) + kd/(2·kp)). Across, kp = 1.5 and kd = 1: 0.0606 m; down, kp = 4 and kd = 3.5:
+0.0726 m; together 0.112 m. Held at one place for 100 s, on thirty-two seeds, it was off 0.066,
+0.065 and 0.074 m: the cascade's lag adds a little across.
+
+**How hard its rotors work for it.** In its last hold, over 4 s, the thrust it asks for wanders
+with a deviation of 0.31 to 0.76 N, of the 34.3 N that hovers, and each torque 0.021 to
+0.025 N m; on the truth, in the same loop, 2e-8 N and 1e-15 N m: there nothing moves it. The rotors make every wrench as it
+is asked, with none clipped, and it tilts less than 25° (`within_limits`).
+
+**Taking off on an estimate.** The manager takes off from where the estimate is when it first hears
+one, and the reference climbs from there, slowly at first, as a quintic leg does. Meanwhile the
+estimate wanders, its height by the barometer's walk, 0.25 m in 5 s on sixty-four seeds, while the
+ground holds the body where it is. Where the estimate climbs faster than the reference, the stack
+asks for less lift than the weight, and the vehicle stands on the ground: on sixteen seeds it stood
+up to 13.3 s after its takeoff began, its estimate up to 0.60 m from its reference meanwhile.
+The follower's loops learn what it cannot do while it stands: on sixty-four seeds, one, which stood
+11 s, asked for 4.6° of tilt and 44 N while the ground held it, and lifted off sideways at 0.5 m/s,
+its estimate 1.0 m from its reference. On the truth nothing wanders, and it lifts off at once. So the
+bounds above hold from its first leg on. It stands (below, "What was checked").
+
+Told to return 1.5 s into the leg to the second corner, to hold 3.5 s into its return, and to go on
+8 s into that hold, it does so within the same bounds, each place nearer home than the last, and from
+the hold, which is at the least height, it climbs to the height it takes off to before it flies on
+(the table above).
+
 ## What was checked
 
 For every pair of nodes on one wire, that what one sends is what the other takes, and that every
@@ -133,7 +311,7 @@ default is one the reference vehicle can fly.
 | `manager/trajectory` → `follower/trajectory` | a `Trajectory` for each estimate, with its time, north-east-down, its yaw unwrapped, which the follower brings within half a turn of the heading. The follower follows one until it is 0.5 s old in the estimates' time; the manager sends one for every estimate while it flies, and none once it has landed. |
 | `body/state` → `follower/estimate`, `cascade/estimate` | the same `Motion`. Each takes `dt` from the estimates' times, up to 0.1 s: a step is 2.5 ms at 400 Hz and 10 ms at 100 Hz. |
 | `follower/command` → `cascade/command` | mode `ATTITUDE_YAW_RATE_THRUST`: roll, pitch, a yaw rate about the body's down and a thrust in newtons, as the cascade takes them. Both are for 3.5 kg under 9.81 m/s², the body model's mass and the world's gravity. The cascade holds roll and pitch to 25°, the yaw rate to 60°/s and the thrust from 21.13 to 44.90 N (its throttle from 0.4 to 0.85 where 0.65 hovers), and the follower's loops are held to what those make level. The cascade follows a command for 0.5 s. |
-| `cascade/wrench` → `body/wrench` | force `[0, 0, -thrust]` and torque along the body's axes, as the multirotor takes them; the body acts on the newest for its 0.25 s. Its rotors make up to 35.9 N each, 143.8 N in all, so the cascade's most thrust is 31% of them, and its least, 21.13 N, is more than the 0 they can make. At hover they make 6.1 N m about the front or the right, and 0.64 N m about down, without changing their thrust; past that the allocation raises the thrust to make the torque. The cascade may ask 10 N m about each axis; on the flights here it asked at most 0.66 N m about the front and right and 0.05 N m about down, at 32.7 to 37.8 N of thrust. |
+| `cascade/wrench` → `body/wrench` | force `[0, 0, -thrust]` and torque along the body's axes, as the multirotor takes them; the body acts on the newest for its 0.25 s. Its rotors make up to 35.9 N each, 143.8 N in all, so the cascade's most thrust is 31% of them, and its least, 21.13 N, is more than the 0 they can make. At hover they make 6.1 N m about the front or the right, and 0.64 N m about down, without changing their thrust; past that the allocation raises the thrust to make the torque. The cascade may ask 10 N m about the front and the right and 0.39 N m about down; on the flights here it asked at most 0.66 N m about the front and right and 0.05 N m about down, at 32.7 to 37.8 N of thrust. |
 
 **The path legs against the vehicle.** The legs' 2.5 m/s² is less than the 3.0 m/s² up its most
 thrust makes, the 3.77 m/s² down its least lets it fall at, and the 4.57 m/s² across its 25° of tilt
@@ -167,8 +345,8 @@ takes about (34.3 − 21.1) N times 0.37 m, 4.9 N m, and no flight here asks for
   an estimator's will be, 1 mm and 4 mm more. It stands.
 - The world's ground is at down 0 and the body's centre rests 0.1 m above it, which the manager's
   default `ground` takes as a vehicle read 0.1 m high: it lands 1.31 to 1.96 s after touching down.
-  A `ground` of -0.1 would land it sooner, but would be undone by the first `{"action": ...}` a
-  person sets, as settings are replaced whole. It stands.
+  A `ground` of -0.1 would land it sooner, but would be undone by the first `triq set` of the
+  manager a person types. It stands.
 - `triq-algorithm-controllers` kept the rule its nodes follow for time and timeouts
   (`following.rs`) to itself, so the plain flights said it again. Resolved: the crate offers it,
   `Following`, and the plain flights follow through it, as the nodes do; every flight flew the
@@ -180,8 +358,73 @@ takes about (34.3 − 21.1) N times 0.37 m, 4.9 N m, and no flight here asks for
 - triq refuses a name too long for the group by the first node that does not fit, not by the 23
   characters a quadcopter has, and removes a quadcopter only node by node. They stand.
 
-**Being mended in the crates they belong to.** The review found these, and they are as they are
-today; each is being changed where it belongs, not worked round here.
+**On its estimate**, `quadcopter`'s wires besides, and what the stack hears in place of the state:
+
+| Wire | What fits |
+| --- | --- |
+| `body/mounts` → `imu/mounts`, `gnss/mounts`, `baro/mounts`, `mag/mounts` | a `Mounts` every step, of the world's time; each sensor rides mount 0, the body's one, at its centre, facing its way. Its rates and specific force are the world's means over the step, as the IMU takes them: it reads at the world's rate, so each reading is the mean of one step, as the estimator takes a reading. The body's `mounts` has room for 32 hearers. |
+| `imu/reading` → `estimator/imu` | an `Imu` every step, along the body's axes; 256 wait for the estimator, 0.64 s at 400 Hz, so none is lost to a busy machine for less. |
+| `gnss/reading` → `estimator/gnss` | a `Gnss` ten times a second, of the moment it was read, fix `FULL`, from the same origin as the estimator's: the group gives both the receiver's. With a latency the estimator would refuse every fix as late, so the group refuses a receiver with one. |
+| `baro/reading` → `estimator/barometer` | a `Barometer` a hundred times a second; the estimator anchors it where it starts, so its constant bias, up to 500 Pa, some 48 m, does not matter; its noise and its walk are the estimator's. |
+| `mag/reading` → `estimator/magnetometer` | a `Magnetometer` fifty times a second, in tesla along the body's axes, of the field at the same origin on the same `date` as the estimator's. |
+| `estimator/estimate` → `manager/estimate`, `follower/estimate`, `cascade/estimate` | a `Motion` for each IMU reading, of its time, the world's step's, once it has found itself: position from the world's origin, velocity along the world's axes, attitude, rates the gyroscope's less its bias, specific force the accelerometer's, as the body's own `state` is. The estimate has room for 32 hearers. |
+
+What was found on its estimate, and how it stands:
+
+- The estimator's settings must agree with its sensors', and nothing made them: each crate's
+  defaults agree, but a group whose sensors were changed in the source would have had an
+  estimator that did not know. Resolved: `Quadcopter::estimator()` works them out from the
+  sensors', and a test holds them there (above, "The kind `quadcopter`").
+- A receiver with a latency, which its settings allow up to 1 s, has every fix refused by the
+  estimator, which puts a reading in only before it has stepped past the IMU reading after its
+  time, and never finds itself. It stands: the group gives the receiver none, and refuses a
+  quadcopter whose receiver has one. An estimator that kept a history would take them.
+- Over triq the IMU's readings and the other sensors' come from four nodes, in no order between
+  them, and the estimator refuses a fix, a pressure or a field that comes after the IMU reading
+  after its time, or more than 0.1 s before the IMU's. Stepped by the tests, each step waiting for
+  every answer, it refused 0 to 2 fixes, 10 to 21 pressures and 2 to 9 fields in a flight of
+  65 s, three runs at a load of 35, and in one of them found itself a fix late, at 1.1 s. On
+  the wall clock, in the program, with a
+  quadcopter of each kind on four threads at a load of 10 to 20, it refused 73 fixes, 826
+  pressures and 500 fields in 275 s, some 3% of each: corrections not made, which the estimate
+  rode through. Which of the two refused them was not told apart. It stands.
+- The estimate's height is off by metres, which a manager that trusts it would fly into the
+  ground at its own least height of half a metre. Resolved, as far as heights above where the
+  world's origin is go: the group raises the manager's heights by the margin (above, "Its
+  heights"). A mission lower than 11.82 m is refused. It flies a mission up to 11.32 m higher or
+  lower than asked, as its estimate is off.
+- Taking off on an estimate, the vehicle may stand on the ground for seconds after its takeoff
+  begins while its estimate wanders, and the follower's loops learn meanwhile what the ground stops
+  them doing (above, "Taking off on an estimate"): on sixty-four seeds it lifted off once sideways
+  at 0.5 m/s, its estimate 1.0 m from its reference. The follower has no notion of the ground under
+  a takeoff. It stands.
+- A `date` wrong by the magnetic model's whole five years turns the estimator's heading by 7.6 mrad
+  at the default origin (3.8 mrad for two and a half years at the place the elsewhere flight
+  flies), less than its own error of yaw, 20 mrad at most standing: no flight here catches it, and
+  `tests/settings.rs` holds the date to the magnetometer's. The origin is caught by the flights.
+- A hold at the least height is lower than the height the manager takes off to, so it sets off
+  from there by way of that height, as from the ground: 1.5 m up and a second's hold before it
+  flies on (above, the table of heights). It is the manager's rule, as on the truth between 0.5
+  and 2 m. It stands.
+- The margin is worked out at the origin's altitude, where the air's slope is: a quadcopter whose
+  sensors are 100 m higher has a margin 4.3 cm greater, 11.37 m, and refuses a mission at the
+  other's least height. The flights give each its own.
+- The estimator has no state for the accelerometer's bias, which it takes for tilt: 9.8 mrad of
+  tilt at most standing, of which up to 5.1 mrad is the bias. It is being given a deviation for
+  it, which the group will work out from the IMU's `accelerometer_bias_range`.
+
+**Mended in the crates they belong to.** The review found these, and they are now as follows.
+
+- The cascade asked for up to 10 N m about down, where the rotors make 0.40 N m at its least thrust
+  and 0.64 N m at hover without raising their thrust: asked for more, the allocation raised the
+  thrust to make it, and a vehicle knocked into a spin climbed. The cascade's default about down is
+  now 0.39 N m. Every flight here holds each torque under the cascade's own limit on its axis, and
+  checks that the rotors make what is asked without raising their thrust.
+- A reference at or below where the body's centre rests left the vehicle on the ground with its
+  rotors near hover for ever. The path manager now holds and flies no lower than its `min_height`,
+  0.5 m by default, and refuses a waypoint lower.
+
+**Being mended in the crates they belong to.**
 
 - A node of the stack that goes silent in the air drops the vehicle. Silence is the stack's only
   way to say stop, which is right after a landing and wrong anywhere else: the cascade lets go
@@ -189,29 +432,20 @@ today; each is being changed where it belongs, not worked round here.
   at 3 m up, the vehicle hit the ground at about 7 m/s; the follower silent for 2 s, or the cascade
   for 0.6 s, did the same, and nothing said so (the review's). The managers and the controllers are
   to be given a way to tell an end from a failure.
-- The cascade asks for up to 10 N m about down, where the rotors make 0.40 N m at its least thrust
-  and 0.64 N m at hover without raising their thrust: asked for more, the allocation raises the
-  thrust to make it, and the vehicle climbs. It is a spin that asks for it, not an error of
-  heading (a heading 3 rad off asks 0.52 N m, and does not climb): knocked into a spin of 5 rad/s
-  it climbed 3.4 m, and in collisions over triq 1.2 to 2.9 m; at 0.39 N m it climbs under 2 mm (the
-  review's). The cascade's default is to change in its crate. No flight here spins, and every one
-  checks that the rotors make what is asked without raising their thrust.
-- A reference at or below where the body's centre rests leaves the vehicle on the ground with its
-  rotors near hover for ever: a waypoint at a down of 0, which is the planner's default `position`,
-  or `hold` told in the last centimetres of a landing. The path manager is to be told how low it
-  may hold.
 
 ## What it costs
 
 A quadcopter is no threads of its own. The program has six however many quadcopters it has: its
 own, which steps the world, triq's, which serves requests, and the pool's four (`THREADS`), as many
-as a quadcopter has nodes that the runtime runs, so that one quadcopter's planner, manager,
-follower and cascade answer its body together; more quadcopters share them, each node keeping one
-thread. Twenty fly on one thread as well: the pool's size is how soon the answers come, not
-whether they do, and nothing here depends on it.
+as answer a step of one quadcopter together: on the truth its planner, manager, follower and
+cascade, and on its estimate its four sensors, which read the body's mounts together before the
+estimator and then the stack answer; more nodes share them, each keeping one thread. Twenty fly on
+one thread as well: the pool's size is how soon the answers come, not whether they do, and nothing
+here depends on it.
 
 `--example cost` steps the world as fast as the stacks answer, 2,000 steps standing and 4,800
-flying, and times each step, and then how long after it every quadcopter's stack has answered it:
+flying, and times each step, and then how long after it every quadcopter's stack has answered it
+(and on its estimate its estimator, whose status answers every step from the first):
 its manager's trajectory, its follower's command and its cascade's wrench, each worked out from the
 body's state of that step. (The cascade answers at once with the command it already has, so its
 wrench alone, which the first version of this table timed, says nothing of the manager and the
@@ -233,6 +467,33 @@ four threads as on two. The first step, which seats each body east of those alre
 slowest: 0.2 to 0.6 ms for one and 3.1 to 3.6 ms for twenty. On four threads a quadcopter costs the world some
 5 µs a step, and its stack's answers some 4 µs more.
 
+On its estimate, `quadcopter`, three runs at a load of 13 to 27, the middle one; flying is the
+first 12 s of its takeoff:
+
+| Quadcopters | Pool's threads | Threads | Standing: a step | Flying: a step | Flying: until every estimator and stack has answered | Answered later than 2.5 ms |
+| ---: | ---: | ---: | --- | --- | --- | ---: |
+| 1 | 4 | 6 | 10 µs, p99 12 | 8 µs, p99 12 | 21 µs, p99 32, most 48 | 0 of 4,800 |
+| 5 | 4 | 6 | 52 µs, p99 70 | 37 µs, p99 69 | 84 µs, p99 143, most 2,931 | 1 |
+| 20 | 4 | 6 | 199 µs, p99 1,199 | 209 µs, p99 1,173 | 201 µs, p99 3,883, most 23,735 | 131 |
+| 20 | 2 | 4 | 104 µs, p99 176 | 88 µs, p99 106 | 174 µs, p99 270, most 291 | 0 |
+| 20 | 1 | 3 | 84 µs, p99 94 | 76 µs, p99 224 | 330 µs, p99 1,575, most 8,321 | 22 |
+
+A quadcopter on its estimate costs the world some 10 µs a step, as the world sends its mounts to
+four sensors besides, and its sensors', estimator's and stack's answers some 10 µs more. Twenty
+were answered later than 2.5 ms at 128, 131 and 343 steps of the 4,800 on four threads in the three
+runs, at 231, 0 and 12 on two and at 11, 22 and 0 on one, and the other two runs had bursts of up
+to 0.7 s: at these loads the late steps are the machine's bursts as much as the program's, which
+pool is best for twenty was not settled, and a quieter machine was not to be had.
+
+The estimator's own time for one IMU reading (`--example estimator`, a minute of readings standing,
+the fixes, pressures and fields put in on the way): optimised, 1.9 to 2.8 µs on the whole, the
+median 1.5 to 1.7 µs and the 99th percentile 5 to 12 µs, at loads of 13 and 32; the workspace's own
+profile optimises the estimator and nalgebra in a build without `--release` too, and it takes the
+same. Not optimised (`--config 'profile.dev.package.triq-algorithm-estimators.opt-level=0'
+--config 'profile.dev.package.nalgebra.opt-level=0'`), 0.6 to 1.0 ms on the whole, the median 0.30
+to 0.37 ms: two hundred times as long, a quarter to two fifths of a thread for one quadcopter at
+400 Hz.
+
 At a load of 85 to 90 the whole program is late, not the stacks alone: twenty took 0.12 ms a step
 at the median and 34 ms at the 99th percentile, and their answers 0.3 ms at the median and 71 ms at
 the 99th percentile, the most 0.17 s, with 7 to 8% of the steps answered later than 2.5 ms; on two
@@ -247,8 +508,8 @@ with no runtime and no clock: the reference multirotor of `triq-models`, `multir
 `rigid::step`, and the planner's `Plan`, the manager's `Route`, the `Follower` and the `Cascade`,
 each with what `Quadcopter::default()` gives it, stepped together at 400 Hz. Every node hears the
 body's motion as its estimate, the follower and the cascade through `Following`, as their nodes, the
-planner sends its mission once a second, and a person's commands are given as `triq set` gives
-them, the rest of the settings their defaults. `rigid.rs` has no ground, so the loop has one: after
+planner sends its mission once a second, and a person's commands are given as `triq change` gives
+them, the rest of the settings as they were. `rigid.rs` has no ground, so the loop has one: after
 a step, a body whose box would reach below down 0 is put on the ground as rapier's stiff contact
 leaves a box resting on it, level, facing as it did, its centre half its height up, and still. That
 stops a landing within the step, as the world does, and holds the body while its thrust is less
@@ -257,8 +518,9 @@ than its weight.
 Every flight promises its phases; to be within its bound of its reference; to be within 5 cm of
 each place it stays by the end of its stay; that no node refuses anything; and that no limit is
 reached: the body tilts less than the 25° the follower's loops are held to, no torque the cascade
-asks reaches its 10 N m, and the rotors make every wrench as it is asked, each strictly between
-none of its thrust and all of it, without the allocation raising the thrust to make a torque.
+asks reaches its limit on its axis, 10, 10 and 0.39 N m, and the rotors make every wrench as it is
+asked, each strictly between none of its thrust and all of it, without the allocation raising the
+thrust to make a torque.
 
 | Flight | Promised besides | Flown |
 | --- | --- | --- |
@@ -286,13 +548,52 @@ drag fed forward wrongly breaks: at 0.8 of it a leg of 30 m is 0.23 m off, and a
 each torque the other way round, and with the trajectory's down taken for up, and every one of
 those fails what its flight promises.
 
+**On its estimate, as plain structs** (`tests/flights.rs`, from "On its estimate";
+`plain::fly_on_estimate`): the same loop, with the body's mount, at its centre, read by the four
+sensors' plain structs, `Imu`, `Gnss`, `Barometer` and `Magnetometer`, the estimator, `Roscopter`,
+hearing them as its node does, every IMU reading first, then the others, and stepping to the IMU's,
+and the stack hearing its estimate when there is one. The mount's rates and specific force are the
+means over the step, as the world's are; the body's own state, which the plain flights on the truth
+hear, has its rates of the step's end. Every node has the settings the group gives it, the
+estimator's from `Quadcopter::estimator()` and the manager's from `manager_on_estimate()`. Each
+flight is flown on sixteen seeds, every sensor of a flight the same one as a group gives them: each
+seed draws the receiver's slow error and the barometer's anchor once, so sixteen draws of what puts
+the truth off its reference, and tens of thousands of each noise, which the bounds on the estimate's
+own tracking are of; and, where it flies, with the height's error forced to each end of ±M, the
+receiver reading its altitude 11.32 m high or low with no slow error of its own and the barometer's
+bias not walking, so that its estimate's height is off by M and stays so.
+
+| Flight | Promised | Flown |
+| --- | --- | --- |
+| standing, 10 s | it finds itself at 1 s; until then no estimate and the status says so; nothing sent, rotors still, the body unmoved; its estimate within four deviations of what its sensors allow of each state | at 1.0 s on every seed; the most above, "Finding itself" |
+| the square of 10 m at the least height, given before it found itself | its phases; nothing refused; no limit reached; the bounds of the table above, "Flying on its estimate" | as there |
+| told to return in mid-leg, to hold on the way home and to go on | the same, by way of the height it takes off to from the hold; each place nearer home | the estimate 0.403 m from its reference at most, 0.247 m from each stay at its end |
+| a mission 2 m up | refused, as lower than its least height; nothing flies | refused, on each forced flight |
+| its sensors 1.1 km away and 100 m higher, two and a half years on, on four seeds | the square, as at home | as at home |
+
+Each is caught when the quadcopter is put together wrongly, tried by changing the library or the
+loop and running these and `tests/settings.rs` and `tests/offer.rs`:
+
+| Put together wrongly | Caught by |
+| --- | --- |
+| the stack hearing the body's state | in the loop, the square with the height forced, the truth at the corners themselves and not M off them; in the group, `tests/offer.rs`' wiring |
+| the estimator given its own origin, not its sensors' | the flight elsewhere, its estimate 1.1 km and 100 m off: it asks its rotors for less than none; `tests/settings.rs` |
+| the estimator given its own date, not its magnetometer's | `tests/settings.rs` alone: no flight here can tell (above, "What was checked") |
+| the manager left with its own heights | the mission 2 m up, taken and flown; the square, the return and the flight elsewhere, flown at its own least height of 0.5 m, where a vehicle whose estimate reads it high is driven into the ground and the cascade asks for its most torque; `tests/settings.rs`, `tests/offer.rs` |
+| the margin without the barometer's walk, 8.9 m | the square and the return, on the seed whose estimate reads it 11 m high: higher than it takes off to, it sets off at once for a waypoint lower, and pushes into the ground; `tests/settings.rs` |
+| the receiver's velocity noise given as its density, not a reading's deviation | standing, its estimate past what its sensors allow; `tests/settings.rs` |
+| no check that the sensors agree on the origin | `tests/settings.rs` |
+| the IMU at its own rate, not the world's | `tests/offer.rs` |
+
 **Over triq** (`tests/offer.rs`, `tests/quadcopters.rs`), on runtimes of the tests' own, named by
 the process, with the library's own `offer` and the world stepped by the test. Each step waits
 until every quadcopter that answered the step before has answered it, for up to 2 s, so that a
-flight does not hang on how busy the machine is: idle it answers in a tenth of a millisecond.
-Each test's other deadlines are in its file: ten seconds for a planner, which sends once a second,
-to have its mission heard; a minute of world time for a flight of some fifteen seconds; five
-minutes of the wall clock for any flight.
+flight does not hang on how busy the machine is: idle it answers in a tenth of a millisecond. On
+its estimate that is its estimator's status as well as its cascade's wrench, so that the world
+does not run ahead of the IMU's readings while nothing flies. Each test's other deadlines are in
+its file: ten seconds for a planner, which sends once a second, to have its mission heard; a minute
+of world time for a flight of some fifteen seconds, and two minutes for one on its estimate, which
+takes off for some 50 s; five minutes of the wall clock for any flight.
 
 - The kind is called `quadcopter_truth` and its pool `stack`, as a person types them, and the
   pool has four threads, each node keeping one.
@@ -310,20 +611,36 @@ minutes of the wall clock for any flight.
   rapier stops it within a step or over two, so its speed is no sign of having touched. Run thirty
   times, at loads from 84 to 95, it passed each time, touching at 0.3344 to 0.3349 m/s.
 - One removed, node by node, is gone from the world's list and from the runtime.
+- `quadcopter` is offered beside it, with every kind it is made of; one made is its ten nodes in
+  its group, wired as the diagram says, its nine in the pool and its body the world's, each showing
+  the settings its group gives it: the manager's heights raised by the margin, the estimator's
+  worked out from its sensors'. In a world of 250 Hz its IMU reads at 250 Hz.
+- A name of 22 characters is made; one of 23 is refused, saying why, and leaves nothing.
+- One on its estimate finds itself within 3 s of world time, sending nothing meanwhile (1.0 s,
+  or 1.1 s on a busy machine); given a waypoint at the least height, it takes off and holds there
+  by its estimate within 0.4 m, the truth within the 13.6 m its sensors allow: on the default
+  seeds, 0.17 to 0.19 m and 0.79 to 0.80 m five seconds into its hold. What its estimator refused
+  is said, not promised, as it is the machine's.
+- One of each kind in one world: the one on its estimate given a mission takes off and holds while
+  the other stands unmoved and sends nothing, and the one on the truth given one flies to it while
+  the other holds where it was sent.
 
 ## Files
 
 | File | What it is |
 | --- | --- |
-| `src/lib.rs` | `offer()`, `runtime()`, `QUADCOPTER_TRUTH`, `POOL`, `THREADS` |
-| `src/quadcopter.rs` | `Quadcopter`, the settings the group gives each node, and its wiring: `on_truth()`, by way of `flown()`; `longest_name()` of a kind |
+| `src/lib.rs` | `offer()`, `runtime()`, `QUADCOPTER_TRUTH`, `QUADCOPTER`, `POOL`, `THREADS` |
+| `src/quadcopter.rs` | `Quadcopter`, the settings the group gives each node, and its wiring: `on_truth()` and `on_estimate()`, by way of `flown()`; what must agree, `estimator()`, `height_margin()` and `manager_on_estimate()`; `longest_name()` of a kind |
 | `src/bin/triq-stack-quadcopter.rs` | the program |
-| `examples/cost.rs` | the measurements above |
-| `tests/flights.rs` | the flights as plain structs; `tests/support/plain.rs` is the loop |
-| `tests/offer.rs`, `tests/quadcopters.rs` | the kind over triq; `tests/support/bench.rs` is the test's node and its waits |
+| `examples/cost.rs` | what quadcopters cost, above |
+| `examples/estimator.rs` | the estimator's own time for one IMU reading |
+| `tests/flights.rs` | the flights as plain structs, on the truth and on its estimate; `tests/support/plain.rs` is the loop |
+| `tests/settings.rs` | the estimator's settings from its sensors', and the margin and the heights |
+| `tests/offer.rs`, `tests/quadcopters.rs` | the kinds over triq; `tests/support/bench.rs` is the test's node and its waits |
 
 ## Left out
 
-The sensors and the estimator, and the kind that flies on the estimate; the flatness follower and
-the quaternion controller, which would be a kind of their own; the fixed wing; views; flying by
-hand with the Xbox controller.
+A second estimator; heights measured from where it took off (above, "Its heights"); one
+description of an airframe from which every node's settings would follow, where each node's are
+kept in `Quadcopter`; the flatness follower and the quaternion controller, which would be a kind of their
+own; the fixed wing; views; flying by hand with the Xbox controller.
