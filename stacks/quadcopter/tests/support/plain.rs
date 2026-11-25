@@ -341,8 +341,9 @@ impl Body {
     /// below down 0 is put on the ground as rapier's stiff contact leaves a box resting on it,
     /// level, facing as it did, its centre half its height up, and still. That stops a landing
     /// within the step, as the world's ground does, and holds the body there while its thrust is
-    /// less than its weight. A box that comes down tilted is put flat at once, where rapier would
-    /// tip it onto its face over a few steps.
+    /// less than its weight. What it felt over that step is its change of velocity over the step,
+    /// less gravity's, as a body of the world feels it: the ground stopping it. A box that comes
+    /// down tilted is put flat at once, where rapier would tip it onto its face over a few steps.
     fn step(&mut self, wrench: Option<wire::Wrench>) -> Option<f64> {
         self.before = self.motion;
         if let Some(wrench) = wrench {
@@ -372,7 +373,7 @@ impl Body {
             velocity: DVec3::ZERO,
             attitude,
             rates: DVec3::ZERO,
-            specific_force: attitude.inverse() * DVec3::new(0.0, 0.0, -GRAVITY),
+            specific_force: attitude.inverse() * (-self.before.velocity / self.dt - GRAVITY * DVec3::Z),
         };
         flying.then_some(next.velocity.length())
     }

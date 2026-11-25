@@ -68,8 +68,8 @@ fn one_told_to_land_comes_down_on_the_ground_and_its_stack_goes_quiet() -> triq:
     let flown =
         test.until(FLIGHT_SECONDS, |heard| heard.in_phase("alpha", HOLDING, 0) && heard.off("alpha", here) < HELD)?;
     assert!(flown, "{:?}, {:?}", test.heard.state.get("alpha"), test.heard.phases.get("alpha"));
-    // As the README tells it, with every other setting of the manager its default.
-    runtime.set_params("alpha.manager", json!({ "action": "land" }))?;
+    // As the README tells it: the action changed, and every other setting as it was.
+    runtime.change_params("alpha.manager", json!({ "action": "land" }))?;
     // From 2 m up to 0.5 m below the ground at 0.4 m/s is 2.5 m in 11.72 s; it has landed a
     // second after its reference reaches the ground.
     assert!(test.until(30.0, |heard| heard.in_phase("alpha", LANDED, -1))?, "{:?}", test.heard.phases.get("alpha"));
@@ -83,11 +83,12 @@ fn one_told_to_land_comes_down_on_the_ground_and_its_stack_goes_quiet() -> triq:
         panic!("it was never heard coming within 1 mm of resting from 2 mm above: {:?}", test.heard.state["alpha"]);
     };
     assert!((speed - 0.334).abs() < 0.02, "it touched down at {speed} m/s: {:?}", test.heard.touchdowns);
-    // The follower follows its last trajectory for its 0.5 s, and the cascade the last command
-    // for its 0.5 s more; over triq each hears a step late.
+    // The follower, which has pressed it onto the ground since it touched, sees the ground carry it
+    // and lets go as soon as it hears it has landed, and the cascade after it: over triq each hears
+    // a step late, so its last wrench answers the estimate of `LANDED` or one of the two after it.
     let quiet = test.heard.wrench["alpha"] - landed;
     println!("it touched down {:?}, and its last wrench was {quiet} s after it landed", test.heard.touchdowns);
-    assert!((quiet - 1.0).abs() < 0.1, "its last wrench was {quiet} s after it landed");
+    assert!((-0.5 * DT..=2.5 * DT).contains(&quiet), "its last wrench was {quiet} s after it landed");
     let body = test.heard.state["alpha"];
     let speed = body.velocity.iter().map(|along| along * along).sum::<f64>().sqrt();
     assert!(speed < 1e-3 && test.heard.off("alpha", [2.0, 0.0, -0.1]) < HELD, "{body:?}");
@@ -214,5 +215,53 @@ fn one_of_each_kind_in_one_world_do_not_hear_each_other() -> triq::Result {
     );
     assert!(test.heard.in_phase("bravo", HOLDING, 0) && test.heard.estimate_off("bravo", there) < STAYED);
     assert!(test.heard.listed("alpha.body").is_some() && test.heard.listed("bravo.body").is_some());
+    Ok(())
+}
+
+/// On its estimate a landing comes down from 11.82 m up by its estimate to 11.82 m under the
+/// ground, at no more than 0.4 m/s: a quintic leg of 23.64 m, 110.8 s. It has landed a second
+/// after its reference is under the ground and it has stood still: half way if its estimate reads
+/// it 11.32 m high, at the leg's end if 11.32 m low. Two minutes of world time is more than that.
+const LANDING_SECONDS: f64 = 120.0;
+
+#[test]
+fn on_its_estimate_one_told_to_land_lands_and_its_rotors_stop() -> triq::Result {
+    let runtime = runtime(&unique("estimated_land"))?;
+    let mut test = Test::new(&runtime)?;
+    test.spawn_on_estimate("alpha")?;
+    assert!(test.until(3.0, |heard| heard.estimate.contains_key("alpha"))?, "{:?}", test.heard.status.get("alpha"));
+    let here = at_the_least_height(2.0, 0.0);
+    test.mission("alpha", json!([{ "position": here }]))?;
+    let held = |heard: &bench::Heard| heard.in_phase("alpha", HOLDING, 0) && heard.estimate_off("alpha", here) < STAYED;
+    assert!(test.until(ON_ESTIMATE_SECONDS, held)?, "{:?}", test.heard.phases.get("alpha"));
+    // As the README tells it: the action changed, and every other setting, its heights among them,
+    // as it was.
+    runtime.change_params("alpha.manager", json!({ "action": "land" }))?;
+    let landed = |heard: &bench::Heard| heard.in_phase("alpha", LANDED, -1);
+    assert!(
+        test.until(LANDING_SECONDS, landed)?,
+        "{:?}, {:?}",
+        test.heard.state.get("alpha"),
+        test.heard.phases.get("alpha")
+    );
+    let landed = test.heard.navigation["alpha"].time;
+    test.until(3.0, |_| false)?;
+    // It had touched down before it landed, and it rests on the ground. The follower lets go once
+    // it sees the ground carry it, at once, or within a second where its reference came under it
+    // only at the end of its leg; over triq a step or two later. Then the cascade sends nothing,
+    // and the body, hearing no wrench for its 0.25 s, stops its rotors.
+    let touched = test.heard.touchdowns.get("alpha").and_then(|touchdowns| touchdowns.last()).map(|(time, _)| *time);
+    assert!(touched.is_some_and(|touched| touched < landed), "touched down {touched:?}, landed at {landed} s");
+    let quiet = test.heard.wrench["alpha"] - landed;
+    println!(
+        "it touched down {:?}, landed at {landed} s, and its last wrench was {quiet} s after",
+        test.heard.touchdowns
+    );
+    assert!((-0.5 * DT..=1.0 + 2.5 * DT).contains(&quiet), "its last wrench was {quiet} s after it landed");
+    assert!(test.world.time() - test.heard.wrench["alpha"] > 1.5, "it was quiet only since then");
+    let body = test.heard.state["alpha"];
+    let speed = body.velocity.iter().map(|along| along * along).sum::<f64>().sqrt();
+    assert!(speed < 1e-3 && (body.position[2] + 0.1).abs() < 0.002, "{body:?}");
+    assert!(test.heard.in_phase("alpha", LANDED, -1), "{:?}", test.heard.navigation["alpha"]);
     Ok(())
 }
