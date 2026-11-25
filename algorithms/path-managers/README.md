@@ -92,9 +92,13 @@ Landing below).
   moved to where the estimate has it now: over it, and raised to it wherever the leg is lower, so
   that it is asked to rise as the leg rises, from where it is. What the takeoff is moved by is
   less as its leg goes on and nothing where it ends, and once the vehicle moves it is what it was
-  then: the takeoff ends where its leg does. It is only ever raised, and by no more than the
-  estimate is above the leg, so a vehicle that follows what it is sent exactly, or never moves at
-  all, is sent the leg as it was planned (`tests/takeoff.rs`). This is the one place where what it
+  then: the takeoff ends where its leg does. A vehicle that is still again under way has its
+  takeoff raised to it again, though not moved over it: one that had left the ground, and whose
+  estimate then wandered up past a leg that had hardly begun to climb, was asked for less than its
+  weight and set down again, and flown on the estimator that reads the GPS's altitude one seed of
+  sixteen stood eight of its takeoff's first ten seconds so. It is only ever raised, and by no
+  more than the estimate is above the leg, so a vehicle that follows what it is sent exactly, or
+  never moves at all, is sent the leg as it was planned (`tests/takeoff.rs`). This is the one place where what it
   sends follows the estimate. A takeoff from a hold in the air, or one begun by a vehicle that
   already moves, is as it is planned.
 - **A waypoint.** The leg to it flies no faster than its `speed` or the limits' `max_speed`,
