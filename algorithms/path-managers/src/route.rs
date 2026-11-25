@@ -84,7 +84,8 @@ pub struct RouteSettings {
     /// Metres per second: the fastest it comes down when it lands.
     pub landing_speed: f64,
     /// Metres below the ground it comes down to when it lands, so that a vehicle whose estimate of
-    /// its height reads up to this much low still comes down to the ground.
+    /// its height reads up to this much low still comes down to the ground; and where, once it has
+    /// landed, it says it is at rest.
     pub landing_depth: f64,
     /// It has landed once its reference has reached the ground and the vehicle has moved slower
     /// than this, in metres per second, for `settle_seconds`.

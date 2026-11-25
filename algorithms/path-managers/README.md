@@ -57,17 +57,18 @@ its own brake, where a spline's brake from that state ran to 12.8 m/s and 88.8 m
 For each estimate it takes it sends one `Trajectory` and one `Navigation`, both with the
 estimate's `time`, from when it first flies a mission. **It is silent** only before then. **Its
 end is said, for as long as it lasts:** once it has landed it says so for every estimate, with
-`LANDED` and a trajectory at rest where it landed that says it has `landed`, until it is told to
-fly again, and no other trajectory says so; whoever follows it lets go at once, and a follower that
-was busy, paused, or came to listen late still hears it. A manager that goes quiet, paused or dead
-in the air, has failed, and its follower holds the place it was told last. It answers every
-estimate but these: one of the same time as the last, or less than a second before it, which is
-passed over; one that is not a number, which is refused; and one a second or more before the last,
-of another world, after which it is silent until it hears a mission. It has landed by the
-vehicle's stopping, with its estimate no higher above the ground than the landing's depth, so an
-estimate that reads the vehicle more than 0.48 m lower than it is has it landed that much less
-0.48 m up, and one that reads it more than the depth higher never has it landed (see Landing
-below).
+`LANDED` and a trajectory that says it has `landed`, at rest where its landing ends, its depth
+under the ground, until it is told to fly again, and no other trajectory says so; a follower that
+was busy, paused, or came to listen late still hears it. **It takes two to end a flight:** it judges
+a landing by how the vehicle moves, and a vehicle that hovers moves as one that stands, so whoever
+follows it lets go only once it sees for itself that the ground carries the vehicle, and until then
+follows that trajectory down. A manager that goes quiet, paused or dead in the air, has failed, and
+its follower holds the place it was told last. It answers every estimate but these: one of the
+same time as the last, or less than a second before it, which is passed over; one that is not a
+number, which is refused; and one a second or more before the last, of another world, after which
+it is silent until it hears a mission. It has landed by the vehicle's stopping, so an estimate that
+reads the vehicle more than 0.48 m lower than it is has it landed that much less 0.48 m up (see
+Landing below).
 
 - **Starting.** It starts from the vehicle as the estimate has it, braking from the estimate's
   velocity first, so that the first trajectory is where the vehicle is and as fast. Where it
@@ -92,20 +93,22 @@ below).
 - **Landing** comes down from where it is, at no more than `landing_speed`, to `landing_depth`
   below the ground (`LANDING`), so that a vehicle whose estimate reads it lower than it is still
   comes down. It has landed once its reference has reached the ground and the estimate has moved
-  slower than `settle_speed` for `settle_seconds`, no higher above the ground than
-  `landing_depth`. Then it says `LANDED`, with a trajectory at rest where it landed that says it
-  has `landed`, for every estimate until it is told to fly: the follower lets go at once, and the
-  controller after it, and the body stops its rotors. The height is there because a vehicle
-  hovering, as one whose follower has failed does, is slow too: higher than the depth, it is not
-  landed. That is the same tolerance, each way, that the depth already is. Read high by up to the
-  depth, the vehicle meets the ground before its reference does, stops, and has landed a second
-  after its reference reaches the ground; read 1 m high, it never has, and goes on landing for as
-  long as it is told to. Read low, it comes down to the ground if by no more than about 0.48 m
-  with the defaults: the depth, less the 1.7 cm its reference still has to go when the vehicle has
-  been slower than 0.1 m/s for a second. Read 1 m low, it has landed 0.52 m up, and drops that far
-  (`tests/ground.rs`). With 0.1 m of noise in the estimate's height, it always takes off and lands
-  on the ground. A vehicle hovering lower than the depth, with a failed follower, is declared
-  landed, as one that has landed is: nothing it hears tells the two apart.
+  slower than `settle_speed` for `settle_seconds`. Then it says `LANDED`, with a trajectory that
+  says it has `landed`, at rest where the landing ends, `landing_depth` under the ground below
+  where it landed, for every estimate until it is told to fly. A follower that has pressed the
+  vehicle onto the ground for a settle second, as in an ordinary landing it has, lets go at once,
+  and the controller after it, and the body stops its rotors. A vehicle that hovers, as one whose
+  follower has failed does, is as slow, and is declared landed too, at any height: nothing a path
+  manager hears tells the two apart. Its follower, back, is told the vehicle has landed, follows
+  the trajectory down to the landing's depth under the ground, and lets go only once it sees the
+  ground carry the vehicle. Read high, the vehicle meets the ground before its reference does,
+  stops, and has landed a second after its reference reaches the ground: read 1 m high, 3.9 s
+  after it touched, from 3 m up (`tests/ground.rs`). Read low, it comes down to the ground if by no more than about
+  0.48 m with the defaults: the depth, less the 1.7 cm its reference still has to go when the
+  vehicle has been slower than 0.1 m/s for a second. Read 1 m low, it has landed 0.52 m up, and
+  drops that far (`tests/ground.rs`). With 0.1 m of noise in the estimate's height, it always takes
+  off and lands on the ground; with noise in its velocity of 0.04 m/s or more, at 400 Hz, it never
+  has the vehicle slower than 0.1 m/s for a second, and never lands (flown, not pinned).
 - **The same mission** is the same revision, the same `repeat` and the same waypoints, and
   heard again changes nothing: a planner sends its mission again every second. Anything else is a
   new mission: other waypoints under any revision, as from a planner that started again and counts
@@ -510,11 +513,22 @@ The route is ported from flightstack's `crates/navigation/src/mission.rs` and RO
   review of that found that one message is one chance: a follower paused at touchdown acted on it
   30 s late, the rotors stopping 0.98 m up, and a follower busy across `LANDED` with its manager's
   program stopped just after never heard it. Now it says so for every estimate while it is landed,
-  and the followers let go at once on it, and hold the place they were told last on a silence
-  (`triq-algorithm-controllers`' README says what a vehicle then does). It does not say `LANDED`
-  of a vehicle higher than the landing's depth, as one hovering with a failed follower is, which
-  was declared landed in the air. A manager paused in the last half metre of a landing leaves the
-  vehicle hovering a few decimetres up, or on the ground with its rotors turning, until it is
+  and the followers hold the place they were told last on a silence (`triq-algorithm-controllers`'
+  README says what a vehicle then does). It said `LANDED` of a vehicle hovering with a failed
+  follower; mended, for one round, to say it only of a vehicle no higher than the landing's depth,
+  that guarded nothing where it was needed: with the depth of 12 m a flight on a receiver's
+  altitude needs, the follower paused in a 12 m hold, it said `LANDED` 57 s after it was told to
+  land, and the follower, back, let the vehicle fall 21.3 m with the estimate 9 m low, 11.9 m with
+  it right, and 2.5 m with it 9 m high; and an estimate reading the vehicle 0.4 m high never landed.
+  Now it takes two to end a flight: the manager says `LANDED` of a vehicle that has stopped, at any
+  height, at rest where its landing ends, its depth under the ground; a follower lets go only once
+  it sees for itself that the ground carries the vehicle, and until then follows that down. Where
+  it said `LANDED` at rest where its reference was as the vehicle settled, just under the estimated
+  ground, a follower whose estimate read the vehicle low pressed it so gently that its rotors turned
+  on the ground for 11 s (read 0.15 m low) to 111 s (0.45 m low) before it saw the ground; and one
+  brought back to a false `LANDED` with its estimate 3 m or 9 m low was brought down only to the
+  estimated ground, and hovered there. A manager paused in the last half metre of a landing leaves
+  the vehicle hovering a few decimetres up, or on the ground with its rotors turning, until it is
   resumed; one that dies there, for good: from the ground it cannot be told apart.
 - **Resuming makes the vehicle lunge.** The timetable runs on while the manager, or its follower,
   is paused, and when it is resumed the vehicle chases its reference: the review measured up to
