@@ -383,8 +383,8 @@ fn the_defaults_are_flightstacks_for_the_reference_vehicle() {
     assert_eq!(gains(defaults.yaw), (2.0, 0.0, 1.0, 0.05));
     assert_eq!((defaults.descent_window, defaults.min_lift, defaults.timeout), (3.0, 0.4, 0.5));
     // It sees the ground carry the vehicle as a path manager does by default, slower than 0.1 m/s
-    // for a second, and asking no more than 0.9 g.
-    assert_eq!((defaults.grounded_lift, defaults.settle_speed, defaults.settle_seconds), (0.9, 0.1, 1.0));
+    // for a second, and asking no more than 0.95 g.
+    assert_eq!((defaults.grounded_lift, defaults.settle_speed, defaults.settle_seconds), (0.95, 0.1, 1.0));
     assert_eq!(defaults.check(), Ok(()));
 }
 
@@ -411,9 +411,9 @@ fn settings_that_make_no_follower_are_refused_by_name() {
         (FollowerSettings { grounded_lift: 0.3, ..fine() }, "grounded_lift"),
         (FollowerSettings { settle_speed: 0.0, ..fine() }, "settle_speed"),
         (FollowerSettings { settle_seconds: f64::NAN, ..fine() }, "settle_seconds"),
-        // In the air, 0.9 g for a second is a fall of 0.98 m/s at most, no faster than 1 m/s; and
-        // the weight, or 0.9 g for no time, is no fall at all: each could be taken for the ground.
-        (FollowerSettings { settle_speed: 1.0, ..fine() }, "settle_speed"),
+        // In the air, 0.95 g for a second is a fall of 0.49 m/s, no faster than 0.5 m/s; and the
+        // weight, or 0.95 g for no time, is no fall at all: each could be taken for the ground.
+        (FollowerSettings { settle_speed: 0.5, ..fine() }, "settle_speed"),
         (FollowerSettings { grounded_lift: 1.0, ..fine() }, "grounded_lift"),
         (FollowerSettings { settle_seconds: 0.0, ..fine() }, "settle_seconds"),
     ];

@@ -156,3 +156,35 @@ fn with_noise_in_its_height_it_always_takes_off_and_lands_on_the_ground() {
         assert_eq!(landed.map(|landed| landed[2]), Some(0.0), "seed {seed}");
     }
 }
+
+#[test]
+fn once_it_has_landed_it_says_so_at_rest_at_its_landing_depth() {
+    // Wherever its reference was as the vehicle settled, read high, right or low, what it says once
+    // it has landed is at rest where its landing ends, half a metre under the ground below the
+    // waypoint: whoever follows it presses a vehicle on the ground onto it, and brings one still in
+    // the air down to it, as far as the landing's depth reaches.
+    for bias in [0.45, 0.0, -0.45, -1.0] {
+        let mut route = Route::new(RouteSettings::default()).unwrap();
+        let up = Waypoint { position: [3.0, 0.0, -3.0], yaw: 0.0, speed: 3.0, hold_seconds: 0.0, hold_forever: false };
+        route.hear(&[up], Mission { revision: 0, repeat: false }).unwrap();
+        let mut vehicle = Vehicle { position: [0.0; 3], velocity: [0.0; 3], bias };
+        let mut said = Vec::new();
+        for n in 0..4000 {
+            let time = f64::from(n) / 16.0;
+            let (trajectory, navigation) = route.step(&vehicle.estimate(time, 0.0)).unwrap().expect("it sends");
+            if navigation.phase == phases::HOLDING {
+                route.set(RouteSettings { action: Action::Land, ..RouteSettings::default() }).unwrap();
+            }
+            if trajectory.landed {
+                said.push(trajectory);
+            }
+            vehicle.follow(&trajectory);
+        }
+        assert!(!said.is_empty(), "bias {bias}: it never landed");
+        for trajectory in said {
+            let at_rest =
+                Trajectory { time: trajectory.time, position: [3.0, 0.0, 0.5], landed: true, ..Trajectory::default() };
+            assert_eq!(trajectory, at_rest, "bias {bias}");
+        }
+    }
+}

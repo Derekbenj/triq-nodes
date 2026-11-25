@@ -336,9 +336,9 @@ fn a_waypoint_that_holds_for_ever_holds_until_told_to_go_on_each_time() {
 fn landing_comes_down_below_the_ground_and_has_landed_once_the_vehicle_has_stopped() {
     // Held 2 m up, told to land at 1 s, it aims 0.5 m below the ground: 2.5 m down in 4.6875 s,
     // halfway at 3.34375 s. It reaches the ground at 0.8 of the way, between 4.125 s and 4.1875 s,
-    // where s = 0.790 and 0.809. The vehicle is still from the start, 0.4 m up, no higher than the
-    // landing's depth, so it has landed a second after that, at 5.1875 s. Then it says so, at rest
-    // where it landed, for every estimate, until it is told to fly.
+    // where s = 0.790 and 0.809. The vehicle is still from the start, 0.4 m up, so it has landed a
+    // second after that, at 5.1875 s. Then it says so, at rest where its landing ends, 0.5 m under
+    // the ground, for every estimate, until it is told to fly.
     let landing = || {
         let mut route = route();
         route.hear(&[waypoint([0.0, 0.0, -2.0], 1.0, 0.0)], mission(0)).unwrap();
@@ -357,9 +357,7 @@ fn landing_comes_down_below_the_ground_and_has_landed_once_the_vehicle_has_stopp
     }
     let (down, landed) = sent(&mut route, 5.1875, [0.0, 0.0, -0.4]);
     assert_eq!(landed, Navigation { time: 5.1875, phase: phases::LANDED, waypoint: -1 });
-    assert!(down.position[2] > 0.0 && down.position[2] < 0.5, "{down:?}");
-    let at_rest =
-        Trajectory { time: 5.1875, position: down.position, yaw: down.yaw, landed: true, ..Trajectory::default() };
+    let at_rest = Trajectory { time: 5.1875, position: [0.0, 0.0, 0.5], landed: true, ..Trajectory::default() };
     assert_eq!(down, at_rest);
     for time in [5.25, 6.0, 100.0] {
         let said = route.step(&still(time, [0.0, 0.0, -0.4])).unwrap();
