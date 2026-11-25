@@ -47,6 +47,10 @@ impl Kind for SingleIntegrator {
         heard.listen(&ports.velocity, step)
     }
 
+    fn told(heard: &Held<wire::Velocity>, now: Now) -> bool {
+        heard.lately(now).is_some()
+    }
+
     fn drive(_: &model::Settings, _: &mut (), heard: &Held<wire::Velocity>, now: Now, _: &Motion, _: f64) -> Actuation {
         let told = heard.lately(now).map(|velocity| model::Command {
             linear: DVec3::from_array(velocity.linear),

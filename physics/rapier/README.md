@@ -65,6 +65,7 @@ back unchanged, they change nothing.
 | `position` | `[0, 0, 0]` | where it starts, metres north, east and down of the world's origin: no more than 1e6 m from it along each, where a place still holds to a ten-billionth of a metre |
 | `yaw` | 0 | which way it faces at the start, radians to the right of north; it starts level, but for a fixed wing at a speed |
 | `speed` | 0 | how fast it goes at the start, metres a second along the way it faces, 0 or more. A fixed wing at more than 0 starts trimmed for it. A single integrator goes at the velocity it hears, and still when it hears none, so it is given no speed: any but 0 is refused. |
+| `hangs` | false | whether it hangs where it starts: gravity does not pull it until its model is first told something, as if it hung from a hook that lets go when it is first driven. It stays where it is put, and feels what a body standing there would, its weight carried. It is how a vehicle is started in the air: whatever flies it takes its weight when it is ready to. A new start hangs it again, and settings that say it does not hang let it go (`tests/hangs.rs`). |
 | `timeout` | 0.25 | seconds an input may be quiet before what it heard is not there: counted in steps, `timeout / dt` to the nearest step, and at least one |
 | `mounts` | none, which is one at its centre of mass facing its way | at most 8 (`triq_models::mount::Mount`), sent in this order |
 | `model` | the model's defaults | its model's own settings, as its model says (`triq_models::<kind>::Settings`) |

@@ -110,6 +110,37 @@ would also put the heights the group gives a quadcopter on its estimate back to 
 which are for a height known to a tenth of a metre, and it would hold as low as half a metre up by
 an estimate that may be 11 m off.
 
+**Starting one in the air.** A quadcopter's body hangs where it starts until its stack first
+drives it (`hangs`, a setting of every body of `triq-physics-rapier`, which the group gives as
+true): gravity does not pull it until it hears its first wrench. On the ground that changes
+nothing. Put in the air, it stays there, still, feeling what a body standing there would, and its
+stack is told nothing of it: the estimator finds itself where it hangs, the path manager sets off
+from where the estimate has it, and the first wrench, which carries its weight, lets it go. It
+sinks some centimetres as its rotors come up to speed.
+
+```sh
+triq change quadcopter/bravo.body '{"position": [0, 5, -20]}'     # bravo hangs 20 m up, 5 m east
+triq change quadcopter/bravo.planner '{"waypoints": [{"position": [5, 5, -20]}]}'   # and flies from there
+
+triq pause quadcopter/alpha.estimator                             # on its estimate: its estimator is paused,
+triq change quadcopter/alpha.body '{"position": [0, 0, -20]}'     # the body moved,
+triq resume quadcopter/alpha.estimator                            # and a second or more later the estimator resumed
+```
+
+On its estimate the estimator must find itself again where the body now is. Paused for more than
+its longest gap, 0.2 s, and long enough to lose IMU readings, a second, it starts again when it
+is resumed, says so, and finds itself there a second later. Left running across the move, it
+refuses the fixes of the new place for 5 s and then takes one for where it is, north and east;
+but it has its height from its barometer alone, takes the fall in pressure for the weather, and
+goes on saying it is where it was: 0.5 m up, at 20 m (tried). So it is paused across the move, or
+the quadcopter is of a kind whose body starts there, registered when the program starts as "One
+description of the airframe" shows (`tests/aloft.rs` makes one). A new place while its stack is
+flying it lets it go there at once, and the stack flies it back.
+
+Tried by hand as above: bravo hung at 20.00 m, flew its 5 m at 20.00 m, and landed; alpha's
+estimator started again 2 s after the move with its estimate at 21.08 m, flew 8 m north on its
+estimate, the truth 1.2 to 1.8 m under it, and landed; both stopped their rotors on the ground.
+
 **Names.** A quadcopter called `alpha` is the nodes `alpha.body`, `alpha.planner`,
 `alpha.manager`, `alpha.follower` and `alpha.cascade`, and on its estimate `alpha.imu`,
 `alpha.gnss`, `alpha.baro`, `alpha.mag` and `alpha.estimator` besides, in the group `alpha`. Its
@@ -135,7 +166,7 @@ pool `stack`.
 
 | Node | Kind | Crate | Settings the group gives it that are not its crate's default |
 | --- | --- | --- | --- |
-| `body` | `multirotor` | `triq-physics-rapier` | none: the reference multirotor, 3.5 kg, at the origin, `timeout` 0.25 s |
+| `body` | `multirotor` | `triq-physics-rapier` | `hangs` true: it stays where it starts until its stack first drives it, which on the ground changes nothing (above, "Starting one in the air"); the reference multirotor, 3.5 kg, at the origin, `timeout` 0.25 s |
 | `planner` | `path_planner` | `triq-algorithm-path-planners` | none: no waypoints |
 | `manager` | `path_manager` | `triq-algorithm-path-managers` | none |
 | `follower` | `trajectory_follower` | `triq-algorithm-controllers` | `mass` and `induced_drag`, the body model's own (below, "One description of the airframe"): 3.5 kg, its default too, and 0.05 s/m in place of 0, so that it feeds the rotors' drag forward |

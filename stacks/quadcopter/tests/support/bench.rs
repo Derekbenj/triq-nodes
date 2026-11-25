@@ -109,7 +109,11 @@ impl<'r> Test<'r> {
 
     /// A quadcopter on its estimate called `name`, which the bench hears, its estimator too.
     pub fn spawn_on_estimate(&mut self, name: &str) -> triq::Result {
-        let kind = triq_stack_quadcopter::QUADCOPTER;
+        self.spawn_on_estimate_as(triq_stack_quadcopter::QUADCOPTER, name)
+    }
+
+    /// The same, of a kind of the test's own that flies on its estimate.
+    pub fn spawn_on_estimate_as(&mut self, kind: &str, name: &str) -> triq::Result {
         self.runtime.spawn_kind(kind, name, Placement::Dedicated, json!(null))?;
         for (output, input) in [
             ("body/state", "state"),

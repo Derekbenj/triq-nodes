@@ -110,6 +110,12 @@ pub struct Settings<M> {
     /// single integrator, which goes at the velocity it hears and stands still hearing none, is
     /// given no speed but 0.
     pub speed: f64,
+    /// Whether it hangs where it starts: gravity does not pull it until its model is first told
+    /// something, as if it hung from a hook that lets go when it is first driven. It stays where
+    /// it is put, and feels what a body standing there would, its weight carried. It is how a
+    /// vehicle is started in the air: whatever flies it takes its weight when it is ready to. A
+    /// new start hangs it again, and settings that say it does not hang let it go.
+    pub hangs: bool,
     /// Seconds: something an input has not heard for this long is not there, and its model is
     /// told nothing. Counted in the world's steps, to the nearest step and at least one.
     pub timeout: f64,
@@ -122,7 +128,15 @@ pub struct Settings<M> {
 
 impl<M: Default> Default for Settings<M> {
     fn default() -> Self {
-        Self { position: [0.0; 3], yaw: 0.0, speed: 0.0, timeout: 0.25, mounts: Vec::new(), model: M::default() }
+        Self {
+            position: [0.0; 3],
+            yaw: 0.0,
+            speed: 0.0,
+            hangs: false,
+            timeout: 0.25,
+            mounts: Vec::new(),
+            model: M::default(),
+        }
     }
 }
 

@@ -90,10 +90,11 @@ fn each_node_of_a_quadcopter_has_the_settings_its_group_gives_it() -> triq::Resu
     // The settings of the request are not used: each node has its group's.
     runtime.spawn_kind(KIND, "alpha", Placement::Dedicated, json!({ "ignored": true }))?;
     let shown = |member: &str| node(&runtime, &format!("alpha.{member}")).map(|info| info.params);
-    // Each crate's default, but for the follower's drag, which is the reference multirotor's.
+    // Each crate's default, but for the follower's drag, which is the reference multirotor's, and
+    // the body, which hangs where it starts until its stack first drives it.
     let follower = FollowerSettings { induced_drag: 0.05, ..FollowerSettings::default() };
     let expected: [(&str, Value); 5] = [
-        ("body", serde_json::to_value(BodySettings::default())?),
+        ("body", serde_json::to_value(BodySettings { hangs: true, ..BodySettings::default() })?),
         ("planner", serde_json::to_value(PlannerSettings::default())?),
         ("manager", serde_json::to_value(RouteSettings::default())?),
         ("follower", serde_json::to_value(follower)?),
@@ -219,7 +220,7 @@ fn each_node_of_a_quadcopter_on_its_estimate_has_the_settings_its_group_gives_it
     let estimator = quadcopter.estimator().expect("the default sensors make an estimator");
     let follower = FollowerSettings { induced_drag: 0.05, ..FollowerSettings::default() };
     let expected: [(&str, Value); 10] = [
-        ("body", serde_json::to_value(BodySettings::default())?),
+        ("body", serde_json::to_value(BodySettings { hangs: true, ..BodySettings::default() })?),
         ("planner", serde_json::to_value(PlannerSettings::default())?),
         ("manager", serde_json::to_value(manager)?),
         ("follower", serde_json::to_value(follower)?),
