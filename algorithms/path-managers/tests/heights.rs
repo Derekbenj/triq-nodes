@@ -87,19 +87,62 @@ fn a_mission_with_a_waypoint_lower_than_the_least_height_is_refused_by_its_numbe
 }
 
 #[test]
-fn settings_that_put_a_waypoint_of_its_mission_lower_than_the_least_height_are_refused() {
-    // The ground raised by 1.8 m puts a waypoint 2 m up 0.2 m above it; a least height of 2.5 m
-    // puts it lower too. Refused, they change nothing.
+fn settings_are_never_refused_for_the_mission_and_what_is_now_lower_is_flown_at_the_least_height() {
+    // Holding 2 m up at its waypoint, from 8.5 s. The ground raised by 1.8 m puts the waypoint 0.2 m
+    // above it: the settings are taken, the mission is told it is lower than the least height,
+    // and the hold climbs to half a metre above the new ground, 2.3 m up. Told to land with a least
+    // height of 2.5 m, under which the waypoint is lower still, it lands: an order to land is
+    // never refused for a mission.
     let mut route = Route::new(settings()).unwrap();
     route.hear(&[waypoint([2.0, 0.0, -2.0])], mission(0)).unwrap();
-    let before = route.clone();
-    let raised = route.set(RouteSettings { ground: -1.8, ..settings() }).unwrap_err();
-    assert!(raised.contains("waypoint 0") && raised.contains("min_height"), "{raised}");
-    let higher = RouteSettings { min_height: 2.5, takeoff_height: 3.0, ..settings() };
-    assert!(route.set(higher).unwrap_err().contains("waypoint 0"));
-    assert_eq!(format!("{route:?}"), format!("{before:?}"));
-    // A ground lowered is no matter.
-    assert!(route.set(RouteSettings { ground: 1.0, ..settings() }).is_ok());
+    for n in 0..=144 {
+        sent(&mut route, f64::from(n) / 16.0);
+    }
+    assert_eq!(route.low(), None);
+    route.set(RouteSettings { ground: -1.8, ..settings() }).unwrap();
+    assert!(
+        matches!(route.low(), Some(Refusal::Low { waypoint: 0, height, least: 0.5 }) if (height - 0.2).abs() < 1e-12)
+    );
+    let (held, navigation) = sent(&mut route, 12.0);
+    near(held.position, [2.0, 0.0, -2.3]);
+    assert_eq!((navigation.phase, navigation.waypoint), (phases::HOLDING, 0));
+    let land = RouteSettings { action: Action::Land, min_height: 2.5, takeoff_height: 3.0, ..settings() };
+    route.set(land).unwrap();
+    assert_eq!(route.low(), None, "landing, it flies no waypoint");
+    assert_eq!(sent(&mut route, 12.0625).1.phase, phases::LANDING);
+}
+
+#[test]
+fn new_settings_lift_a_stay_that_is_now_lower_than_the_least_height() {
+    // Holding 0.665 m up at its waypoint from 7.25 s: up 2 m, a second's hold, and 1.335 m down in
+    // 2.5 s. A least height of 1 m, or a ground raised by 0.3 m, puts the stay lower than the least
+    // height: it climbs straight up to it, 1 m, or 0.8 m, and holds there. A hold told 0.665 m up
+    // does the same.
+    let low = || {
+        let mut route = Route::new(settings()).unwrap();
+        route.hear(&[waypoint([0.0, 0.0, -0.665])], mission(0)).unwrap();
+        for n in 0..=128 {
+            sent(&mut route, f64::from(n) / 16.0);
+        }
+        assert_eq!(
+            route.step(&Motion { time: 8.0625, ..Motion::ORIGIN }).unwrap().unwrap().0.position,
+            [0.0, 0.0, -0.665]
+        );
+        route
+    };
+    let cases = [
+        (RouteSettings { min_height: 1.0, ..settings() }, -1.0),
+        (RouteSettings { ground: -0.3, ..settings() }, -0.8),
+        (RouteSettings { action: Action::Hold, min_height: 1.0, ..settings() }, -1.0),
+    ];
+    for (told, down) in cases {
+        let mut route = low();
+        route.set(told).unwrap();
+        let (held, navigation) = sent(&mut route, 12.0);
+        near(held.position, [0.0, 0.0, down]);
+        assert_eq!(navigation.phase, phases::HOLDING, "{told:?}");
+        near(sent(&mut route, 100.0).0.position, [0.0, 0.0, down]);
+    }
 }
 
 /// A route that took off from the ground and holds 2 m up, at its one waypoint, from 4.75 s.
@@ -191,6 +234,58 @@ fn told_to_return_low_it_returns_at_the_least_height() {
     let (back, navigation) = sent(&mut route, 30.0);
     assert_eq!((navigation.phase, navigation.waypoint), (phases::HOLDING, -1));
     near(back.position, [0.0, 0.0, -0.5]);
+}
+
+#[test]
+fn told_to_return_low_away_from_where_it_started_it_climbs_first_and_then_goes_home() {
+    // Up 2 m, a second, 4 m north in 7.5 s, holding there from 12.25 s; told to land at 13 s, 2.5 m
+    // down in 4.6875 s. At 15.8125 s it is 0.6 of the way in time and 0.68 of the way down, 0.29 m
+    // up. Told to return there, it climbs straight up to half a metre first, and then goes home,
+    // 4 m south, at that height: nothing it sends further than a millimetre across from where it
+    // was told is lower than half a metre.
+    let mut route = Route::new(settings()).unwrap();
+    route.hear(&[waypoint([4.0, 0.0, -2.0])], mission(0)).unwrap();
+    for n in 0..=208 {
+        sent(&mut route, f64::from(n) / 16.0);
+    }
+    route.set(RouteSettings { action: Action::Land, ..settings() }).unwrap();
+    let mut told = None;
+    for n in 209..=253 {
+        told = Some(sent(&mut route, f64::from(n) / 16.0).0);
+    }
+    let told = told.unwrap();
+    assert!(told.position[2] > -0.35 && told.position[2] < -0.25, "{told:?}");
+    route.set(RouteSettings { action: Action::Return, ..settings() }).unwrap();
+    for n in 254..=800 {
+        let (trajectory, navigation) = sent(&mut route, f64::from(n) / 16.0);
+        let across = (trajectory.position[0] - told.position[0]).hypot(trajectory.position[1] - told.position[1]);
+        if across > 1e-3 {
+            assert!(trajectory.position[2] <= -0.5 + 1e-9, "{navigation:?}: {trajectory:?}");
+        }
+    }
+    let (back, navigation) = sent(&mut route, 60.0);
+    assert_eq!((navigation.phase, navigation.waypoint), (phases::HOLDING, -1));
+    near(back.position, [0.0, 0.0, -0.5]);
+}
+
+#[test]
+fn a_hold_from_lower_climbs_no_faster_than_its_takeoff_speed() {
+    // Taking off 2 m at 0.25 m/s, 15 s, at a quarter of its time it is 0.21 m up; held there, it
+    // climbs to half a metre at no more than 0.25 m/s, where the limits allow 1 m/s, and reaches it.
+    let slow = RouteSettings { takeoff_speed: 0.25, ..settings() };
+    let mut route = Route::new(slow).unwrap();
+    route.hear(&[waypoint([0.0, 0.0, -2.0])], mission(0)).unwrap();
+    for n in 0..=60 {
+        sent(&mut route, f64::from(n) / 16.0);
+    }
+    route.set(RouteSettings { action: Action::Hold, ..slow }).unwrap();
+    let mut fastest = 0.0f64;
+    for n in 61..=400 {
+        let (trajectory, _) = sent(&mut route, f64::from(n) / 16.0);
+        fastest = fastest.max(trajectory.velocity[2].abs());
+    }
+    assert!(fastest <= 0.25 * (1.0 + 1e-9) && fastest > 0.2, "{fastest}");
+    near(sent(&mut route, 30.0).0.position, [0.0, 0.0, -0.5]);
 }
 
 #[test]
