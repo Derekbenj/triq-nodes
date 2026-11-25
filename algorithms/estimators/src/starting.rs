@@ -312,8 +312,8 @@ impl Window {
         let climb = self.fixes.iter().map(|fix| fix.velocity.z).sum::<f64>() / fixes;
         let steepening =
             self.fixes.iter().map(|fix| (fix.time - fix_time) * (fix.velocity.z - climb)).sum::<f64>() / spread;
-        // From the fixes' mean down to the mean down at `times`, the mean of each one's square
-        // from the fixes' mean time.
+        // How far the mean down at some times is from the fixes' mean down, for times whose mean is
+        // `time` and the mean of whose squares from the fixes' mean time is `square`.
         let carried = |time: f64, square: f64| climb * (time - fix_time) + steepening * (square - spread / fixes) / 2.0;
         let fixes_down = settings.origin.altitude - self.fixes.iter().map(|fix| fix.altitude).sum::<f64>() / fixes;
         let count = self.pressures.len() as f64;
