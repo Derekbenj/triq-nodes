@@ -4,7 +4,7 @@
 //!
 //! By default a path manager takes off to 2 m above the ground at 0.5 m/s, and lands to 0.5 m
 //! below it at 0.4 m/s; it has landed once the vehicle has moved slower than 0.1 m/s for a second,
-//! with its reference on or below the ground and its estimate no higher than that half metre.
+//! with its reference on or below the ground.
 use triq_algorithm_path_managers::{Action, Route, RouteSettings};
 use triq_message_types::{Mission, Motion, Trajectory, Waypoint, phases};
 
@@ -82,12 +82,11 @@ const FLOWN: [u32; 6] =
     [phases::TAKING_OFF, phases::TAKEOFF_HOLDING, phases::FLYING, phases::HOLDING, phases::LANDING, phases::LANDED];
 
 #[test]
-fn it_takes_off_and_lands_on_the_ground_with_its_height_read_high_by_up_to_half_a_metre_or_nearly_as_low() {
+fn it_takes_off_and_lands_on_the_ground_with_its_height_read_high_or_up_to_nearly_half_a_metre_low() {
     // Read high, the vehicle meets the ground before its reference does, stops, and has landed a
-    // second after its reference reaches the ground, while its estimate is no higher than the
-    // landing's depth. Read low, its reference goes on below the ground until the vehicle meets
-    // it: by up to 0.48 m, as below.
-    for bias in [0.0, 0.3, 0.45, -0.15, -0.3, -0.45] {
+    // second after its reference reaches the ground. Read low, its reference goes on below the
+    // ground until the vehicle meets it: by up to 0.48 m, as below.
+    for bias in [0.0, 0.3, 0.45, -0.15, -0.3, -0.45, -1.0] {
         let (seen, landed) = flight(bias, || 0.0);
         assert_eq!(seen, FLOWN, "bias {bias}");
         assert_eq!(landed.map(|landed| landed[2]), Some(0.0), "bias {bias}");
@@ -95,12 +94,33 @@ fn it_takes_off_and_lands_on_the_ground_with_its_height_read_high_by_up_to_half_
 }
 
 #[test]
-fn read_high_by_more_than_its_landing_depth_it_never_says_it_has_landed() {
-    // Read 1 m high, the vehicle stops on the ground while its estimate says it is a metre up:
-    // higher than the landing's depth, as a vehicle hovering there, whose follower has failed, is.
-    // It never says LANDED, and goes on landing for as long as it is told to.
-    let (seen, landed) = flight(-1.0, || 0.0);
-    assert_eq!((seen.last(), landed), (Some(&phases::LANDING), None));
+fn read_high_by_more_than_its_landing_depth_it_lands_a_second_after_its_reference_reaches_the_ground() {
+    // Read 1 m high, the vehicle on the ground reads 1 m up: it climbs 1 m to 2 m in 3.75 s, holds a
+    // second, flies √10 m in 2.70 s, and is told to land at the first estimate that it holds, 7.5 s.
+    // Its reference comes down 3.5 m in 16.41 s, as 10u³ − 15u⁴ + 6u⁵ of the way at u of the time;
+    // the vehicle stops on the ground a metre before it, while its estimate says it is a metre up.
+    // The reference reaches the ground 3/3.5 of the way down, at u = 0.7158, 19.243 s, and the
+    // first estimate after, 19.25 s, begins the second the vehicle has stood still with its
+    // reference on the ground: it has landed at 20.25 s, on the ground.
+    let mut route = Route::new(RouteSettings::default()).unwrap();
+    let up = Waypoint { position: [3.0, 0.0, -3.0], yaw: 0.0, speed: 3.0, hold_seconds: 0.0, hold_forever: false };
+    route.hear(&[up], Mission { revision: 0, repeat: false }).unwrap();
+    let mut vehicle = Vehicle { position: [0.0; 3], velocity: [0.0; 3], bias: -1.0 };
+    let mut told = None;
+    for n in 0..4000 {
+        let time = f64::from(n) / 16.0;
+        let (trajectory, navigation) = route.step(&vehicle.estimate(time, 0.0)).unwrap().expect("it sends");
+        if navigation.phase == phases::HOLDING && told.is_none() {
+            route.set(RouteSettings { action: Action::Land, ..RouteSettings::default() }).unwrap();
+            told = Some(time);
+        }
+        if navigation.phase == phases::LANDED {
+            assert_eq!((told, time, vehicle.position[2]), (Some(7.5), 20.25, 0.0));
+            return;
+        }
+        vehicle.follow(&trajectory);
+    }
+    panic!("it never landed");
 }
 
 #[test]
@@ -134,5 +154,37 @@ fn with_noise_in_its_height_it_always_takes_off_and_lands_on_the_ground() {
         let (seen, landed) = flight(0.0, || 0.1 * random.normal());
         assert_eq!(seen, FLOWN, "seed {seed}");
         assert_eq!(landed.map(|landed| landed[2]), Some(0.0), "seed {seed}");
+    }
+}
+
+#[test]
+fn once_it_has_landed_it_says_so_at_rest_at_its_landing_depth() {
+    // Wherever its reference was as the vehicle settled, read high, right or low, what it says once
+    // it has landed is at rest where its landing ends, half a metre under the ground below the
+    // waypoint: whoever follows it presses a vehicle on the ground onto it, and brings one still in
+    // the air down to it, as far as the landing's depth reaches.
+    for bias in [0.45, 0.0, -0.45, -1.0] {
+        let mut route = Route::new(RouteSettings::default()).unwrap();
+        let up = Waypoint { position: [3.0, 0.0, -3.0], yaw: 0.0, speed: 3.0, hold_seconds: 0.0, hold_forever: false };
+        route.hear(&[up], Mission { revision: 0, repeat: false }).unwrap();
+        let mut vehicle = Vehicle { position: [0.0; 3], velocity: [0.0; 3], bias };
+        let mut said = Vec::new();
+        for n in 0..4000 {
+            let time = f64::from(n) / 16.0;
+            let (trajectory, navigation) = route.step(&vehicle.estimate(time, 0.0)).unwrap().expect("it sends");
+            if navigation.phase == phases::HOLDING {
+                route.set(RouteSettings { action: Action::Land, ..RouteSettings::default() }).unwrap();
+            }
+            if trajectory.landed {
+                said.push(trajectory);
+            }
+            vehicle.follow(&trajectory);
+        }
+        assert!(!said.is_empty(), "bias {bias}: it never landed");
+        for trajectory in said {
+            let at_rest =
+                Trajectory { time: trajectory.time, position: [3.0, 0.0, 0.5], landed: true, ..Trajectory::default() };
+            assert_eq!(trajectory, at_rest, "bias {bias}");
+        }
     }
 }

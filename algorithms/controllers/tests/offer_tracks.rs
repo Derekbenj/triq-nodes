@@ -435,6 +435,71 @@ fn when_it_begins_to_hold_and_refuses_an_estimate_in_one_run_it_says_it_holds() 
     Ok(())
 }
 
+#[test]
+fn when_the_flatness_follower_begins_to_hold_and_refuses_an_estimate_in_one_run_it_says_it_holds() -> triq::Result {
+    // As the trajectory follower above.
+    let rt = started("flatness-says", FLATNESS_FOLLOWER, "follower", flatness_settings())?;
+    let path: Path = rt.attach("path")?;
+    let listener: Attitudes = rt.attach("listener")?;
+    rt.connect("path/estimate", "follower/estimate")?;
+    rt.connect("path/trajectory", "follower/trajectory")?;
+    rt.connect("follower/attitude", "listener/attitude")?;
+    path.trajectory.send(above())?;
+    for n in 0..=4 {
+        path.estimate.send(below(n))?;
+    }
+    wait_until_taken(&rt, "follower", 5);
+    rt.pause("follower")?;
+    path.estimate.send(Motion { time: f64::NAN, ..below(5) })?;
+    for n in 5..=16 {
+        path.estimate.send(below(n))?;
+    }
+    rt.resume("follower")?;
+    wait_until_taken(&rt, "follower", 18);
+    let (count, said) = errors(&rt, "follower", 1);
+    assert!(count == 1 && said.as_deref().is_some_and(|said| said.contains("stopped coming")), "{said:?}");
+    assert!(listener.attitude.recv()?.is_some());
+    Ok(())
+}
+
+/// 10 m up, speeding up upward at `climb` m/s².
+fn climbing_at(climb: f64) -> Trajectory {
+    Trajectory { acceleration: [0.0, 0.0, -climb], ..above() }
+}
+
+#[test]
+fn of_the_trajectories_waiting_each_follower_follows_the_newest() -> triq::Result {
+    // Paused, the follower hears nothing until three trajectories and three estimates wait for it at
+    // once. The first estimate starts its loops; at the next, its down loop's first step is not
+    // integrated, and it asks the weight and the newest trajectory's 3 m/s² up, 2·13 = 26 N: the
+    // oldest would ask 22 N.
+    for (index, kind) in [TRAJECTORY_FOLLOWER, FLATNESS_FOLLOWER].into_iter().enumerate() {
+        let rt = started(&format!("newest{index}-"), kind, "follower", follower_settings())?;
+        let path: Path = rt.attach("path")?;
+        rt.connect("path/estimate", "follower/estimate")?;
+        rt.connect("path/trajectory", "follower/trajectory")?;
+        let (commands, attitudes): (Commands, Attitudes) = (rt.attach("commands")?, rt.attach("attitudes")?);
+        let output = if kind == TRAJECTORY_FOLLOWER { "command" } else { "attitude" };
+        let listener = if kind == TRAJECTORY_FOLLOWER { "commands/command" } else { "attitudes/attitude" };
+        rt.connect(&format!("follower/{output}"), listener)?;
+        rt.pause("follower")?;
+        for climb in [1.0, 2.0, 3.0] {
+            path.trajectory.send(climbing_at(climb))?;
+        }
+        for n in 0..=2 {
+            path.estimate.send(below(n))?;
+        }
+        rt.resume("follower")?;
+        let thrust = if kind == TRAJECTORY_FOLLOWER {
+            next(&commands.command)?.values[3]
+        } else {
+            next(&attitudes.attitude)?.thrust
+        };
+        assert_eq!(thrust, 26.0, "{kind}");
+    }
+    Ok(())
+}
+
 /// Level, with `thrust`.
 fn level_with(thrust: f64) -> AttitudeCommand {
     let attitude = Motion::ORIGIN.attitude;

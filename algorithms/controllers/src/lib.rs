@@ -29,7 +29,8 @@
 //! trajectory asks for, [`QuaternionController`] an attitude held with no Euler angles,
 //! [`Pilot`] a quadcopter flown by hand, and [`SignalGenerator`] a known signal to tune a loop
 //! with. [`Following`] is what the two followers and the two controllers do with time and with what
-//! they are told: it follows the newest, lets go when told goodbye, and holds when it stops coming.
+//! they are told: it follows the newest, lets go when told goodbye once it sees for itself that the
+//! flying is over, and holds when it stops coming.
 mod cascade;
 mod flatness;
 mod follower;

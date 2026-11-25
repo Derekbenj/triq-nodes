@@ -3,9 +3,10 @@
 //!
 //! It runs when either input has something. It takes the newest trajectory, then answers every
 //! estimate waiting, in order, with `dt` from the estimates' own times, as `following.rs` says.
-//! While its trajectory says the vehicle has landed, it tells the controller, for every estimate,
-//! that there is nothing to hold. When its trajectories stop coming with no goodbye, it holds the
-//! place and yaw it was told last, at rest, and says so on the node, once.
+//! Told the vehicle has landed, it follows that until it sees the ground carry the vehicle, and
+//! then tells the controller, for every estimate, that there is nothing to hold. When its
+//! trajectories stop coming, it holds the place and yaw it was told last, at rest, and says so on
+//! the node, once.
 use super::{FlatnessFollower, FlatnessSettings};
 use crate::Following;
 use triq::prelude::*;

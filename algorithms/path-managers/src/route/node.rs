@@ -5,9 +5,10 @@
 //! estimate waiting, in order, each with a trajectory and a navigation of the estimate's time,
 //! from its first mission on, landed too. A mission it cannot fly, or an estimate whose time is not
 //! a number, is reported as the node's error and changes nothing; so is the reason it holds where
-//! it is, while the way on cannot be made, and a waypoint of the mission it flies that later
-//! settings put lower than its least height, which it flies at that height.
-use super::{Route, RouteSettings};
+//! it is, while the way on cannot be made. A waypoint of the mission it flies that later settings
+//! put lower than its least height, which it flies at that height, is reported once, when it
+//! becomes so, and never in place of a refusal: then in the next run.
+use super::{Refusal, Route, RouteSettings};
 use triq::prelude::*;
 use triq_message_types::{Mission, Motion, Navigation, Trajectory, Waypoint};
 
@@ -24,6 +25,8 @@ pub struct ManagerPorts {
 
 pub struct ManagerNode {
     route: Route,
+    /// The waypoint lower than its least height it last reported, while it is so.
+    low: Option<Refusal>,
 }
 
 impl Node for ManagerNode {
@@ -31,7 +34,7 @@ impl Node for ManagerNode {
     type Params = RouteSettings;
 
     fn new(settings: RouteSettings) -> triq::Result<Self> {
-        Ok(Self { route: Route::new(settings).map_err(Error::Mismatch)? })
+        Ok(Self { route: Route::new(settings).map_err(Error::Mismatch)?, low: None })
     }
 
     fn run(&mut self, ports: &mut ManagerPorts) -> triq::Result {
@@ -51,8 +54,12 @@ impl Node for ManagerNode {
                 Err(problem) => refused = Some(problem),
             }
         }
-        if let Some(low) = self.route.low() {
-            refused = Some(format!("of the mission it flies, {low}; it flies it at min_height"));
+        let low = self.route.low();
+        if low.is_none() {
+            self.low = None;
+        } else if low != self.low && refused.is_none() {
+            refused = low.map(|low| format!("of the mission it flies, {low}; it flies it at min_height"));
+            self.low = low;
         }
         if let Some(error) = self.route.stuck() {
             refused = Some(format!("it holds where it is, as the way on cannot be made, until told to fly: {error}"));

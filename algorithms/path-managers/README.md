@@ -57,17 +57,18 @@ its own brake, where a spline's brake from that state ran to 12.8 m/s and 88.8 m
 For each estimate it takes it sends one `Trajectory` and one `Navigation`, both with the
 estimate's `time`, from when it first flies a mission. **It is silent** only before then. **Its
 end is said, for as long as it lasts:** once it has landed it says so for every estimate, with
-`LANDED` and a trajectory at rest where it landed that says it has `landed`, until it is told to
-fly again, and no other trajectory says so; whoever follows it lets go at once, and a follower that
-was busy, paused, or came to listen late still hears it. A manager that goes quiet, paused or dead
-in the air, has failed, and its follower holds the place it was told last. It answers every
-estimate but these: one of the same time as the last, or less than a second before it, which is
-passed over; one that is not a number, which is refused; and one a second or more before the last,
-of another world, after which it is silent until it hears a mission. It has landed by the
-vehicle's stopping, with its estimate no higher above the ground than the landing's depth, so an
-estimate that reads the vehicle more than 0.48 m lower than it is has it landed that much less
-0.48 m up, and one that reads it more than the depth higher never has it landed (see Landing
-below).
+`LANDED` and a trajectory that says it has `landed`, at rest where its landing ends, its depth
+under the ground, until it is told to fly again, and no other trajectory says so; a follower that
+was busy, paused, or came to listen late still hears it. **It takes two to end a flight:** it judges
+a landing by how the vehicle moves, and a vehicle that hovers moves as one that stands, so whoever
+follows it lets go only once it sees for itself that the ground carries the vehicle, and until then
+follows that trajectory down. A manager that goes quiet, paused or dead in the air, has failed, and
+its follower holds the place it was told last. It answers every estimate but these: one of the
+same time as the last, or less than a second before it, which is passed over; one that is not a
+number, which is refused; and one a second or more before the last, of another world, after which
+it is silent until it hears a mission. It has landed by the vehicle's stopping, so an estimate that
+reads the vehicle more than 0.48 m lower than it is has it landed that much less 0.48 m up (see
+Landing below).
 
 - **Starting.** It starts from the vehicle as the estimate has it, braking from the estimate's
   velocity first, so that the first trajectory is where the vehicle is and as fast. Where it
@@ -92,20 +93,23 @@ below).
 - **Landing** comes down from where it is, at no more than `landing_speed`, to `landing_depth`
   below the ground (`LANDING`), so that a vehicle whose estimate reads it lower than it is still
   comes down. It has landed once its reference has reached the ground and the estimate has moved
-  slower than `settle_speed` for `settle_seconds`, no higher above the ground than
-  `landing_depth`. Then it says `LANDED`, with a trajectory at rest where it landed that says it
-  has `landed`, for every estimate until it is told to fly: the follower lets go at once, and the
-  controller after it, and the body stops its rotors. The height is there because a vehicle
-  hovering, as one whose follower has failed does, is slow too: higher than the depth, it is not
-  landed. That is the same tolerance, each way, that the depth already is. Read high by up to the
-  depth, the vehicle meets the ground before its reference does, stops, and has landed a second
-  after its reference reaches the ground; read 1 m high, it never has, and goes on landing for as
-  long as it is told to. Read low, it comes down to the ground if by no more than about 0.48 m
-  with the defaults: the depth, less the 1.7 cm its reference still has to go when the vehicle has
-  been slower than 0.1 m/s for a second. Read 1 m low, it has landed 0.52 m up, and drops that far
-  (`tests/ground.rs`). With 0.1 m of noise in the estimate's height, it always takes off and lands
-  on the ground. A vehicle hovering lower than the depth, with a failed follower, is declared
-  landed, as one that has landed is: nothing it hears tells the two apart.
+  slower than `settle_speed` for `settle_seconds`. Then it says `LANDED`, with a trajectory that
+  says it has `landed`, at rest where the landing ends, `landing_depth` under the ground below
+  where it landed, for every estimate until it is told to fly. A follower that has pressed the
+  vehicle onto the ground for a settle second, as in an ordinary landing it has, lets go at once,
+  and the controller after it, and the body stops its rotors. A vehicle that hovers, as one whose
+  follower has failed does, is as slow, and is declared landed too, at any height: nothing a path
+  manager hears tells the two apart. Its follower, back, is told the vehicle has landed, follows
+  the trajectory down to the landing's depth under the ground, and lets go only once it sees the
+  ground carry the vehicle. Read high, the vehicle meets the ground before its reference does,
+  stops, and has landed a second after its reference reaches the ground: read 1 m high, 3.9 s
+  after it touched, from 3 m up (`tests/ground.rs`). Read low, it comes down to the ground if by
+  no more than about 0.48 m with the defaults: the depth, less the 1.7 cm its reference still has
+  to go when the vehicle has been slower than 0.1 m/s for a second. Read 1 m low, it has landed
+  0.52 m up, and drops that far (`tests/ground.rs`). With 0.1 m of noise in the estimate's height,
+  it always takes off and lands on the ground; with noise in its velocity of 0.04 m/s or more, at
+  400 Hz, it never has the vehicle slower than 0.1 m/s for a second, and never lands (flown, not
+  pinned).
 - **The same mission** is the same revision, the same `repeat` and the same waypoints, and
   heard again changes nothing: a planner sends its mission again every second. Anything else is a
   new mission: other waypoints under any revision, as from a planner that started again and counts
@@ -118,13 +122,19 @@ below).
   refused when it is heard, by the waypoint's number, saying to land instead; a `takeoff_height`
   lower is refused with the settings. Settings are checked as settings, alone, and never refused
   for the mission: whatever a leg or a stay is planned for lower than `min_height`, as under a
-  ground or a least height that came after the mission, is planned at it, and while it flies a
-  mission with a waypoint lower than that, the node says so. When settings arrive, a stay or a leg
+  ground or a least height that came after the mission, is planned at it, and the node says it
+  flies a waypoint of its mission at that height once, when it becomes so, and never in place of a
+  refusal. When settings arrive, a stay or a leg
   they leave lower is planned again at that height: it climbs. Told to hold lower, as in a
   landing's last half metre or a takeoff's first, it brakes and climbs straight up to that height
   at no more than `takeoff_speed`, and holds there: a hold told in a landing stops the landing and
   climbs there, if it is lower. Told to return lower, it climbs so first, and then goes home at
-  that height.
+  that height. **A leg ends no lower**, and stops there by itself; but a brake goes on further
+  than a leg's own stop (a cubic brake 0.75·v·|v|/a, where a trapezoid stops in v²/2a), so where
+  a brake from the leg in flight would take it down to lower than `min_height`, as in a descent to
+  a waypoint at that height, there is no brake: the leg is let finish, and what it is told, a
+  hold, a return, a landing or a new mission, is done from its end, at rest. A landing's leg ends
+  under the ground, and is braked; so is a climb, which a brake takes up.
 - **A mission it cannot fly** is refused by name, as a `Refusal`, reported on the node, and what
   it was doing goes on: one with no waypoints (`the mission has no waypoints`); a waypoint lower
   than `min_height`; a waypoint with a number that is not finite, a speed of zero or less, or a hold
@@ -142,10 +152,13 @@ below).
 - **Time.** An estimate of the same time as the last, or less than a second before it, is passed
   over: nothing is sent for it, and nothing changes. One a second or more before it is of another
   world, which started again: it forgets its mission and where it started, and is silent until it
-  hears a mission, whatever its revision. A gap in the estimates is a gap in what it sends: the
-  reference went on meanwhile, and the next trajectory is where the timetable says. Behind its
-  timetable by more than 100 000 hand-overs from one step to the next, it catches up over the
-  estimates that follow.
+  hears a mission, whatever its revision. The followers and controllers keep the same rule
+  (`triq-algorithm-controllers`' README); so every node passes over the time already flown,
+  sending nothing, and a step back of more than a quarter second stops the vehicle's rotors, as
+  the body stops them a quarter second after its last wrench. A gap in the estimates is a gap in
+  what it sends: the reference went on meanwhile, and the next trajectory is where the timetable
+  says. Behind its timetable by more than 100 000 hand-overs from one step to the next, it catches
+  up over the estimates that follow.
 - **Phases** are those of `triq_message_types::phases`, and the waypoint is the number of the
   one it is flying to or staying at, from 0; -1 while it takes off, holds where it was told or is
   stuck, returns or lands. `WAITING` is not used: nothing in this workspace takes command away from
@@ -164,10 +177,10 @@ is kept, and flown when it is told to fly.
 
 | Phase | `fly` | `hold` | `go_on` | `return` | `land` |
 | --- | --- | --- | --- | --- | --- |
-| silent, before it flew | sets off at the next estimate | nothing | as `fly` | nothing | nothing |
+| silent, before it flew | sets off at the next estimate | nothing | as `fly` | nothing | lands from where the estimate is, at the next estimate, if the action changes to `land` |
 | `TAKING_OFF` | nothing | brakes, holds there, or at `min_height` if lower | nothing | brakes, returns above where it started at that height, or at `min_height` if lower | brakes, lands |
 | `TAKEOFF_HOLDING` | nothing | holds there until told to fly | flies to the first waypoint now | holds there, if it started at rest | lands |
-| `FLYING` | nothing | brakes, holds there | nothing | brakes, returns | brakes, lands |
+| `FLYING` | nothing | brakes, holds there; or, coming down to `min_height`, lets its leg finish and holds there | nothing | brakes, returns; or, coming down to `min_height`, from its leg's end | brakes, lands; or, coming down to `min_height`, from its leg's end |
 | `HOLDING` at a waypoint, for its time | nothing | holds there until told to fly | flies to the next waypoint now | returns | lands |
 | `HOLDING` at a waypoint, until told | nothing | holds there until told to fly | flies to the next waypoint, or at the last of a mission that does not repeat, nothing | returns | lands |
 | `HOLDING`, told to | flies to the waypoint it was flying to or holding at, whose hold comes again | — | as `fly` | returns | lands |
@@ -188,6 +201,17 @@ straight up to `min_height` first, and then goes home at that height. A hold fro
 where the estimate was, and the climb starts where the brake from there stopped.
 `tests/actions.rs` tries every cell but the dashes and the stuck row, whose `fly` `tests/route.rs`
 tries.
+
+**A path manager made again** while its vehicle flies is silent, as before its first mission, and
+its follower holds the place it was told last. Told to land, a change of its action, it lands at
+the next estimate from where the estimate has the vehicle, braking from the estimate's velocity
+first; on the ground that is a landing that ends at once, and harms nothing. Told to hold or to
+return, it does nothing: the follower already holds, and a standing vehicle told to hold must not
+hop. Settings given at the start, or again unchanged, do nothing: so a vehicle whose manager was
+made again with `land` in its settings is landed by telling it `hold`, and then `land`. A manager
+made again that hears a mission flies it from its first waypoint, on the ground or in the air,
+whatever the vehicle was doing: made again with `fly` in its settings, it does so as soon as its
+planner sends the mission again (`tests/actions.rs`).
 
 ## Settings
 
@@ -235,7 +259,9 @@ acceleration is least.
 Input<[Waypoint], Mission>`, and `trajectory: Output<Trajectory>` and `navigation:
 Output<Navigation>`. It runs when either input has something: it takes the newest mission, then
 answers every estimate waiting, in order. A refused mission or estimate is the node's error, and
-so is why it is stuck, while it is.
+so is why it is stuck, while it is. That it flies a waypoint at `min_height`, lower under settings
+that came after its mission, is said once, when it becomes so; in a run that refuses something,
+the refusal is said, and that in the next.
 
 ```sh
 cargo run -p triq-algorithm-path-managers      # a runtime that offers path_manager nodes
@@ -321,6 +347,11 @@ speed, which no leg reaches, can end behind it: by 0.18 m at those limits.
 **Their turn**, for either profile, comes from the yaw rate alone, as the cubic brake's motion
 does: over 1.5|r|/α, 0.75 r|r|/α round, never faster nor back. The yaw limits are a rate and an
 acceleration only, so there is nothing to time a yaw acceleration's coming to rest by.
+
+**A brake goes on further than a leg's own stop**, so the route takes none that would come down
+lower than `min_height` (above, "The ground is not a place to hold"). At the defaults, coming down
+9.5 m at 3 m/s a trapezoid stops in 1.8 m at 2.5 m/s², and its brake from the end of its cruise
+goes on 2.7 m.
 
 ```sh
 cargo test -p triq-algorithm-path-managers
@@ -510,12 +541,45 @@ The route is ported from flightstack's `crates/navigation/src/mission.rs` and RO
   review of that found that one message is one chance: a follower paused at touchdown acted on it
   30 s late, the rotors stopping 0.98 m up, and a follower busy across `LANDED` with its manager's
   program stopped just after never heard it. Now it says so for every estimate while it is landed,
-  and the followers let go at once on it, and hold the place they were told last on a silence
-  (`triq-algorithm-controllers`' README says what a vehicle then does). It does not say `LANDED`
-  of a vehicle higher than the landing's depth, as one hovering with a failed follower is, which
-  was declared landed in the air. A manager paused in the last half metre of a landing leaves the
-  vehicle hovering a few decimetres up, or on the ground with its rotors turning, until it is
+  and the followers hold the place they were told last on a silence (`triq-algorithm-controllers`'
+  README says what a vehicle then does). It said `LANDED` of a vehicle hovering with a failed
+  follower; mended, for one round, to say it only of a vehicle no higher than the landing's depth,
+  that guarded nothing where it was needed: with the depth of 12 m a flight on a receiver's
+  altitude needs, the follower paused in a 12 m hold, it said `LANDED` 57 s after it was told to
+  land, and the follower, back, let the vehicle fall 21.3 m with the estimate 9 m low, 11.9 m with
+  it right, and 2.5 m with it 9 m high; and an estimate reading the vehicle 0.4 m high never landed.
+  Now it takes two to end a flight: the manager says `LANDED` of a vehicle that has stopped, at any
+  height, at rest where its landing ends, its depth under the ground; a follower lets go only once
+  it sees for itself that the ground carries the vehicle, and until then follows that down. Where
+  it said `LANDED` at rest where its reference was as the vehicle settled, just under the estimated
+  ground, a follower whose estimate read the vehicle low pressed it so gently that its rotors turned
+  on the ground for 11 s (read 0.15 m low) to 111 s (0.45 m low) before it saw the ground; and one
+  brought back to a false `LANDED` with its estimate 3 m or 9 m low was brought down only to the
+  estimated ground, and hovered there. A manager paused in the last half metre of a landing leaves
+  the vehicle hovering a few decimetres up, or on the ground with its rotors turning, until it is
   resumed; one that dies there, for good: from the ground it cannot be told apart.
+- **A brake that would end too low.** Told to hold, to return or a new mission while coming down
+  to a waypoint at `min_height`, it braked, and the brake went on further than the leg's own stop:
+  its reference went down to 0.31 m with the quintic profile from 3 m, to -0.34 m (under the
+  ground) with the trapezoidal from 10 m, and to -0.44 m with the spline from 3 m; flown, the
+  vehicle hit the ground at 1.39 m/s, and then climbed back to 0.5 m. Now where a brake would come
+  down lower than `min_height`, there is none: the leg in flight, which ends no lower, is let
+  finish, and what was told is done from its end. Told so at every moment of such descents, with
+  each profile, from 10 m and from 3 m, its reference goes no lower than half a metre
+  (`tests/heights.rs`); flown, the vehicle no lower than 0.50 m. The decision said "where the brake
+  from here would end lower than the least height"; it is taken here only of a brake that comes
+  down, as a descent's does. A brake from a climb, as in a takeoff told to hold 0.2 m up, ends
+  lower than the least height too, but above where it began, and is taken: the hold then climbs to
+  the least height, as before, where letting the takeoff finish would have climbed on to 2 m.
+- **A manager made again in the air** was silent, as before its first mission, and from silence
+  `land`, `hold` and `return` did nothing: with `land` or `hold` in its settings the vehicle hovered
+  for ever where its follower held it, and telling it to land changed nothing. Now from silence an
+  action that changes to `land` lands from where the next estimate has the vehicle. Flown, made
+  again 6.6 m up in a leg with `hold` in its settings and then told to land, it comes down and
+  lands; with `land` in its settings it hovers until told `hold` and then `land`.
+- **The node's report of a low waypoint** was said in every run, up to 400 times a second, and
+  over a refusal of the same run; removed altogether, no test noticed. Now it is said once, when
+  it becomes so, and never in place of a refusal (`tests/offer.rs`).
 - **Resuming makes the vehicle lunge.** The timetable runs on while the manager, or its follower,
   is paused, and when it is resumed the vehicle chases its reference: the review measured up to
   7.6 m/s after a leg and 9.5 m/s after a climb, past the tilt limit (27.8° against 25°), with a

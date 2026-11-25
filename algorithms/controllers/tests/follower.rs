@@ -23,6 +23,9 @@ fn settings() -> FollowerSettings {
         min_lift: 0.4,
         induced_drag: 0.0,
         timeout: 0.5,
+        grounded_lift: 0.9,
+        settle_speed: 0.1,
+        settle_seconds: 1.0,
     }
 }
 
@@ -379,6 +382,9 @@ fn the_defaults_are_flightstacks_for_the_reference_vehicle() {
     assert_eq!(defaults.position.map(gains), [(1.5, 0.01, 1.0, 0.05), (1.5, 0.01, 1.0, 0.05), (4.0, 0.05, 3.5, 0.05)]);
     assert_eq!(gains(defaults.yaw), (2.0, 0.0, 1.0, 0.05));
     assert_eq!((defaults.descent_window, defaults.min_lift, defaults.timeout), (3.0, 0.4, 0.5));
+    // It sees the ground carry the vehicle as a path manager does by default, slower than 0.1 m/s
+    // for a second, and asking no more than 0.95 g.
+    assert_eq!((defaults.grounded_lift, defaults.settle_speed, defaults.settle_seconds), (0.95, 0.1, 1.0));
     assert_eq!(defaults.check(), Ok(()));
 }
 
@@ -401,6 +407,15 @@ fn settings_that_make_no_follower_are_refused_by_name() {
         (FollowerSettings { min_lift: 0.0, ..fine() }, "min_lift"),
         (FollowerSettings { min_lift: 1.5, ..fine() }, "min_lift"),
         (FollowerSettings { timeout: f64::INFINITY, ..fine() }, "timeout"),
+        // Less than the least lift, which it never asks less than.
+        (FollowerSettings { grounded_lift: 0.3, ..fine() }, "grounded_lift"),
+        (FollowerSettings { settle_speed: 0.0, ..fine() }, "settle_speed"),
+        (FollowerSettings { settle_seconds: f64::NAN, ..fine() }, "settle_seconds"),
+        // In the air, 0.95 g for a second is a fall of 0.49 m/s, no faster than 0.5 m/s; and the
+        // weight, or 0.95 g for no time, is no fall at all: each could be taken for the ground.
+        (FollowerSettings { settle_speed: 0.5, ..fine() }, "settle_speed"),
+        (FollowerSettings { grounded_lift: 1.0, ..fine() }, "grounded_lift"),
+        (FollowerSettings { settle_seconds: 0.0, ..fine() }, "settle_seconds"),
     ];
     let mut loops = [fine(), fine()];
     loops[0].position[2].kp = -1.0;
