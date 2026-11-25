@@ -306,10 +306,10 @@ impl Route {
 
     /// New settings, checked, which replace all of the old: if refused, nothing changes. Settings
     /// that would put a waypoint of the mission it has lower than their `min_height` are refused.
-    /// Then what it is told is done, from the last trajectory sent and at its time. `hold`, `return`
-    /// and `land` are done when the action changes to them. `fly` and `go_on` set off for the
-    /// mission from a hold, a return or a landing, and from a hold where the way on could not be
-    /// made, where they try again. `go_on` also goes on now from a stay of the mission, every
+    /// Then what it is told is done, from the last trajectory sent and at its time. `hold`,
+    /// `return` and `land` are done when the action changes to them. `fly` and `go_on` set off for
+    /// the mission from a hold, a return or a landing, and from a hold where the way on could not
+    /// be made, where they try again. `go_on` also goes on now from a stay of the mission, every
     /// time settings arrive that say it, even when it was the action before. A new profile or new
     /// limits apply to what is planned after them; the leg being flown goes on as it was.
     pub fn set(&mut self, settings: RouteSettings) -> Result<(), String> {
@@ -325,12 +325,13 @@ impl Route {
     }
 
     /// A mission heard. One that cannot be flown is refused and changes nothing: a waypoint lower
-    /// than `min_height`, and each leg from one waypoint to the next, and round to the first if it
-    /// repeats, tried as it would be flown now. One with the revision, the waypoints and the repeat it already has is that
-    /// mission again, and changes nothing either. A new one is flown from its first waypoint: at
-    /// once, braking from the last trajectory sent, while it is told to fly; once it has taken
-    /// off, while it is taking off or holding at the height it took off to; and when it is told to
-    /// fly, while it holds, returns, lands or is silent.
+    /// than `min_height` is refused, and each leg from one waypoint to the next, and round to the
+    /// first if it repeats, is tried as it would be flown now. One with the revision, the
+    /// waypoints and the repeat it already has is that mission again, and changes nothing either.
+    /// A new one is flown from its first waypoint: at once, braking from the last trajectory sent,
+    /// while it is told to fly; once it has taken off, while it is taking off or holding at the
+    /// height it took off to; and when it is told to fly, while it holds, returns, lands or is
+    /// silent.
     pub fn hear(&mut self, waypoints: &[Waypoint], mission: Mission) -> Result<(), Refusal> {
         check(waypoints)?;
         high_enough(waypoints, &self.settings)?;
