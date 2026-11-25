@@ -55,6 +55,10 @@ pub struct QuaternionSettings {
     /// Radians: the most a target's down axis may be from the world's, from more than 0 to less
     /// than π/2. None is no limit, for a vehicle meant to flip.
     pub max_tilt: Option<f64>,
+    /// Per second: how fast a hold stops a rise or a fall, when its commands stop coming with no
+    /// goodbye. It asks for the weight and the mass times this times the speed down more: the
+    /// rise or fall dies in one over this, in seconds.
+    pub vertical_damping: f64,
     /// Seconds a command is followed for, in the time of the motions it answers, unless a newer
     /// one comes. 0 follows it until a newer one comes.
     pub timeout: f64,
@@ -79,6 +83,10 @@ impl Default for QuaternionSettings {
             min_thrust: weight * 0.4 / 0.65,
             max_thrust: weight * 0.85 / 0.65,
             max_tilt: Some(25f64.to_radians()),
+            // A rise or fall dies in a second. From 3 m/s, the fastest the path legs fly by
+            // default, that asks for 3 m/s² more or less than the weight's thrust, within both the
+            // least thrust, 3.77 m/s² below it, and the most, 3.02 above it.
+            vertical_damping: 1.0,
             timeout: 0.5,
         }
     }
@@ -115,6 +123,9 @@ impl QuaternionSettings {
             && !(tilt > 0.0 && tilt < FRAC_PI_2)
         {
             return Err(format!("max_tilt is {tilt} rad: it must be more than 0 and less than π/2, or null"));
+        }
+        if !(self.vertical_damping.is_finite() && self.vertical_damping > 0.0) {
+            return Err(format!("vertical_damping is {} /s: it must be more than 0", self.vertical_damping));
         }
         if !(self.timeout.is_finite() && self.timeout >= 0.0) {
             return Err(format!("timeout is {} s: it must be 0 or more", self.timeout));
@@ -253,13 +264,15 @@ impl QuaternionController {
 }
 
 /// Told there is nothing to hold, it lets go and sends nothing. When its commands stop coming with
-/// no goodbye, it holds the vehicle level, facing as it does, with the thrust of its weight: the
-/// body's own attitude with its tilt taken off the shortest way, nothing turning in it. So the
-/// error about down is none, and the damping of the rate about down alone stops a turn.
+/// no goodbye, it holds the vehicle level, facing as it does: the body's own attitude with its
+/// tilt taken off the shortest way, nothing turning in it, so the error about down is none and
+/// the damping of the rate about down alone stops a turn. Its thrust carries the weight and stops
+/// a rise or fall, m·(g + k·v_down) with k its `vertical_damping`, within its thrust limits. It
+/// has no loop on a velocity across, and does not stop a drift over the ground.
 impl Follows for QuaternionController {
     type Told = AttitudeCommand;
     type Answer = Wrench;
-    const HOLDS: &'static str = "the vehicle level, turning at no yaw rate, with the thrust of its weight";
+    const HOLDS: &'static str = "the vehicle level, turning at no yaw rate, neither rising nor falling";
 
     fn start_again(&mut self) {
         self.reset();
@@ -273,10 +286,12 @@ impl Follows for QuaternionController {
         // An attitude that is no rotation is the step's to refuse.
         let body = rotation("the body's attitude", motion.attitude).unwrap_or(DQuat::IDENTITY);
         let level = (DQuat::from_rotation_arc(body * DVec3::Z, DVec3::Z) * body).to_array();
-        let weight = self.settings.mass * self.settings.gravity;
-        let reference =
-            AttitudeReference { attitude: level, rates: [0.0; 3], angular_acceleration: [0.0; 3], thrust: weight };
-        AttitudeCommand { time: motion.time, reference, attitude: level, thrust: weight, valid: true }
+        let QuaternionSettings { mass, gravity, vertical_damping, min_thrust, max_thrust, .. } = self.settings;
+        let thrust = (mass * (gravity + vertical_damping * motion.velocity[2])).clamp(min_thrust, max_thrust);
+        // A speed that is not a number is the step's to refuse; the thrust is then the weight's.
+        let thrust = if thrust.is_finite() { thrust } else { (mass * gravity).clamp(min_thrust, max_thrust) };
+        let reference = AttitudeReference { attitude: level, rates: [0.0; 3], angular_acceleration: [0.0; 3], thrust };
+        AttitudeCommand { time: motion.time, reference, attitude: level, thrust, valid: true }
     }
 
     fn farewell(_time: f64) -> Option<Wrench> {

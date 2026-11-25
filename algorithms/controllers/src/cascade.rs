@@ -408,12 +408,13 @@ impl Cascade {
 }
 
 /// Told there is nothing to hold, it lets go and sends nothing. When its commands stop coming with
-/// no goodbye, it holds the vehicle level, turning at no yaw rate about its own down, with the
-/// thrust of its weight: `ATTITUDE_YAW_RATE_THRUST` with 0, 0, 0 and the weight.
+/// no goodbye, it holds the vehicle still: a velocity of nothing and no yaw rate,
+/// `VELOCITY_YAW_RATE` with nothing. It trusts the estimate's velocity, and holds no place: what
+/// pushes the vehicle moves it.
 impl Follows for Cascade {
     type Told = ControlCommand;
     type Answer = Wrench;
-    const HOLDS: &'static str = "the vehicle level, turning at no yaw rate, with the thrust of its weight";
+    const HOLDS: &'static str = "the vehicle still, at a velocity of nothing and no yaw rate";
 
     fn start_again(&mut self) {
         self.reset();
@@ -424,9 +425,7 @@ impl Follows for Cascade {
     }
 
     fn hold(&self, motion: &Motion, _last: &ControlCommand) -> ControlCommand {
-        let weight = self.settings.mass * self.settings.gravity;
-        let values = [0.0, 0.0, 0.0, weight];
-        ControlCommand { time: motion.time, mode: modes::ATTITUDE_YAW_RATE_THRUST, values, valid: true }
+        ControlCommand { time: motion.time, mode: modes::VELOCITY_YAW_RATE, values: [0.0; 4], valid: true }
     }
 
     fn farewell(_time: f64) -> Option<Wrench> {
