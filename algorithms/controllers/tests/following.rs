@@ -497,3 +497,48 @@ fn new_settings_keep_what_is_followed_and_whether_it_is_held() {
     near(&following.answer(&south(at(10))).unwrap().expect("it holds").values, &holding_going());
     assert_eq!(following.take_news(), None);
 }
+
+#[test]
+fn a_trajectory_that_stops_again_after_it_came_back_is_said_again() {
+    // Held from the 9th estimate and said once; followed again from the 20th; stale again half a
+    // second after that, from the 29th: a second failure, said again.
+    let mut following = Following::new(follower(), 0.5);
+    following.hear(going());
+    let mut said = Vec::new();
+    for n in 0..=40 {
+        if n == 20 {
+            following.hear(going());
+        }
+        following.answer(&south(at(n))).unwrap();
+        if following.take_news().is_some() {
+            said.push(n);
+        }
+    }
+    assert_eq!(said, [9, 29]);
+}
+
+#[test]
+fn held_a_trajectory_keeps_nothing_of_how_it_was_changing() {
+    // Speeding up and turning faster, its jerk, snap and yaw acceleration all at work: held at rest,
+    // the flatness follower's reference is level and turns at nothing, its angular acceleration
+    // none, with the weight, 20 N, whatever the trajectory's own were.
+    let changing = Trajectory {
+        acceleration: [1.0, 0.5, -0.5],
+        jerk: [0.5, 0.2, 0.1],
+        snap: [0.3, -0.2, 0.1],
+        yaw_acceleration: 0.1,
+        ..going()
+    };
+    let mut following = Following::new(flatness(), 0.5);
+    following.hear(changing);
+    following.answer(&south(at(0))).unwrap();
+    let followed = following.answer(&south(at(1))).unwrap().expect("it answers");
+    assert!(followed.reference.angular_acceleration.iter().all(|value| value.abs() > 1e-3), "{followed:?}");
+    for n in 2..=8 {
+        following.answer(&south(at(n))).unwrap();
+    }
+    let held = following.answer(&south(at(9))).unwrap().expect("it holds");
+    near(&held.reference.rates, &[0.0; 3]);
+    near(&held.reference.angular_acceleration, &[0.0; 3]);
+    near(&[held.reference.thrust], &[20.0]);
+}

@@ -405,3 +405,80 @@ fn a_trajectory_asking_for_too_little_thrust_goes_on_being_answered() -> triq::R
     }
     Ok(())
 }
+
+#[test]
+fn when_it_begins_to_hold_and_refuses_an_estimate_in_one_run_it_says_it_holds() -> triq::Result {
+    // Paused once it follows, the follower is resumed with an estimate whose time is not a number
+    // and then the estimates past its trajectory's half second waiting for it, all at once: in that
+    // one run it refuses one and begins to hold. That it holds is what it says.
+    let rt = started("follower-says", TRAJECTORY_FOLLOWER, "follower", follower_settings())?;
+    let path: Path = rt.attach("path")?;
+    let listener: Commands = rt.attach("listener")?;
+    rt.connect("path/estimate", "follower/estimate")?;
+    rt.connect("path/trajectory", "follower/trajectory")?;
+    rt.connect("follower/command", "listener/command")?;
+    path.trajectory.send(above())?;
+    for n in 0..=4 {
+        path.estimate.send(below(n))?;
+    }
+    wait_until_taken(&rt, "follower", 5);
+    rt.pause("follower")?;
+    path.estimate.send(Motion { time: f64::NAN, ..below(5) })?;
+    for n in 5..=16 {
+        path.estimate.send(below(n))?;
+    }
+    rt.resume("follower")?;
+    wait_until_taken(&rt, "follower", 18);
+    let (count, said) = errors(&rt, "follower", 1);
+    assert!(count == 1 && said.as_deref().is_some_and(|said| said.contains("stopped coming")), "{said:?}");
+    assert!(listener.command.recv()?.is_some());
+    Ok(())
+}
+
+/// Level, with `thrust`.
+fn level_with(thrust: f64) -> AttitudeCommand {
+    let attitude = Motion::ORIGIN.attitude;
+    let reference = AttitudeReference { attitude, rates: [0.0; 3], angular_acceleration: [0.0; 3], thrust };
+    AttitudeCommand { time: 0.0, reference, attitude, thrust, valid: true }
+}
+
+#[test]
+fn of_the_attitudes_waiting_the_quaternion_controller_follows_the_newest_and_lets_go_only_if_it_is_a_goodbye()
+-> triq::Result {
+    // Paused, it hears nothing until each batch waits for it at once. A level body aimed level
+    // makes the thrust asked, so each wrench says which command it followed.
+    let rt = started("quaternion-newest", QUATERNION, "controller", quaternion_settings())?;
+    let aim: Aim = rt.attach("aim")?;
+    let listener: Wrenches = rt.attach("listener")?;
+    rt.connect("aim/estimate", "controller/estimate")?;
+    rt.connect("aim/attitude", "controller/attitude")?;
+    rt.connect("controller/wrench", "listener/wrench")?;
+    let not_valid = AttitudeCommand { valid: false, ..level_with(40.0) };
+    let batches: [(Vec<AttitudeCommand>, Option<f64>); 3] = [
+        (vec![level_with(20.0), level_with(30.0)], Some(30.0)),
+        (vec![not_valid, level_with(25.0)], Some(25.0)),
+        (vec![level_with(35.0), not_valid], None),
+    ];
+    let mut n = 0;
+    for (commands, thrust) in batches {
+        rt.pause("controller")?;
+        for command in commands {
+            aim.attitude.send(command)?;
+        }
+        for _ in 0..3 {
+            aim.estimate.send(at(n))?;
+            n += 1;
+        }
+        rt.resume("controller")?;
+        wait_until_taken(&rt, "controller", u64::from(n));
+        let mut heard = Vec::new();
+        while let Some(wrench) = listener.wrench.recv()? {
+            heard.push(wrench.force[2]);
+        }
+        match thrust {
+            Some(thrust) => assert!(!heard.is_empty() && heard.iter().all(|force| *force == -thrust), "{heard:?}"),
+            None => assert!(heard.is_empty(), "{heard:?}"),
+        }
+    }
+    Ok(())
+}
