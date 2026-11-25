@@ -324,11 +324,12 @@ impl Route {
     }
 
     /// What to send for an estimate: where the vehicle should be and what the route is doing, both
-    /// at the estimate's time; nothing while it is silent. An estimate whose time, position,
-    /// velocity or attitude is not a number is refused. One of the time of the last, or less than
-    /// a second before it, is passed over: nothing is sent for it, and nothing changes. One a
-    /// second or more before it is of another world, which started again: the route starts again,
-    /// silent and with no mission.
+    /// at the estimate's time; nothing while it is silent. The trajectory sent with `LANDED`, the
+    /// last before it falls silent, says it has landed, and no other does. An estimate whose time,
+    /// position, velocity or attitude is not a number is refused. One of the time of the last, or
+    /// less than a second before it, is passed over: nothing is sent for it, and nothing changes.
+    /// One a second or more before it is of another world, which started again: the route starts
+    /// again, silent and with no mission.
     pub fn step(&mut self, estimate: &Motion) -> Result<Option<(Trajectory, Navigation)>, String> {
         check_estimate(estimate)?;
         let time = estimate.time;
@@ -343,10 +344,11 @@ impl Route {
         }
         self.catch_up(time);
         let Some(doing) = &self.doing else { return Ok(None) };
-        let trajectory = Trajectory { time, ..doing.sample(time).map_err(|error| error.to_string())? };
+        let mut trajectory = Trajectory { time, ..doing.sample(time).map_err(|error| error.to_string())? };
         let mut navigation = Navigation { time, phase: doing.phase(), waypoint: doing.waypoint(self.waypoint) };
         if self.has_landed(estimate, &trajectory) {
-            navigation.phase = phases::LANDED;
+            // The last it sends says so: whoever follows it lets go at once.
+            (navigation.phase, trajectory.landed) = (phases::LANDED, true);
             (self.doing, self.settled) = (None, None);
         }
         self.sent = Some(trajectory);
