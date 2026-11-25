@@ -26,7 +26,7 @@ mod node;
 pub use node::{QuaternionNode, QuaternionPorts};
 
 use crate::cascade::hold;
-use crate::{Pid, PidGains};
+use crate::{Follows, Pid, PidGains};
 use glam::{DMat3, DQuat, DVec3};
 use serde::{Deserialize, Serialize};
 use std::f64::consts::FRAC_PI_2;
@@ -36,6 +36,10 @@ use triq_message_types::{AttitudeCommand, AttitudeReference, Motion, Wrench};
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct QuaternionSettings {
+    /// Kilograms, and metres per second squared: the weight it carries while it holds the vehicle
+    /// level, when its commands stop coming with no goodbye.
+    pub mass: f64,
+    pub gravity: f64,
     /// About the centre of mass along the body's axes, in kilogram square metres, row by row.
     pub inertia: [[f64; 3]; 3],
     /// From the error about the body's front, right and down to torque: N m per unit of error,
@@ -67,6 +71,8 @@ impl Default for QuaternionSettings {
         let pid = |kp, ki, kd, most: f64| PidGains { kp, ki, kd, tau: 0.05, min: Some(-most), max: Some(most) };
         let weight = 3.5 * 9.81;
         Self {
+            mass: 3.5,
+            gravity: 9.81,
             inertia: [[0.08, 0.0, 0.0], [0.0, 0.08, 0.0], [0.0, 0.0, 0.12]],
             attitude: [pid(5.0, 0.0, 0.8, 10.0), pid(5.0, 0.0, 0.8, 10.0), pid(2.0, 0.002, 1.0, 0.39)],
             max_torque: [10.0, 10.0, 0.39],
@@ -81,6 +87,11 @@ impl Default for QuaternionSettings {
 impl QuaternionSettings {
     /// Why these settings make no controller, if they do not.
     pub fn check(&self) -> Result<(), String> {
+        let positive = |value: f64| value.is_finite() && value > 0.0;
+        let (mass, gravity) = (self.mass, self.gravity);
+        if !positive(mass) || !positive(gravity) || !(mass * gravity).is_finite() {
+            return Err(format!("mass is {mass} kg and gravity {gravity} m/s²: each must be more than 0"));
+        }
         let inertia = self.inertia();
         if !inertia.is_finite() || inertia != inertia.transpose() {
             return Err(format!("inertia is {:?}: it must be finite and symmetric", self.inertia));
@@ -238,6 +249,38 @@ impl QuaternionController {
         let axis = across.try_normalize().unwrap_or(target * DVec3::X);
         let turned = DQuat::from_axis_angle(axis, tilt - most) * target;
         (turned, (thrust * down.z).max(0.0) / most.cos())
+    }
+}
+
+/// Told there is nothing to hold, it lets go and sends nothing. When its commands stop coming with
+/// no goodbye, it holds the vehicle level, facing as it does, with the thrust of its weight: the
+/// body's own attitude with its tilt taken off the shortest way, nothing turning in it. So the
+/// error about down is none, and the damping of the rate about down alone stops a turn.
+impl Follows for QuaternionController {
+    type Told = AttitudeCommand;
+    type Answer = Wrench;
+    const HOLDS: &'static str = "the vehicle level, turning at no yaw rate, with the thrust of its weight";
+
+    fn start_again(&mut self) {
+        self.reset();
+    }
+
+    fn follow(&mut self, motion: &Motion, command: &AttitudeCommand, dt: f64) -> Result<Wrench, String> {
+        self.step(motion, command, dt)
+    }
+
+    fn hold(&self, motion: &Motion, _last: &AttitudeCommand) -> AttitudeCommand {
+        // An attitude that is no rotation is the step's to refuse.
+        let body = rotation("the body's attitude", motion.attitude).unwrap_or(DQuat::IDENTITY);
+        let level = (DQuat::from_rotation_arc(body * DVec3::Z, DVec3::Z) * body).to_array();
+        let weight = self.settings.mass * self.settings.gravity;
+        let reference =
+            AttitudeReference { attitude: level, rates: [0.0; 3], angular_acceleration: [0.0; 3], thrust: weight };
+        AttitudeCommand { time: motion.time, reference, attitude: level, thrust: weight, valid: true }
+    }
+
+    fn farewell(_time: f64) -> Option<Wrench> {
+        None
     }
 }
 

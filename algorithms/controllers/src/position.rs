@@ -111,6 +111,12 @@ pub(crate) fn check_trajectory(trajectory: &Trajectory) -> Result<(), String> {
     Ok(())
 }
 
+/// Where `trajectory` is, and which way it faces, at rest: what a follower holds when its
+/// trajectories stop coming with no goodbye.
+pub(crate) fn at_rest(trajectory: &Trajectory) -> Trajectory {
+    Trajectory { time: trajectory.time, position: trajectory.position, yaw: trajectory.yaw, ..Trajectory::default() }
+}
+
 /// `trajectory` as the thrust must fly it against the rotors' drag, for rotors that drag
 /// `induced_drag` seconds a metre under `gravity`: its acceleration, jerk and snap with
 /// c·v_level, c·a_level and c·j_level more, c = `induced_drag`·`gravity`.

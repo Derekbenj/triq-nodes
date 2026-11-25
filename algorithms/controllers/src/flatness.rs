@@ -58,8 +58,8 @@ mod node;
 
 pub use node::{FlatnessNode, FlatnessPorts};
 
-use crate::PidGains;
-use crate::position::{self, Body, Position, against_drag, check_trajectory};
+use crate::position::{self, Body, Position, against_drag, at_rest, check_trajectory};
+use crate::{Follows, PidGains};
 use glam::{DMat3, DQuat, DVec3};
 use serde::{Deserialize, Serialize};
 use std::f64::consts::FRAC_PI_2;
@@ -298,6 +298,30 @@ impl FlatnessFollower {
         let AttitudeReference { attitude, thrust, .. } = attitude_reference(&corrected, mass, gravity)?;
         *self = next;
         Ok(AttitudeCommand { time: motion.time, reference: nominal, attitude, thrust, valid: true })
+    }
+}
+
+/// Told it has landed, it tells the quaternion controller there is nothing to hold. When its
+/// trajectories stop coming with no goodbye, it holds the last one's place and yaw, at rest.
+impl Follows for FlatnessFollower {
+    type Told = Trajectory;
+    type Answer = AttitudeCommand;
+    const HOLDS: &'static str = "the place and yaw it was told last, at rest";
+
+    fn start_again(&mut self) {
+        self.reset();
+    }
+
+    fn follow(&mut self, motion: &Motion, trajectory: &Trajectory, dt: f64) -> Result<AttitudeCommand, String> {
+        self.step(motion, trajectory, dt)
+    }
+
+    fn hold(&self, _motion: &Motion, last: &Trajectory) -> Trajectory {
+        at_rest(last)
+    }
+
+    fn farewell(time: f64) -> Option<AttitudeCommand> {
+        Some(AttitudeCommand { time, valid: false, ..AttitudeCommand::default() })
     }
 }
 

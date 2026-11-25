@@ -16,7 +16,7 @@ mod node;
 pub use node::{CascadeNode, CascadePorts};
 
 use crate::pid::shown;
-use crate::{Pid, PidGains};
+use crate::{Follows, Pid, PidGains};
 use glam::{DMat3, DQuat, DVec3};
 use serde::{Deserialize, Serialize};
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
@@ -393,6 +393,33 @@ impl Cascade {
     /// Newtons of a throttle: the weight times throttle over the throttle that hovers.
     fn thrust(&self, throttle: f64) -> f64 {
         self.settings.mass * self.settings.gravity * (throttle / self.settings.equilibrium_throttle)
+    }
+}
+
+/// Told there is nothing to hold, it lets go and sends nothing. When its commands stop coming with
+/// no goodbye, it holds the vehicle level, turning at no yaw rate about its own down, with the
+/// thrust of its weight: `ATTITUDE_YAW_RATE_THRUST` with 0, 0, 0 and the weight.
+impl Follows for Cascade {
+    type Told = ControlCommand;
+    type Answer = Wrench;
+    const HOLDS: &'static str = "the vehicle level, turning at no yaw rate, with the thrust of its weight";
+
+    fn start_again(&mut self) {
+        self.reset();
+    }
+
+    fn follow(&mut self, motion: &Motion, command: &ControlCommand, dt: f64) -> Result<Wrench, String> {
+        self.step(motion, command, dt)
+    }
+
+    fn hold(&self, motion: &Motion, _last: &ControlCommand) -> ControlCommand {
+        let weight = self.settings.mass * self.settings.gravity;
+        let values = [0.0, 0.0, 0.0, weight];
+        ControlCommand { time: motion.time, mode: modes::ATTITUDE_YAW_RATE_THRUST, values, valid: true }
+    }
+
+    fn farewell(_time: f64) -> Option<Wrench> {
+        None
     }
 }
 
