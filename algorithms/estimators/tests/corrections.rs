@@ -2,15 +2,17 @@
 //! states it moves are independent of the rest.
 use triq_algorithm_estimators::corrections::{self, SensorNoise};
 use triq_algorithm_estimators::filter::Filter;
-use triq_algorithm_estimators::model::{Covariance, GYRO_BIAS, State, VELOCITY, YAW};
+use triq_algorithm_estimators::measurements::PressureAnchor;
+use triq_algorithm_estimators::model::{Covariance, GYRO_BIAS, PITCH, ROLL, State, VELOCITY, YAW};
 use triq_message_types::{Gnss, Magnetometer, fixes};
-use triq_models::earth::Origin;
+use triq_models::earth::{self, Origin};
 
 fn noise() -> SensorNoise {
     SensorNoise {
         gnss_position: 0.5,
         gnss_velocity: [0.1, 0.2, 0.4],
         barometer: 10.0,
+        barometer_walk: 1.0,
         magnetometer: 0.0,
         heading: 0.0035,
         gate: 10.0,
@@ -79,13 +81,18 @@ fn a_fix_corrects_each_velocity_by_its_own_noise() {
 }
 
 #[test]
-fn a_fix_taken_for_the_truth_has_its_own_variances_and_what_the_attitude_makes_of_turning_it() {
-    // Facing north, unsure of the yaw by 0.01 rad², a fix of 5 m/s north is taken for where it is
-    // and how it moves. The body's velocity is the fix's turned into its axes: 5 m/s forward. Its
-    // variance is the fix's, and what the yaw's error makes of turning it: a yaw off by ε puts
-    // −5·ε m/s along the body's right, so the right velocity's variance is 0.2² + 25·0.01. What
-    // the velocity held of how it goes with the yaw is let go.
+fn a_fix_taken_for_the_truth_has_its_noise_and_goes_with_the_attitude_as_turning_it_says() {
+    // Facing north, unsure of the yaw by 0.01 rad², and of the yaw and the bias about down
+    // together by 0.001, a fix of 5 m/s north is taken for where it is and how it moves. The
+    // body's velocity is the fix's turned into its axes: 5 m/s forward. A yaw off by ε puts
+    // −5·ε m/s along the body's right, so the right velocity's variance is the fix's 0.2² and
+    // 25·0.01; its covariance with the yaw is −5·0.01, and with the bias about down −5·0.001.
+    // North is the fix's, unsure by its 0.5 m alone.
     let mut filter = facing_north(0.01);
+    let mut covariance = *filter.covariance();
+    (covariance[(YAW, GYRO_BIAS + 2)], covariance[(GYRO_BIAS + 2, YAW)]) = (0.001, 0.001);
+    covariance[(GYRO_BIAS + 2, GYRO_BIAS + 2)] = 0.001;
+    filter = Filter::new(*filter.state(), covariance).unwrap();
     let origin = Origin::default();
     let fix = Gnss {
         time: 0.0,
@@ -103,6 +110,61 @@ fn a_fix_taken_for_the_truth_has_its_own_variances_and_what_the_attitude_makes_o
         let got = covariance[(VELOCITY + axis, VELOCITY + axis)];
         assert!((got - variance).abs() < 1e-9, "{axis}: {got} against {variance}");
     }
-    assert_eq!(covariance[(VELOCITY + 1, YAW)], 0.0);
-    assert!((covariance[(0, 0)] - 0.25).abs() < 1e-12, "{covariance}");
+    assert!((covariance[(VELOCITY + 1, YAW)] + 5.0 * 0.01).abs() < 1e-12, "{covariance}");
+    assert!((covariance[(VELOCITY + 1, GYRO_BIAS + 2)] + 5.0 * 0.001).abs() < 1e-12, "{covariance}");
+    assert!((covariance[(0, 0)] - 0.25).abs() < 1e-12 && covariance[(0, YAW)] == 0.0, "{covariance}");
+}
+
+#[test]
+fn a_heading_taken_for_the_truth_has_one_headings_noise_and_goes_with_the_tilt_as_the_compass_does() {
+    // Level and facing north, unsure of the roll and the pitch by 0.01 rad² each and of the yaw
+    // by 0.5, it takes the heading of a field of 20 µT level and 45 µT down, read to 0.2 µT on each
+    // axis, for its yaw. Levelled with a roll off by φ, that field leans 45·φ µT across, and the
+    // heading turns by 45/20 = 2.25 times φ; a pitch moves only its level part along. So the
+    // yaw's variance is one heading's, (0.2/20)² + 0.0035², and 2.25²·0.01; its covariance with
+    // the roll is 2.25·0.01, and with the pitch nothing.
+    let mut covariance = Covariance::identity() * 1e-12;
+    (covariance[(ROLL, ROLL)], covariance[(PITCH, PITCH)], covariance[(YAW, YAW)]) = (0.01, 0.01, 0.5);
+    let mut filter = Filter::new(State::zeros(), covariance).unwrap();
+    let noise = SensorNoise { magnetometer: 0.2e-6, ..noise() };
+    corrections::take_heading(&mut filter, &field_facing(0.0), 0.0, &noise).unwrap();
+    let covariance = filter.covariance();
+    let own = 0.01f64.powi(2) + 0.0035f64.powi(2);
+    let yaw = covariance[(YAW, YAW)];
+    assert!((yaw - (own + 2.25f64.powi(2) * 0.01)).abs() < 1e-12, "{yaw}");
+    assert!((covariance[(YAW, ROLL)] - 2.25 * 0.01).abs() < 1e-12, "{covariance}");
+    assert!(covariance[(YAW, PITCH)].abs() < 1e-12, "{covariance}");
+}
+
+#[test]
+fn the_barometer_anchored_again_is_off_by_what_down_was_and_the_new_mean_pressures_noise() {
+    // The filter has down at 3 m, sinking at 0.5 m/s, unsure of down by 0.02 m², under an anchor
+    // whose account of down was off by 8.8 m² at 1 s, and whose bias walks at 1 Pa/√s over a slope
+    // of −10 Pa/m. At 6 s it is anchored again at the mean of a hundred pressures from 5 s to
+    // 5.99 s: at the down it had at their mean time, 5.495 s, 3 − 0.5·0.505 m, with the standard
+    // air's slope there, s. The new account is off by what down was then, 0.02 + 8.8 + 0.01·5,
+    // and by the mean pressure's noise, (10/(10·s))²; the filter's down is off from it by that
+    // noise and the walk since 5.99 − 0.99/3 s, and by nothing it held before.
+    let mut covariance = Covariance::identity() * 1e-6;
+    (covariance[(2, 2)], covariance[(2, 5)], covariance[(5, 2)]) = (0.02, 1e-4, 1e-4);
+    let mut state = State::zeros();
+    (state[2], state[5]) = (3.0, 0.5);
+    let mut filter = Filter::new(state, covariance).unwrap();
+    let anchor = PressureAnchor { pressure: 85_000.0, down: 0.0, slope: -10.0, time: 1.0, variance: 8.8 };
+    let pressures: Vec<(f64, f64)> =
+        (0..100).map(|tick| (5.0 + f64::from(tick) / 100.0, 85_330.0 + f64::from(tick % 3) - 1.0)).collect();
+    let origin = Origin::default();
+    let anchored = corrections::anchor_again(&mut filter, &anchor, &pressures, 6.0, origin.altitude, &noise()).unwrap();
+    let down = 3.0 - 0.5 * (6.0 - 5.495);
+    let slope = earth::air(origin.altitude - down).unwrap().pressure_slope;
+    let mean = pressures.iter().map(|(_, pressure)| pressure).sum::<f64>() / 100.0;
+    assert!((anchored.pressure - mean).abs() < 1e-9 && (anchored.down - down).abs() < 1e-12, "{anchored:?}");
+    assert!((anchored.slope - slope).abs() < 1e-12, "{anchored:?}");
+    assert!((anchored.time - (5.99 - 0.99 / 3.0)).abs() < 1e-12, "{}", anchored.time);
+    let noisy = (10.0 / (10.0 * slope)).powi(2);
+    assert!((anchored.variance - (0.02 + 8.8 + 0.01 * 5.0 + noisy)).abs() < 1e-12, "{}", anchored.variance);
+    let own = noisy + (1.0 / slope).powi(2) * (6.0 - anchored.time);
+    let covariance = filter.covariance();
+    assert!((covariance[(2, 2)] - own).abs() < 1e-12 && covariance[(2, 5)] == 0.0, "{covariance}");
+    assert_eq!(filter.state()[2], 3.0);
 }

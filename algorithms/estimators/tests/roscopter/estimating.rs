@@ -5,7 +5,7 @@ use glam::{DQuat, DVec3};
 use std::f64::consts::{PI, TAU};
 use triq_algorithm_estimators::RoscopterSettings;
 use triq_message_types::Motion;
-use triq_models::earth::Origin;
+use triq_models::earth::{self, Origin};
 
 fn standing() -> Truth {
     Truth::still(DVec3::new(3.0, 2.0, -1.0), attitude(0.0, 0.0, 0.7))
@@ -62,7 +62,8 @@ fn a_receiver_that_steps_10_m_is_followed_again_when_every_fix_has_been_refused_
     // At rest, from 3 s the receiver puts the body 10 m east of where it was, and keeps it there.
     // Each fix is 10 m from what the filter expects, within a centimetre: refused by the gate.
     // When every fix has been refused for `lost_after`, 5 s, the fix of that time is taken for
-    // where the body is, and the answer says so. From then the fixes agree with it.
+    // where the body is, and the answer says so, and how far that moved it. From then the fixes
+    // agree with it.
     let mut run =
         Run::new(RoscopterSettings::default(), Sensors::exact(Origin::default()), Flight::still(standing()), 400);
     run.fly(3.0);
@@ -71,13 +72,82 @@ fn a_receiver_that_steps_10_m_is_followed_again_when_every_fix_has_been_refused_
     assert!(flown.iter().all(|(_, answer)| answer.notes.is_empty()), "nothing is taken before 8 s");
     assert!(flown.iter().all(|(_, answer)| (answer.estimate.unwrap().position[1] - 2.0).abs() < 1e-6));
     let (_, taken) = run.fly(0.0025).pop().unwrap();
-    assert!(taken.notes.iter().any(|note| note.contains("fix")), "{:?}", taken.notes);
+    assert!(taken.notes.iter().any(|note| note.contains("fix") && note.contains("10.00 m")), "{:?}", taken.notes);
     // The fixes of 3 s to 7.9 s, fifty, were refused, and the fix of 8 s taken.
     assert_eq!(taken.status.rejected_gnss, 50);
     let (truth, motion, status) = run.estimates(3.0).pop().unwrap();
     let off = DVec3::from_array(motion.position) - (truth.position + DVec3::new(0.0, 10.0, 0.0));
     assert!(off.length() < 0.01, "{off}");
     assert_eq!(status.rejected_gnss, 50);
+}
+
+#[test]
+fn after_a_fix_is_taken_every_fix_must_be_refused_for_lost_after_again() {
+    // The receiver steps 10 m east at 3 s, and its fix of 8 s is taken; it steps 10 m more at once,
+    // at 8.05 s. The lock-out's clock starts again with the take: the fixes from 8.1 s are refused
+    // until 13.1 s, fifty more, and the fix of 13.1 s is taken. Counting from 3 s, it would take
+    // the fix of 8.1 s at once.
+    let mut run =
+        Run::new(RoscopterSettings::default(), Sensors::exact(Origin::default()), Flight::still(standing()), 400);
+    run.fly(3.0);
+    run.sensors.gnss_offset = DVec3::new(0.0, 10.0, 0.0);
+    run.fly(5.05);
+    run.sensors.gnss_offset = DVec3::new(0.0, 20.0, 0.0);
+    let flown = run.fly(5.05);
+    assert!(flown.iter().all(|(_, answer)| answer.notes.is_empty()), "nothing is taken before 13.1 s");
+    let (_, taken) = run.fly(0.0025).pop().unwrap();
+    assert!(taken.notes.iter().any(|note| note.contains("fix")), "{:?}", taken.notes);
+    assert_eq!(taken.status.rejected_gnss, 100);
+}
+
+#[test]
+fn starting_again_forgets_what_it_was_refusing() {
+    // The receiver steps 10 m east at 3 s, and its fixes are refused. At 5 s the IMU is silent for
+    // 0.3 s, past the longest gap: it starts again, from the fixes as they are, and finds itself
+    // with the fix of 6.3 s. Then the receiver steps 10 m more: the fixes are refused from 6.4 s,
+    // and none is taken for five seconds. Had it kept its clock from 3 s, it would take the first.
+    let mut run =
+        Run::new(RoscopterSettings::default(), Sensors::exact(Origin::default()), Flight::still(standing()), 400);
+    run.fly(3.0);
+    run.sensors.gnss_offset = DVec3::new(0.0, 10.0, 0.0);
+    run.fly(2.0);
+    run.lose_imu_readings(119);
+    let refused = loop {
+        let answer = run.step();
+        if answer.estimate.is_some() {
+            break answer.status.rejected_gnss;
+        }
+    };
+    assert!((run.flight.truth.time - 6.3).abs() < 1e-9, "found again at {} s", run.flight.truth.time);
+    run.sensors.gnss_offset = DVec3::new(0.0, 20.0, 0.0);
+    let flown = run.fly(5.0);
+    let noted = flown.iter().find(|(_, answer)| !answer.notes.is_empty());
+    assert!(noted.is_none(), "{noted:?}");
+    assert_eq!(flown.last().unwrap().1.status.rejected_gnss - refused, 50);
+}
+
+#[test]
+fn when_the_weather_changes_every_pressure_is_refused_until_the_barometer_is_anchored_again() {
+    // At rest, from 3 s the air's pressure is 3 hPa higher at every height: each pressure is 300 Pa
+    // more than the anchor expects, 28.6 m of down, and refused by the gate. When every pressure
+    // has been refused for `lost_after`, 5 s, it is the weather that has changed: the barometer is
+    // anchored again at the newest pressures and the down it has, and the answer says so. From
+    // then the pressures are taken, and down stays where it is.
+    let mut run =
+        Run::new(RoscopterSettings::default(), Sensors::exact(Origin::default()), Flight::still(standing()), 400);
+    run.fly(3.0);
+    let air = earth::air(Origin::default().altitude + 1.0).unwrap();
+    run.sensors.weather = 1.0 + 300.0 / air.pressure;
+    let flown = run.fly(5.0);
+    assert!(flown.iter().all(|(_, answer)| answer.notes.is_empty()), "nothing is anchored before 8 s");
+    let (_, anchored) = run.fly(0.0025).pop().unwrap();
+    assert!(anchored.notes.iter().any(|note| note.contains("anchors the barometer again")), "{:?}", anchored.notes);
+    // The pressures of 3 s to 7.99 s, five hundred, were refused, and the one of 8 s anchored.
+    assert_eq!(anchored.status.rejected_barometer, 500);
+    for (truth, motion, status) in run.estimates(10.0) {
+        assert_eq!(status.rejected_barometer, 500);
+        assert!((motion.position[2] - truth.position.z).abs() < 1e-3, "{motion:?}");
+    }
 }
 
 #[test]
