@@ -8,7 +8,7 @@ use glam::DVec3;
 use std::sync::OnceLock;
 use triq_algorithm_estimators::{Answer, RoscopterSettings};
 use triq_message_types::EstimatorStatus;
-use triq_models::earth::Origin;
+use triq_models::earth::{GRAVITY, Origin};
 
 fn standing() -> Truth {
     Truth::still(DVec3::new(3.0, 2.0, -1.0), attitude(0.0, 0.0, 0.7))
@@ -363,12 +363,24 @@ const FLIGHTS: [(&str, Flying); 4] = [
     ("tossing", tossing),
 ];
 
+/// The mean NEES at the reading after a gap, and each state's mean share of it, its error squared
+/// over its variance.
+struct AfterAGap {
+    nees: f64,
+    shares: Vec<f64>,
+}
+
+/// One run's NEES and shares at the reading after a gap, if it has an estimate then, and its answers.
+type OneGap = (Option<(f64, Vec<f64>)>, Vec<Answer>);
+
 /// What sixteen runs on white sensors make of a gap: flying `flight`, the IMU's readings are lost
-/// after the one of 5 s, `lost` of them at 400 Hz, while the others read on. The mean NEES at the
-/// reading after the gap, if there is an estimate then; and each run's answers, from the one before
-/// the gap to three seconds after it.
-fn across_a_gap(flight: Flying, lost: u64) -> (Option<f64>, Vec<Vec<Answer>>) {
-    let runs: Vec<(Option<f64>, Vec<Answer>)> = std::thread::scope(|scope| {
+/// after the one of 5 s and 0.4125 s more for each run, `lost` of them at 400 Hz, while the
+/// others read on, so that the gaps fall at sixteen moments of the flight over 6.6 s, and what the
+/// hold misses is as the flight's change is over them, not as it is at one moment. The mean NEES
+/// at the reading after the gap and each state's share, if there is an estimate then; and each
+/// run's answers, from the one before the gap to three seconds after it.
+fn across_a_gap(flight: Flying, lost: u64) -> (Option<AfterAGap>, Vec<Vec<Answer>>) {
+    let runs: Vec<OneGap> = std::thread::scope(|scope| {
         let threads: Vec<_> = (0..16)
             .map(|seed| {
                 scope.spawn(move || {
@@ -376,19 +388,26 @@ fn across_a_gap(flight: Flying, lost: u64) -> (Option<f64>, Vec<Vec<Answer>>) {
                     let errors = Errors::as_settings_say(&settings, 400.0);
                     let sensors = Sensors::noisy(Origin::default(), errors, seed + 1);
                     let mut run = Run::new(settings, sensors, flight(standing()), 400);
-                    let before = run.fly(5.0025).pop().unwrap().1;
+                    let before = run.fly(5.0025 + seed as f64 * 0.4125).pop().unwrap().1;
                     run.lose_imu_readings(lost);
                     let after = run.step();
-                    let nees = after.estimate.map(|_| run.nees());
+                    let measured = after.estimate.map(|_| {
+                        let (error, covariance) = (run.error(), run.estimator.covariance().unwrap());
+                        (run.nees(), (0..12).map(|state| error[state].powi(2) / covariance[(state, state)]).collect())
+                    });
                     let answers = [before, after].into_iter().chain(run.fly(3.0).into_iter().map(|(_, answer)| answer));
-                    (nees, answers.collect())
+                    (measured, answers.collect())
                 })
             })
             .collect();
         threads.into_iter().map(|thread| thread.join().unwrap()).collect()
     });
-    let nees: Option<Vec<f64>> = runs.iter().map(|(nees, _)| *nees).collect();
-    (nees.map(|nees| nees.iter().sum::<f64>() / 16.0), runs.into_iter().map(|(_, answers)| answers).collect())
+    let measured: Option<Vec<(f64, Vec<f64>)>> = runs.iter().map(|(measured, _)| measured.clone()).collect();
+    let after = measured.map(|each| AfterAGap {
+        nees: each.iter().map(|(nees, _)| nees).sum::<f64>() / 16.0,
+        shares: (0..12).map(|state| each.iter().map(|(_, shares)| shares[state]).sum::<f64>() / 16.0).collect(),
+    });
+    (after, runs.into_iter().map(|(_, answers)| answers).collect())
 }
 
 #[test]
@@ -396,14 +415,25 @@ fn across_a_gap_up_to_the_longest_it_is_no_surer_than_it_should_be_and_refuses_n
     // Gaps of 0.05 s, 0.1975 s and the longest, 0.2 s, between two IMU readings. The held
     // reading's error is one for the whole gap, and the hold misses what the vehicle does in it:
     // at the reading after the gap the mean NEES is in the band, or below it where the jerk and
-    // the angular acceleration it allows are more than the flight's. Nothing is refused, in the
-    // gap or after it, and nothing is taken for the truth.
+    // the angular acceleration it allows are more than the flight's, as they are of a flight that
+    // does not change them. Nor is any state claimed far surer than it is: hovering, cruising and
+    // turning steadily, which change nothing, no state's mean share is under 0.01, a deviation ten
+    // times its error (the least is 0.020, of the pitch hovering, after 0.2 s), and tossing, whose
+    // change the defaults are the deviations of, none is under 0.25 (the least is 0.41). The
+    // reference legs' most, a jerk of 20 m/s³ and 10 rad/s² taken for deviations, claimed a hover's
+    // attitude after 0.2 s at under a hundredth of a share. Nothing is refused, in the gap or after
+    // it, and nothing is taken for the truth.
     for (name, flight) in FLIGHTS {
+        let least = if name == "tossing" { 0.25 } else { 0.01 };
         for lost in [19, 78, 79] {
             let gap = f64::from(lost as u32 + 1) / 400.0;
-            let (nees, runs) = across_a_gap(flight, lost);
-            let nees = nees.unwrap_or_else(|| panic!("{name}: no estimate after a gap of {gap} s"));
+            let (after, runs) = across_a_gap(flight, lost);
+            let AfterAGap { nees, shares } =
+                after.unwrap_or_else(|| panic!("{name}: no estimate after a gap of {gap} s"));
             assert!(nees < BAND.1, "{name}: after a gap of {gap} s the mean NEES is {nees}");
+            for (state, share) in shares.iter().enumerate() {
+                assert!(*share > least, "{name}: after a gap of {gap} s state {state}'s mean share is {share}");
+            }
             for answers in runs {
                 let (before, rest) = answers.split_first().unwrap();
                 for answer in rest {
@@ -429,8 +459,8 @@ fn a_gap_just_over_the_longest_starts_it_again_and_it_finds_itself_refusing_noth
     // so. The readings of the others in the gap are older than where it starts again, and are
     // refused; from then on none is, and it finds itself again with the hundredth pressure.
     for (name, flight) in FLIGHTS {
-        let (nees, runs) = across_a_gap(flight, 80);
-        assert!(nees.is_none(), "{name}");
+        let (after, runs) = across_a_gap(flight, 80);
+        assert!(after.is_none(), "{name}");
         for answers in runs {
             let after = &answers[1];
             assert!(after.notes.iter().any(|note| note.contains("longest gap")), "{name}: {:?}", after.notes);
@@ -442,6 +472,55 @@ fn a_gap_just_over_the_longest_starts_it_again_and_it_finds_itself_refusing_noth
             }
         }
     }
+}
+
+/// The root mean square, over a minute from 5 s, of how fast the specific force and the rates
+/// along the body change in `flight`, on each axis: its jerk, m/s³, and its angular acceleration,
+/// rad/s², by differences a millisecond apart.
+fn changes(flight: Flying) -> ([f64; 3], [f64; 3]) {
+    let mut flight = flight(standing());
+    let along =
+        |truth: &Truth| (truth.attitude.inverse() * (truth.acceleration - DVec3::new(0.0, 0.0, GRAVITY)), truth.rates);
+    flight.to(5.0);
+    let (mut force, mut rates) = along(&flight.truth);
+    let (mut jerk, mut angular, mut count) = (DVec3::ZERO, DVec3::ZERO, 0.0);
+    for step in 1..=60_000 {
+        flight.to(5.0 + f64::from(step) * 1e-3);
+        let (now_force, now_rates) = along(&flight.truth);
+        let (j, a) = ((now_force - force) / 1e-3, (now_rates - rates) / 1e-3);
+        (jerk, angular, count) = (jerk + j * j, angular + a * a, count + 1.0);
+        (force, rates) = (now_force, now_rates);
+    }
+    ((jerk / count).to_array().map(f64::sqrt), (angular / count).to_array().map(f64::sqrt))
+}
+
+#[test]
+fn the_gaps_change_by_default_is_the_most_the_flights_flown_here_change_as_a_deviation() {
+    // What a held reading misses is a deviation, not a most. Of the flights these tests fly,
+    // hovering, cruising and turning steadily change neither along the body, swaying and
+    // manoeuvring change the specific force by up to 2.0 m/s³ and the rates by up to 0.19 rad/s²
+    // in the mean square, and tossing by 5.9 m/s³ and 1.28 rad/s² about its front, its most at
+    // any moment 12.3 m/s³ and 1.8 rad/s². The defaults are tossing's, on its largest axis: no
+    // flight here changes more, as a deviation, on any axis.
+    let settings = RoscopterSettings::default();
+    let flights: [Flying; 7] = [
+        Flight::still,
+        |start| cruising(start, 5.0),
+        |start| circling(start, 5.0, 1.0),
+        |start| turning(start, 5.0, 1.0),
+        swaying,
+        manoeuvring,
+        tossing,
+    ];
+    let (mut jerk, mut angular) = (0.0f64, 0.0f64);
+    for flight in flights {
+        let (each_jerk, each_angular) = changes(flight);
+        jerk = each_jerk.into_iter().fold(jerk, f64::max);
+        angular = each_angular.into_iter().fold(angular, f64::max);
+    }
+    assert!((5.8..6.0).contains(&jerk) && (1.2..1.3).contains(&angular), "{jerk} m/s³, {angular} rad/s²");
+    assert!(settings.jerk >= jerk && settings.jerk < 1.1 * jerk, "{} against {jerk}", settings.jerk);
+    assert!(settings.angular_acceleration >= angular && settings.angular_acceleration < 1.1 * angular);
 }
 
 /// A thousand times the mean of a thousand draws of χ² with twelve degrees of freedom is χ² with

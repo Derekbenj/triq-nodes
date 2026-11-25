@@ -216,9 +216,11 @@ fn the_process_noise_is_how_fast_the_receiver_the_barometer_and_the_gyroscope_wa
         assert!((noise.states[state] - variance).abs() < 1e-15, "state {state}: {}", noise.states[state]);
     }
     assert_eq!((noise.accelerometer, noise.gyroscope), (0.01f64.powi(2), 0.00113f64.powi(2)));
-    // What a reading held across a gap may miss: the reference vehicle's legs keep their jerk under
-    // 20 m/s³, and its tilt turns at up to their snap over g, 100/9.81 rad/s².
-    assert_eq!((noise.jerk, noise.angular_acceleration), (20.0 * 20.0, 10.0 * 10.0));
+    // What a reading held across a gap may miss, as variances: the settings' deviations squared.
+    assert_eq!(
+        (noise.jerk, noise.angular_acceleration),
+        (settings.jerk.powi(2), settings.angular_acceleration.powi(2))
+    );
     let receivers = RoscopterSettings::default().process(-10.5).states[0].sqrt();
     assert!((receivers - 0.0664).abs() < 1e-4, "{receivers}");
 }
