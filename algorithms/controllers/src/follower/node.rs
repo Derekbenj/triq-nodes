@@ -3,9 +3,9 @@
 //!
 //! It runs when either input has something. It takes the newest trajectory, then answers every
 //! estimate waiting, in order, with `dt` from the estimates' own times, as `following.rs` says.
-//! Told the vehicle has landed, it tells the cascade there is nothing to hold, once, and is
-//! silent. When its trajectories stop coming with no goodbye, it holds the place and yaw it was
-//! told last, at rest, and says so on the node, once.
+//! While its trajectory says the vehicle has landed, it tells the cascade, for every estimate,
+//! that there is nothing to hold. When its trajectories stop coming with no goodbye, it holds the
+//! place and yaw it was told last, at rest, and says so on the node, once.
 use super::{Follower, FollowerSettings};
 use crate::Following;
 use triq::prelude::*;

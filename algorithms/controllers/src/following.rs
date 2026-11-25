@@ -2,12 +2,19 @@
 //! `dt` from the estimates' own times, and follows the newest of what it is told.
 //!
 //! An end is said, and a failure is a silence. What says the flying is over, a trajectory that has
-//! landed or a command that is not valid, is a goodbye: the node lets go at once, passes a goodbye
-//! of its own to whoever follows it, if it has one, and is silent until it is told something new.
-//! What stops coming without one has failed with the vehicle in the air. Once it is `timeout`
-//! seconds old, counted in the estimates' time from the first estimate after it, the node holds in
-//! its place what its arithmetic holds, says so once, and answers every estimate until something
-//! new comes. A `timeout` of 0 follows what it is told until something newer comes.
+//! landed or a command that is not valid, is a goodbye, and is said for as long as it is true: the
+//! node lets go at once, and while the newest it was told says so, whatever its age, it answers
+//! every estimate with a goodbye of its own for whoever follows it, if it has one, and otherwise
+//! sends nothing. What stops coming without one has failed with the vehicle in the air. Once it
+//! is `timeout` seconds old, counted in the estimates' time from the first estimate after it, the
+//! node holds in its place what its arithmetic holds, says so once, and answers every estimate
+//! until something new comes. A `timeout` of 0 follows what it is told until something newer
+//! comes.
+//!
+//! A node drives it so: each time it runs, it takes the newest of what it follows waiting for it,
+//! if any, and hears it ([`Following::hear`]); then it answers every estimate waiting, in order
+//! ([`Following::answer`]), sending what each answer has; and last it says what there is to say,
+//! [`Following::take_news`] before any refusal of the answers, as its error.
 //!
 //! An estimate of the same moment as the last, as two sources of one body would send, is passed
 //! over. One whose time is not a number is refused. Time that goes back, as when the world starts
@@ -73,8 +80,8 @@ pub trait Follows {
     /// moves as `motion` does.
     fn hold(&self, motion: &Motion, last: &Self::Told) -> Self::Told;
 
-    /// What it sends, with the estimate's `time`, when it is told goodbye: a goodbye of its own
-    /// for whoever follows it, or nothing.
+    /// What it sends, with the estimate's `time`, for each estimate while it is told goodbye: a
+    /// goodbye of its own for whoever follows it, or nothing.
     fn farewell(time: f64) -> Option<Self::Answer>;
 }
 
@@ -168,16 +175,16 @@ impl<A: Follows> Following<A> {
         self.last = Some(time);
     }
 
-    /// What to do at `time`. A goodbye is let go of as it is taken, and so is what came before
-    /// the world started again, unless it is followed until something newer comes.
+    /// What to do at `time`. A goodbye stays true, whatever its age, until something newer comes.
+    /// What came before the world started again is let go of, unless it is followed until
+    /// something newer comes.
     fn doing(&mut self, time: f64) -> Doing<A::Told> {
         let Some(newest) = &mut self.told else { return Doing::Nothing };
         let told = newest.told;
-        let age = time - *newest.since.get_or_insert(time);
         if told.goodbye() {
-            self.told = None;
             return Doing::Goodbye;
         }
+        let age = time - *newest.since.get_or_insert(time);
         if self.timeout == 0.0 || (0.0..=self.timeout).contains(&age) {
             return Doing::Follow(told);
         }

@@ -301,8 +301,9 @@ impl FlatnessFollower {
     }
 }
 
-/// Told it has landed, it tells the quaternion controller there is nothing to hold. When its
-/// trajectories stop coming with no goodbye, it holds the last one's place and yaw, at rest.
+/// While it is told it has landed, it tells the quaternion controller there is nothing to hold.
+/// When its trajectories stop coming with no goodbye, it holds the last one's place and yaw, at
+/// rest.
 impl Follows for FlatnessFollower {
     type Told = Trajectory;
     type Answer = AttitudeCommand;
