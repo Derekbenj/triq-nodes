@@ -14,7 +14,9 @@ fn main() -> triq::Result {
     );
     println!("  triq spawn {name} {MULTIROTOR} quad --params '{{\"position\": [0, 0, -1]}}'");
     println!("  triq spawn {name} {FIXED_WING} plane --params '{{\"position\": [0, 0, -100], \"speed\": 20}}'");
-    println!("  settings are replaced whole: to change one, send position, yaw, speed and model as they are with it");
+    println!(
+        "  triq change {name}/quad '{{\"timeout\": 0.5}}'    # changes that setting and leaves the rest; triq set replaces them all"
+    );
     println!("  triq connect {name}/{WORLD}/bodies bevy/bodies/bodies");
     physics.run()
 }

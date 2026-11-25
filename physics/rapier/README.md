@@ -53,11 +53,12 @@ error:
 { "position": [0, 0, -1], "yaw": 0.5, "speed": 2.0, "timeout": 0.25, "mounts": [{ "position": [0.1, 0, 0], "pitch": -0.3 }], "model": { "mass": 2.0 } }
 ```
 
-**Settings are replaced whole.** New settings are all of a body's settings, and anything they leave
-out is its default again. Sent only `{"timeout": 0.5}`, a body flying at `[3, 4, -20]` is put on
-the ground at the origin, at rest: a new start. A change must carry `position`, `yaw`, `speed` and
-`model` as they are. The settings the runtime shows for a node are all of them: change those, and
-send them back. Sent back unchanged, they change nothing.
+**Change one setting with `triq change`.** `triq change physics/quad '{"timeout": 0.5}'` changes
+the settings it names and leaves the rest as they were given, the start among them, so the body
+flies on (`tests/settings.rs`). `triq set` replaces them all, and anything it leaves out is its
+default again: set only `{"timeout": 0.5}`, a body flying at `[3, 4, -20]` is put on the ground at
+the origin, at rest: a new start. The settings the runtime shows for a node are all of them; set
+back unchanged, they change nothing.
 
 | Field | Default | What it is |
 | --- | --- | --- |

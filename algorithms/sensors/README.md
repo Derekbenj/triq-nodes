@@ -125,8 +125,9 @@ The normal numbers are Box and Muller's, √(−2 ln u₁)·cos 2πu₂, from 53
 
 Every kind has `mount` (which of the body's mounts, 0 to 7), `hz` (readings a second of the
 mounts' time) and `seed` (any whole number). Anything left out keeps its default, and a name that
-is no setting is refused. New settings replace all the settings and start the sensor again; bad
-ones are refused by name and leave the old.
+is no setting is refused. `triq change` changes the settings it names and leaves the rest, and
+`triq set` replaces them all; either way the sensor starts again with them. Bad ones are refused
+by name and leave the old.
 
 | Kind | Setting | Default | Unit |
 | --- | --- | --- | --- |
