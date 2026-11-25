@@ -1,11 +1,16 @@
 # triq-algorithm-estimators
 
-Estimators of how a vehicle moves, as [triq](https://github.com/Derekbenj/triq) nodes. So far there
-is one: ROScopter's continuous-discrete extended Kalman filter for a multirotor, as flightstack
-ported it, with what this port found besides put right.
+Estimators of how a vehicle moves, as [triq](https://github.com/Derekbenj/triq) nodes. There are
+two kinds, with the same ports and the same settings, so that either stands where the other does:
+
+- `estimator_roscopter`: ROScopter's continuous-discrete extended Kalman filter for a multirotor,
+  as flightstack ported it, with what this port found besides put right. Its height is the
+  barometer's, from where it started.
+- `estimator_gps_height`: the same filter with its height from the barometer and the GPS's altitude
+  both. Everything said of the first below is so of the second, but for what its own section says.
 
 ```sh
-cargo run --release -p triq-algorithm-estimators    # runtime "estimators": offers `estimator_roscopter` nodes
+cargo run --release -p triq-algorithm-estimators    # runtime "estimators": offers both kinds
 cargo test -p triq-algorithm-estimators
 ```
 
@@ -539,6 +544,92 @@ refuses what no noise explains, a fix 500 m away, a barometer that jumps a hundr
 leaves the rest to the filter. ROScopter accepts every finite reading, and clamps how far one
 pressure may move the height (`baro_measurement_gate`, 1.35 m a reading).
 
+## `estimator_gps_height`
+
+The same estimator with one thing changed: what says where down is. Its ports, its settings and
+its status are `estimator_roscopter`'s, so it is made, wired and set the same way:
+
+```sh
+triq spawn <runtime> estimator_gps_height <name> --params '<what the other was given>'
+```
+
+ROScopter's own reads the GPS's altitude once, to anchor its barometer as it starts, and from then
+has its height from pressures alone. So its height is off by what the altitude was off by then, and
+stays so; the barometer's bias walks on top of that, without end; and a GPS good to centimetres
+does nothing for it. Moved by hand to another height, it takes the change in pressure for a change
+in the weather.
+
+This one reads the altitude of every fix. Neither sensor is taken for the truth. Each has a slow
+error, and each error is a state of the filter, after the vehicle's twelve (`model.rs`):
+
+| State | What | How it moves |
+| --- | --- | --- |
+| 12 | how far the barometer's account of down, the down at which its anchor's curve has the pressure it reads, is from down | it walks as the barometer's bias does: `barometer_bias_walk` over the air's slope, 0.095 m/√s at the defaults |
+| 13 | how far the GPS's altitude, as a down, is from down | a Gauss–Markov error of `gnss_vertical_sigma` and `gnss_error_time_constant`: it moves as σ·√(2/τ), 0.126 m/√s at the defaults, and keeps e^(−dt/τ) of itself each step, so that it stays about nothing |
+
+Down is then the truth, and nothing moves it but the vehicle. A pressure is read at down and the
+barometer's error together, and a fix's altitude at down and the GPS's error together, with a fix's
+`gnss_position_noise`. The filter weighs the two: over seconds it believes whichever wanders less,
+and over the GPS's time constant it leans on the GPS, whose error comes back to nothing where the
+barometer's walks away. `estimator_roscopter` carries the same two states and does not use them:
+each stays at nothing, and no reading of it touches them.
+
+What it does differently, each in `tests/roscopter/gps_height.rs` or by hand in
+`tests/corrections.rs`:
+
+- **It starts** with down from its fixes, and as unsure of it as the GPS is of its altitude, 2.97 m;
+  the estimate of each slow error starts at nothing and is as unsure. What it does know is how the
+  sensors differ: down and the GPS's error together to 3 mm, the mean of the fixes' own noise, and
+  down and the barometer's error together to 7 cm, the mean pressure's.
+- **It reports** the filter's own variance for down. North and east are still the receiver's
+  account, with the receiver's steady variance added; down has no account to add.
+- **A fix is one reading.** Where its altitude is refused, its north, east and velocity are not put
+  in either, so the lock-out counts it as refused.
+- **A fix taken for the truth** is taken for how high the vehicle is too: down is the altitude less
+  the GPS's error as the filter has it. The barometer's account of down is not the fix's to move,
+  so the barometer's error takes up the difference.
+- **Pressures refused for `lost_after`** do not anchor the barometer again. The anchor stays where
+  it was for good, and what the barometer is off by is taken from the newest pressures: the down
+  its curve has them at, less the filter's down.
+- **A vehicle moved 20 m up at once**, as one moved by hand in a physics world is, has every fix
+  and pressure refused for `lost_after`; then the two ways back are taken, in either order, and its
+  height is as right as it was before. ROScopter's own stays 20 m under.
+
+How far the height is from the truth, hovering on this workspace's sensors at their defaults, as
+the root mean square of 32 runs, with what each reports as its deviation after it:
+
+| | 2 min | 10 min | 30 min | 1 hour |
+| --- | --- | --- | --- | --- |
+| `estimator_gps_height` | 3.29 m, 2.88 | 3.02 m, 2.63 | 2.43 m, 2.20 | 2.09 m, 1.83 |
+| `estimator_roscopter` | 4.00 m, 3.16 | 4.49 m, 3.79 | 6.25 m, 5.02 | 6.36 m, 6.45 |
+
+Those 32 runs' draws of the GPS's vertical error are large, 3.66 m where 256 runs' are 3.03 m: over
+the 256, down's error squared over its reported variance is 1.05 at 10 s and 1.04 two minutes on,
+and ROScopter's own 1.05 and 1.09. Neither kind refused one fix or one pressure in the hour. With
+this GPS the height is still metres off, and what the second kind gains is that its error stops
+growing. With a GPS good to 2 cm level and 4 cm in height, and every other error as the settings
+say, sixteen runs two minutes after they start are 0.05 m off in height where ROScopter's own are
+1.23 m off.
+
+The mean NEES of sixteen runs on this workspace's sensors, as What its covariance is of has them
+for the first kind: what it reports against the truth, in its band for twelve states, 8.37 to
+16.44; and the filter's own fourteen against what its covariance is of, north and east against the
+receiver's account, down against the truth, and each slow error against what its sensor's account
+of down is truly off by, in its band for fourteen, 10.05 to 18.77:
+
+| Flight | 10 s | 1 min | 5 min | 10 min |
+| --- | --- | --- | --- | --- |
+| hovering | 12.8, 14.3 | 11.1, 11.6 | 13.2, 13.4 | 11.4, 12.2 |
+| cruising at 5 m/s | 12.7, 14.2 | 11.2, 11.7 | 12.9, 13.1 | 11.4, 12.2 |
+| swaying | 12.8, 14.4 | 11.0, 11.5 | 14.0, 14.2 | 11.4, 12.2 |
+| turning at 1 rad/s at 5 m/s, banked 27° | 15.1, 16.6 | 12.2, 12.8 | 14.9, 15.1 | 13.6, 14.4 |
+| turning at 2 rad/s at 5 m/s, banked 45° | 13.7, 15.2 | 13.1, 13.6 | 13.9, 14.1 | 11.9, 12.6 |
+
+What it does not do: north and east are the receiver's account still, as in the first kind; a
+state for each of their slow errors would be honest and would move nothing, since nothing else says
+where north and east are. And a fix whose altitude alone is bad costs its north and east too, for
+as long as it is refused.
+
 ## Limits
 
 - **Euler angles.** The state keeps roll, pitch and yaw, as ROScopter's does, and their rates grow
@@ -550,8 +641,9 @@ pressure may move the height (`baro_measurement_gate`, 1.35 m a reading).
 - **North, east and down are the receiver's and the barometer's.** The filter knows where the
   vehicle is no better than they do, and says so in what it reports (see What its covariance is
   of). The receiver's error is taken to walk at σ·√(2/τ) per √s: its pull back, which moves it
-  x/τ, 1.4 mm/s at a deviation of 1.56 m, is left out. A state for each error would be the full
-  answer, and would know that pressures tell changes of height as well as they do.
+  x/τ, 1.4 mm/s at a deviation of 1.56 m, is left out. A state for each error is the full answer:
+  `estimator_gps_height` has one for the barometer's and one for the receiver's altitude, and its
+  down is the truth as well as the two know it.
 - **The barometer's model is the standard air's**, scaled so that its pressure where it was anchored
   is what it read (`measurements::pressure`): weather that scales the air's pressure at every height
   alike is read right, and 300 m up down is the truth to a centimetre, where along the slope at the
@@ -641,8 +733,8 @@ pressure may move the height (`baro_measurement_gate`, 1.35 m a reading).
 ## Files
 
 ```
-src/lib.rs               offer(), the kind's name
-src/model.rs             the state, how it moves with an IMU reading, its Jacobians
+src/lib.rs               offer(), the kinds' names
+src/model.rs             the state, how it moves with an IMU reading, its Jacobians; what says where down is
 src/measurements.rs      what a fix, a barometer and a compass should read, their Jacobians
 src/filter.rs            the prediction, the correction, and what it considers: a held reading, the accelerometer's bias
 src/gap.rs               the time between IMU readings, and a filter predicted across it
@@ -653,9 +745,9 @@ src/waiting.rs           what it waits for, said: readings that come late, and s
 src/report.rs            the estimate as a Motion, the status, and the covariance against the truth
 src/starting.rs          what a start gathers, and the filter and barometer's anchor it starts from
 src/settings.rs          the settings every estimator of this filter shares, checked
-src/roscopter.rs         Roscopter: time and order
-src/roscopter/node.rs    the node: ports, and reading the inputs in order
-src/bin/                 the program that offers the kind
+src/roscopter.rs         Roscopter: time and order, for either kind
+src/roscopter/node.rs    the two nodes: ports, and reading the inputs in order
+src/bin/                 the program that offers the kinds
 tests/model.rs           the motion against rigid-body kinematics, and its Jacobians against finite differences
 tests/measurements.rs    each sensor's expectation against its geometry, and its Jacobian against finite differences
 tests/filter.rs          a correction, a prediction and a gap held by hand, refusals, the covariance at two rates
@@ -666,8 +758,9 @@ tests/gap.rs             the IMU's usual interval, and what is a gap
 tests/triad.rs           the start's attitude from two vectors, and its slopes against finite differences
 tests/roscopter/         the estimator flown by a source of readings made as this workspace's
                          sensors make theirs: starting, estimating, consistency, timing, refusing,
-                         waiting
-tests/offer.rs           the node over triq: a status from the first reading, a backlog, refusals, notes, readings lost
+                         waiting; and gps_height, what the second kind does that the first does not
+tests/offer.rs           the node over triq: a status from the first reading, a backlog, refusals, notes, readings lost;
+                         and the second kind in the first's place
 ```
 
 ## What was checked and changed

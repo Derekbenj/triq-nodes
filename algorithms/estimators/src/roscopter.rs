@@ -2,6 +2,11 @@
 //! predicts with each IMU reading and corrects with each fix, pressure and field at the time it
 //! was read.
 //!
+//! It is two kinds of estimator, by what says where down is ([`Down`]). ROScopter's own has its
+//! down from the barometer alone, anchored at the receiver's altitude where it starts. The other
+//! reads the receiver's altitude all the way, and keeps the slow error of each as a state: its
+//! down is the truth as well as the two together know it. Everything else is the same.
+//!
 //! It runs on the IMU. Readings of the other sensors are held until the IMU reading that reaches
 //! their time, and then put in, in time order, each at its own time: the filter predicts to it,
 //! corrects, and goes on to the IMU reading's time. At one time the magnetometer goes first, then
@@ -12,14 +17,16 @@
 //! crosses.
 mod node;
 
-pub use node::{RoscopterNode, RoscopterPorts};
+pub use node::{GpsHeightNode, RoscopterNode, RoscopterPorts};
 
 use crate::corrections::{self, Frame, SensorNoise};
 use crate::filter::Filter;
 use crate::gap::{self, Crossing, Usual};
 use crate::lockout::LockOut;
 use crate::measurements::PressureAnchor;
-use crate::model::{ANGLES, ImuReading, POSITION, Reported, State, VELOCITY, YAW, rotation, wrapped};
+use crate::model::{
+    ANGLES, BAROMETER_ERROR, Down, ImuReading, POSITION, Reported, State, VELOCITY, YAW, rotation, wrapped,
+};
 use crate::readings::{Held, Reading};
 use crate::report;
 use crate::settings::Settings;
@@ -53,6 +60,8 @@ pub struct Answer {
 /// the modules it is made of.
 #[derive(Debug, Clone)]
 pub struct Roscopter {
+    /// What it has its down from.
+    down: Down,
     settings: RoscopterSettings,
     declination: f64,
     /// The earth's field at the origin, as the declination turns it.
@@ -89,9 +98,16 @@ enum Put {
 }
 
 impl Roscopter {
+    /// ROScopter's own: its down is the barometer's account.
     pub fn new(settings: RoscopterSettings) -> Result<Self, String> {
+        Self::with_down(Down::Barometer, settings)
+    }
+
+    /// The estimator that has its down from `down`.
+    pub fn with_down(down: Down, settings: RoscopterSettings) -> Result<Self, String> {
         settings.check()?;
         Ok(Self {
+            down,
             declination: settings.declination()?,
             field: settings.field()?,
             sensors: settings.sensors(),
@@ -122,7 +138,8 @@ impl Roscopter {
     }
 
     /// The filter, once it has found itself. Its covariance is of its error against the
-    /// receiver's and the barometer's own accounts of where the vehicle is.
+    /// receiver's own account of north and east; and of down against the barometer's own account,
+    /// or against the truth where it has its down from the receiver too.
     pub fn filter(&self) -> Option<&Filter> {
         self.located().map(|start| &start.filter)
     }
@@ -133,11 +150,11 @@ impl Roscopter {
     }
 
     /// The covariance of its estimate's error against the truth, once it has found itself: the
-    /// filter's own, and what the receiver's and the barometer's accounts are themselves off by
-    /// at the time it has reached.
+    /// filter's own, and what the accounts it is measured against are themselves off by at the
+    /// time it has reached.
     pub fn covariance(&self) -> Option<Reported> {
         let (start, time) = (self.located()?, self.clock?);
-        Some(self.settings.accounts(&start.anchor).covariance(&start.filter, time))
+        Some(self.settings.accounts_as(self.down, &start.anchor).covariance(&start.filter, time))
     }
 
     fn located(&self) -> Option<&Start> {
@@ -245,7 +262,7 @@ impl Roscopter {
         notes.extend(self.move_to(reached, time, &crossing).err());
         (self.clock, self.last) = (Some(time), Some((reading, crossing.span(time))));
         if let Phase::Starting(starting) = &mut self.phase {
-            match starting.found(time, &self.settings.start(self.declination, self.field)) {
+            match starting.found(time, &self.settings.start_as(self.down, self.declination, self.field)) {
                 Ok(Some(start)) => self.phase = Phase::Located(Box::new(start)),
                 Ok(None) => notes.extend(self.silent.waiting(time, self.settings.lost_after)),
                 Err(why) => notes.push(format!("it cannot find itself yet: {why}")),
@@ -269,8 +286,9 @@ impl Roscopter {
             }
             Phase::Located(start) => start,
         };
+        let process = self.settings.process_as(self.down, start.anchor.slope);
         let mut moved = start.filter.clone();
-        if crossing.advance(&mut moved, *reached, time, &self.settings.process(start.anchor.slope)).is_err() {
+        if crossing.advance(&mut moved, *reached, time, &process).is_err() {
             return Put::Refused;
         }
         let frame = Frame {
@@ -278,6 +296,7 @@ impl Roscopter {
             anchor: &start.anchor,
             declination: self.declination,
             field: &self.field,
+            down: self.down,
         };
         let kind = held.kind();
         if corrections::put_in(&mut moved, held, &frame, &self.sensors).is_ok() {
@@ -286,15 +305,23 @@ impl Roscopter {
             return Put::In;
         }
         let Some(since) = self.lockout.refused(held, self.settings.lost_after) else { return Put::Refused };
-        let taken = match held {
-            Reading::Gnss(fix) => take_fix(&mut moved, fix, &self.settings.origin, &self.sensors),
-            Reading::Magnetometer(field) => {
+        let taken = match (held, self.down) {
+            (Reading::Gnss(fix), Down::Barometer) => take_fix(&mut moved, fix, &self.settings.origin, &self.sensors),
+            (Reading::Gnss(fix), Down::Both) => {
+                take_fix_with_altitude(&mut moved, fix, &self.settings.origin, &self.sensors)
+            }
+            (Reading::Magnetometer(field), _) => {
                 take_heading(&mut moved, field, &self.field, self.declination, &self.sensors)
             }
-            Reading::Barometer(_) => {
+            (Reading::Barometer(_), down) => {
                 let pressures = self.lockout.newest_pressures(self.settings.pressure_readings as usize);
                 let altitude = self.settings.origin.altitude;
-                anchor_again(&mut moved, &mut start.anchor, pressures, time, altitude, &self.sensors)
+                match down {
+                    Down::Barometer => {
+                        anchor_again(&mut moved, &mut start.anchor, pressures, time, altitude, &self.sensors)
+                    }
+                    Down::Both => take_pressures(&mut moved, &start.anchor, pressures, time, altitude, &self.sensors),
+                }
             }
         };
         let Ok(note) = taken else { return Put::Refused };
@@ -307,8 +334,8 @@ impl Roscopter {
     /// prediction the filter cannot make starts the estimator again, and says why.
     fn move_to(&mut self, reached: f64, time: f64, crossing: &Crossing) -> Result<(), String> {
         if let Phase::Located(start) = &mut self.phase
-            && let Err(problem) =
-                crossing.advance(&mut start.filter, reached, time, &self.settings.process(start.anchor.slope))
+            && let process = self.settings.process_as(self.down, start.anchor.slope)
+            && let Err(problem) = crossing.advance(&mut start.filter, reached, time, &process)
         {
             self.start_again();
             return Err(format!("the filter could not go on to {time} s, and starts again: {problem}"));
@@ -337,6 +364,23 @@ fn take_fix(filter: &mut Filter, fix: &Gnss, origin: &Origin, noise: &SensorNois
     let moved_by = (after.fixed_rows::<2>(POSITION) - before.fixed_rows::<2>(POSITION)).norm();
     let sped_by = (world(after) - world(&before)).norm();
     Ok(format!("it takes the fix for where it is and how it moves, {moved_by:.2} m and {sped_by:.2} m/s away"))
+}
+
+/// The same where the receiver's altitude is read too: the fix is taken for how high it is as
+/// well, and the note says how far that moved down.
+fn take_fix_with_altitude(
+    filter: &mut Filter,
+    fix: &Gnss,
+    origin: &Origin,
+    noise: &SensorNoise,
+) -> Result<String, String> {
+    let before = filter.state()[POSITION + 2];
+    let mut taken = filter.clone();
+    let note = take_fix(&mut taken, fix, origin, noise)?;
+    corrections::take_fix_with_altitude(filter, fix, origin, noise)?;
+    let lower = filter.state()[POSITION + 2] - before;
+    let way = if lower > 0.0 { "below" } else { "above" };
+    Ok(format!("{note}, and for how high it is, {:.2} m {way} where it had itself", lower.abs()))
 }
 
 /// The lock-out's way back for fields: take the compass's heading for the yaw, the earth's
@@ -368,4 +412,23 @@ fn anchor_again(
     let changed = anchored.pressure - anchor.pressure;
     *anchor = anchored;
     Ok(format!("the weather has changed: it anchors the barometer again, {changed:.0} Pa from before"))
+}
+
+/// The lock-out's way back for pressures where the barometer's error is a state: take that error
+/// from `pressures`, and say how far it moved.
+fn take_pressures(
+    filter: &mut Filter,
+    anchor: &PressureAnchor,
+    pressures: &[(f64, f64)],
+    time: f64,
+    altitude: f64,
+    noise: &SensorNoise,
+) -> Result<String, String> {
+    let before = filter.state()[BAROMETER_ERROR];
+    corrections::take_pressures(filter, anchor, pressures, time, altitude, noise)?;
+    let moved_by = filter.state()[BAROMETER_ERROR] - before;
+    Ok(format!(
+        "the weather has changed, or its height: it takes what the barometer is off by from its pressures, \
+         {moved_by:.2} m from before"
+    ))
 }

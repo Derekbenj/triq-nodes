@@ -17,8 +17,8 @@ use crate::filter::{Considered, Filter};
 use crate::gap::Usual;
 use crate::measurements::PressureAnchor;
 use crate::model::{
-    ANGLES, BAROMETER_ERROR, Covariance, GYRO_BIAS, ImuReading, PITCH_LIMIT, POSITION, RECEIVER_ERROR, STATES, State,
-    VELOCITY, angles, euler_rates,
+    ANGLES, BAROMETER_ERROR, Covariance, Down, GYRO_BIAS, ImuReading, PITCH_LIMIT, POSITION, RECEIVER_ERROR, STATES,
+    State, VELOCITY, angles, euler_rates,
 };
 use crate::readings::Reading;
 use nalgebra::{Matrix2, Matrix3, Rotation3, SMatrix, SVector, Vector3};
@@ -33,6 +33,8 @@ pub const START_PITCH_MARGIN: f64 = 5.0 * std::f64::consts::PI / 180.0;
 /// What a start needs, and how noisy what it starts from is.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct StartSettings<'a> {
+    /// What the estimator has its down from.
+    pub down: Down,
     pub origin: &'a Origin,
     /// How many pressures it averages, at least.
     pub pressure_readings: u32,
@@ -261,7 +263,7 @@ impl Window {
         let velocity = newest.velocity;
         let along = attitude.transpose() * velocity;
         let late = time - newest.time;
-        let (anchor, down, down_variance) = self.anchor(time, settings)?;
+        let (anchor, down, [from_barometers, from_receivers]) = self.anchor(time, settings)?;
         let state = State::from_iterator(
             [newest.north + velocity.x * late, newest.east + velocity.y * late, down]
                 .into_iter()
@@ -270,12 +272,9 @@ impl Window {
                 .chain([0.0; 3])
                 .chain([0.0; 2]),
         );
-        let errors = Errors { span, imu_span, late, down: down_variance, fields: self.fields.len() };
-        let (mut covariance, by_force) = errors.covariance(&attitude, &along, &body_force, &field, settings);
-        // The two slow errors are not yet used: each starts at nothing, as sure as a filter may be.
-        for slow in [BAROMETER_ERROR, RECEIVER_ERROR] {
-            covariance[(slow, slow)] = 1e-12;
-        }
+        let fields = self.fields.len();
+        let errors = Errors { span, imu_span, late, down: from_barometers, carried: from_receivers, fields };
+        let (covariance, by_force) = errors.covariance(&attitude, &along, &body_force, &field, settings);
         // The accelerometer's bias is in the mean specific force it started from.
         let bias = Considered::new(Matrix3::identity() * settings.accelerometer_bias.powi(2), by_force);
         Ok(Start { filter: Filter::considering(state, covariance, bias)?, anchor })
@@ -334,7 +333,10 @@ impl Window {
     /// pressure's noise and the walk since, which the account has and the start does not, and by
     /// the fitted line's errors carrying it from the pressures to `time`, of the fixes' velocity
     /// noise: σ²/n in c, and σ²/Σ(t − t̄)² in a.
-    fn anchor(&self, time: f64, settings: &StartSettings) -> Result<(PressureAnchor, f64, f64), String> {
+    ///
+    /// The start's down is off from the receiver's account of down at `time` by the fitted line's
+    /// errors carrying the fixes' mean down there, and by the mean of the fixes' own noise.
+    fn anchor(&self, time: f64, settings: &StartSettings) -> Result<(PressureAnchor, f64, [f64; 2]), String> {
         let fixes = self.fixes.len() as f64;
         let fix_time = self.fixes.iter().map(|fix| fix.time).sum::<f64>() / fixes;
         let spread = self.fixes.iter().map(|fix| (fix.time - fix_time).powi(2)).sum::<f64>();
@@ -364,7 +366,10 @@ impl Window {
         let line = (time - pressure_time).powi(2) / fixes
             + (((time - fix_time).powi(2) - pressure_square) / 2.0).powi(2) / spread;
         let walked = (settings.barometer_walk / slope).powi(2) * (time - anchor.time);
-        Ok((anchor, down, mean_pressure + walked + vertical * vertical * line))
+        let carried =
+            (time - fix_time).powi(2) / fixes + (((time - fix_time).powi(2) - spread / fixes) / 2.0).powi(2) / spread;
+        let from_receivers = vertical * vertical * carried + settings.gnss_position.powi(2) / fixes;
+        Ok((anchor, down, [mean_pressure + walked + vertical * vertical * line, from_receivers]))
     }
 }
 
@@ -375,8 +380,9 @@ struct Errors {
     imu_span: f64,
     /// Seconds from the newest fix to the start.
     late: f64,
-    /// The variance of down against the barometer's account, in m².
+    /// The variance of down against the barometer's account, and against the receiver's, in m².
     down: f64,
+    carried: f64,
     /// How many fields the window has.
     fields: usize,
 }
@@ -399,7 +405,11 @@ const MEAN_FIELD: usize = 12;
 const BIAS: usize = 15;
 /// What the gyroscope's white noise turned the readings by, about each axis.
 const TURNING: usize = 18;
-const SOURCES: usize = 21;
+/// The receiver's slow error down, where its altitude is read on; and what the start's down is off
+/// from the receiver's account by.
+const RECEIVER_DOWN: usize = 21;
+const CARRIED: usize = 22;
+const SOURCES: usize = 23;
 
 impl Errors {
     /// The covariance of the start, J·E·Jᵀ, for E the variances of the errors it is made of and J
@@ -450,7 +460,29 @@ impl Errors {
         let mut follows = SMatrix::<f64, STATES, SOURCES>::zeros();
         follows.fixed_view_mut::<2, 2>(POSITION, FIX_POSITION).copy_from(&Matrix2::identity());
         follows.fixed_view_mut::<2, 2>(POSITION, NEWEST_VELOCITY).copy_from(&(Matrix2::identity() * self.late));
-        follows[(POSITION + 2, DOWN)] = 1.0;
+        match settings.down {
+            // Down is the barometer's account, and the two slow errors are not used: each starts at
+            // nothing, as sure as a filter may be.
+            Down::Barometer => {
+                follows[(POSITION + 2, DOWN)] = 1.0;
+                (variances[RECEIVER_DOWN], variances[CARRIED]) = (1e-12, 1e-12);
+                (follows[(BAROMETER_ERROR, RECEIVER_DOWN)], follows[(RECEIVER_ERROR, CARRIED)]) = (1.0, 1.0);
+            }
+            // Down is the truth. The start's down is the receiver's account of it: off by all of
+            // the receiver's slow error, which is taken for nothing, and by what the fixes' own
+            // noise and the line that carries them to the start make of it. The barometer's account
+            // is `down` from the start's down, so its error, taken for nothing too, is off by all
+            // that the start's down is, the other way, and by that.
+            Down::Both => {
+                variances[RECEIVER_DOWN] = settings.gnss_vertical.powi(2);
+                variances[CARRIED] = self.carried;
+                for (state, by) in [(POSITION + 2, 1.0), (BAROMETER_ERROR, -1.0)] {
+                    (follows[(state, RECEIVER_DOWN)], follows[(state, CARRIED)]) = (by, by);
+                }
+                follows[(RECEIVER_ERROR, RECEIVER_DOWN)] = -1.0;
+                follows[(BAROMETER_ERROR, DOWN)] = 1.0;
+            }
+        }
         let mut velocity = along.cross_matrix() * turn;
         let mut by_fix = velocity.fixed_view_mut::<3, 3>(0, NEWEST_VELOCITY);
         by_fix += attitude.transpose();

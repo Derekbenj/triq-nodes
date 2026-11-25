@@ -1,8 +1,8 @@
 //! The extended Kalman filter: the state and its covariance, a prediction with each IMU reading
 //! and a correction with each reading of another sensor.
 use crate::model::{
-    Covariance, ImuReading, InputJacobian, PITCH, PITCH_LIMIT, ROLL, STATES, State, YAW, input_jacobian,
-    rate_of_change, state_jacobian, wrapped,
+    Covariance, ImuReading, InputJacobian, PITCH, PITCH_LIMIT, RECEIVER_ERROR, ROLL, STATES, State, YAW,
+    input_jacobian, rate_of_change, state_jacobian, wrapped,
 };
 use nalgebra::{SMatrix, SVector};
 
@@ -22,6 +22,10 @@ pub struct ProcessNoise {
     pub jerk: f64,
     /// How fast the rates may change, on each axis: (rad/s²)².
     pub angular_acceleration: f64,
+    /// Seconds: how long the receiver's slow error in down takes to forget all but e⁻¹ of itself.
+    /// It wanders about nothing, as a first-order Gauss–Markov error does, where every other state
+    /// keeps what it has. Infinite, it forgets nothing.
+    pub receiver_time_constant: f64,
 }
 
 impl ProcessNoise {
@@ -136,8 +140,12 @@ impl Filter {
         // The Jacobian of Heun's step: with Ã the motion's at the Euler end,
         // I + dt·(A + Ã)/2 + dt²·Ã·A/2.
         let ahead_motion = state_jacobian(&ahead, reading);
-        let transition =
+        let mut transition =
             Covariance::identity() + (motion + ahead_motion) * (dt / 2.0) + ahead_motion * motion * (dt * dt / 2.0);
+        // The receiver's slow error, which no motion moves, keeps e^(−dt/τ) of itself.
+        let kept = (-dt / noise.receiver_time_constant).exp();
+        state[RECEIVER_ERROR] *= kept;
+        transition[(RECEIVER_ERROR, RECEIVER_ERROR)] *= kept;
         let mut covariance =
             transition * self.covariance * transition.transpose() + Covariance::from_diagonal(&noise.states) * dt;
         let mut bias = self.bias.clone();

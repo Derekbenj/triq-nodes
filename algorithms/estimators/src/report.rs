@@ -22,10 +22,9 @@ pub struct Accounts<'a> {
     /// The variance of the receiver's slow error on north, and on east, in m². It is steady: the
     /// same at any time.
     pub horizontal: f64,
-    /// Where the barometer was anchored, and how far its account was from the truth there.
-    pub anchor: &'a PressureAnchor,
-    /// How fast the barometer's bias walks, in Pa per √s.
-    pub walk: f64,
+    /// Where the barometer was anchored, and how fast its bias walks, in Pa per √s, where down is
+    /// the barometer's account. None where down is the truth, with the barometer's error a state.
+    pub barometers: Option<(&'a PressureAnchor, f64)>,
 }
 
 impl Accounts<'_> {
@@ -40,7 +39,9 @@ impl Accounts<'_> {
         let mut covariance = filter.covariance().fixed_view::<VEHICLE, VEHICLE>(0, 0).into_owned();
         covariance[(0, 0)] += self.horizontal;
         covariance[(1, 1)] += self.horizontal;
-        covariance[(2, 2)] += self.anchor.down_variance(self.walk, time);
+        if let Some((anchor, walk)) = self.barometers {
+            covariance[(2, 2)] += anchor.down_variance(walk, time);
+        }
         covariance
     }
 }
