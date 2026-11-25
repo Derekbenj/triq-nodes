@@ -160,8 +160,9 @@ the IMU's readings come without a gap, and has the pressure and the field of tha
 ends with the first fix after it has `pressure_readings` pressures, and the estimator starts at the
 IMU reading that follows that fix. The IMU's readings in it are those after its first fix, each
 the mean of its own interval. Were the windows apart, a sensor that came late would make the means
-tell of different motions: with the pressures from 3 s in a 27° turn, means from the first fix
-started 0.16 rad off in pitch and 3.6 m/s off.
+tell of different motions: in a 27° turn read exactly, with the pressures from 3 s and the IMU's
+mean from the first fix, this estimator started 0.16 rad off in pitch and 0.34 in yaw, claiming
+0.02; with the fields from 2 s, 0.145 rad off in yaw.
 
 - **The attitude** turns two pairs of vectors, each known in the body's axes and in the world's:
   the specific force, the accelerometer's mean over the window in the body and the fixes' change of

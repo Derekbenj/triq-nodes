@@ -266,7 +266,7 @@ fn every_mean_it_starts_from_is_over_one_window_whichever_sensor_comes_late() {
     // first fix after a hundred pressures: the specific force, the fields, the fixes' change of
     // velocity and the pressures are of one window, and it starts with the truth. Had the IMU's
     // mean run from the first fix and the pressures from 3 s, it would start 0.16 rad off in
-    // pitch and 3.6 m/s off.
+    // pitch and 0.34 in yaw.
     for (late, from, found) in [("pressures", 3.0, 4.0), ("fields", 2.0, 3.0)] {
         let mut run = Run::new(
             RoscopterSettings::default(),
