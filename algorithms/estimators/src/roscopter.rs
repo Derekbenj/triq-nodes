@@ -24,6 +24,7 @@ use crate::readings::{Held, Reading};
 use crate::report;
 use crate::settings::Settings;
 use crate::starting::{Start, Starting};
+use crate::waiting::{Late, Silent};
 use nalgebra::Vector3;
 use triq_message_types::{Barometer, EstimatorStatus, Gnss, Imu, Magnetometer, Motion, fixes};
 
@@ -41,7 +42,9 @@ pub struct Answer {
     /// How the vehicle moves, once it has found itself.
     pub estimate: Option<Motion>,
     /// What it did, or could not do, that whoever runs it should hear of: that it started again,
-    /// and why; that it took a fix or a heading as the truth; or why it cannot find itself.
+    /// and why; that it took a fix or a heading as the truth, or anchored its barometer again; that
+    /// a sensor's readings all come too late to be put in; or why it cannot find itself, and what
+    /// it waits for.
     pub notes: Vec<String>,
 }
 
@@ -64,6 +67,9 @@ pub struct Roscopter {
     phase: Phase,
     held: Held,
     lockout: LockOut,
+    late: Late,
+    /// What it has heard while it cannot find itself.
+    silent: Silent,
 }
 
 #[derive(Debug, Clone)]
@@ -95,6 +101,8 @@ impl Roscopter {
             phase: Phase::Starting(Box::default()),
             held: Held::default(),
             lockout: LockOut::default(),
+            late: Late::default(),
+            silent: Silent::default(),
         })
     }
 
@@ -167,6 +175,7 @@ impl Roscopter {
     fn start_again(&mut self) {
         self.phase = Phase::Starting(Box::default());
         self.lockout = LockOut::default();
+        self.silent = Silent::default();
     }
 
     /// Take an IMU reading: put in every reading held up to its time, and move on to it. Its
@@ -218,6 +227,14 @@ impl Roscopter {
             self.usual.add(interval);
         }
         for held in self.held.reached(time) {
+            let kind = held.kind();
+            self.silent.heard(kind, held.time());
+            if held.time() < reached {
+                self.held.refused.one(kind);
+                notes.extend(self.late.late(kind, held.time(), self.settings.lost_after));
+                continue;
+            }
+            self.late.in_time(kind);
             match self.put_in(&held, &mut reached, &crossing) {
                 Put::In => {}
                 Put::Refused => self.held.refused.one(held.kind()),
@@ -229,26 +246,22 @@ impl Roscopter {
         if let Phase::Starting(starting) = &mut self.phase {
             match starting.found(time, &self.settings.start(self.declination, self.field)) {
                 Ok(Some(start)) => self.phase = Phase::Located(Box::new(start)),
-                Ok(None) => {}
+                Ok(None) => notes.extend(self.silent.waiting(time, self.settings.lost_after)),
                 Err(why) => notes.push(format!("it cannot find itself yet: {why}")),
             }
         }
         Ok(Some(self.answer(imu, notes)))
     }
 
-    /// Put in a held reading at its time, from the time `reached`: while starting, into what the
-    /// start gathers; once located, as a correction, with the filter predicted to the reading's
-    /// time, which it then has reached.
+    /// Put in a held reading at its time, no older than the time `reached`: while starting, into
+    /// what the start gathers; once located, as a correction, with the filter predicted to the
+    /// reading's time, which it then has reached.
     ///
-    /// A reading older than the time reached cannot be put in where it belongs, and is refused. A
-    /// refused reading leaves the filter as it was: the prediction to its time is kept only with
+    /// A refused reading leaves the filter as it was: the prediction to its time is kept only with
     /// its correction. When every reading of a kind has been refused for `lost_after`, the
     /// lock-out's way back is taken (see [`lockout`](crate::lockout)), and the note says so.
     fn put_in(&mut self, held: &Reading, reached: &mut f64, crossing: &Crossing) -> Put {
         let time = held.time();
-        if time < *reached {
-            return Put::Refused;
-        }
         let start = match &mut self.phase {
             Phase::Starting(starting) => {
                 return if starting.take(held, &self.settings.origin).is_ok() { Put::In } else { Put::Refused };

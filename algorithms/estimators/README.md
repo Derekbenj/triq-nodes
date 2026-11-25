@@ -79,6 +79,15 @@ the mean of its mounts since its reading before (`algorithms/sensors/src/imu.rs`
   counted and nothing held.
 - **A reading of the same time as the last of its kind** is passed over. A fix whose `fix` is not
   `fixes::FULL` is passed over, as ROScopter passes it over.
+- **A reading that comes late**, after the IMU reading after its time has been stepped to, is older
+  than the time the estimator has reached, and is refused. A fix 2.5 ms late at 400 Hz comes with
+  the IMU reading after its time, before that is stepped to, and is put in at its own time; one
+  3 ms late, as the sensors crate's receiver gives it with a `latency` of 3 ms, is refused. When
+  every reading of a kind has come so for `lost_after`, it says so once, and what would mend it,
+  and again if they come in time and then late again (`waiting.rs`). It gathers nothing late to
+  start from: started on late fixes, it would refuse every one after.
+- **While it cannot find itself** it names, once, a sensor none of whose readings has come for
+  `lost_after`: without its magnetometer it never finds itself, and says why.
 
 ### The gap
 
@@ -463,8 +472,11 @@ pressure may move the height (`baro_measurement_gate`, 1.35 m a reading).
   The IMU sensor's `reading` output keeps 256 for each input (`algorithms/sensors/src/imu/node.rs`),
   0.64 s at 400 Hz, so a node held up longer than that by a busy machine loses IMU readings, and
   crosses them as a gap, or starts again past the longest.
-- **A late receiver is refused.** A fix whose time is before the last IMU reading stepped to is
-  refused, so a receiver whose fixes come one IMU interval after their time has them all refused.
+- **A late receiver cannot be used.** A reading is put in only if it comes before the IMU reading
+  after its time is stepped to: a receiver whose fixes come more than one IMU interval after their
+  time, as one with a `latency` of 3 ms does at 400 Hz, has every fix refused, and the estimator
+  says so after `lost_after`. Putting late readings in where they belong needs a history of the
+  states to go back to, which another estimator is to have.
 - **The magnetometer's error is taken for white noise**, of the deviation it amounts to at 50 Hz
   (see Settings): at another rate, `magnetometer_noise` is σ·√(2τ·f) at that one.
 - **No accelerometer bias.** Twelve states have none. This workspace's accelerometer is calibrated
@@ -490,6 +502,7 @@ src/gap.rs               the time between IMU readings, and a filter predicted a
 src/corrections.rs       each sensor's correction, from its message, and taking a fix or a heading for the truth
 src/readings.rs          the readings held in time order until the IMU reaches them, and those refused
 src/lockout.rs           the lock-out, and the way back from it
+src/waiting.rs           what it waits for, said: readings that come late, and sensors that have not come
 src/report.rs            the estimate as a Motion, the status, and the covariance against the truth
 src/starting.rs          what a start gathers, and the filter and barometer's anchor it starts from
 src/settings.rs          the settings every estimator of this filter shares, checked
@@ -504,7 +517,8 @@ tests/readings.rs        the readings held, in order, and those refused
 tests/gap.rs             the IMU's usual interval, and what is a gap
 tests/triad.rs           the start's attitude from two vectors, and its slopes against finite differences
 tests/roscopter/         the estimator flown by a source of readings made as this workspace's
-                         sensors make theirs: starting, estimating, consistency, timing, refusing
+                         sensors make theirs: starting, estimating, consistency, timing, refusing,
+                         waiting
 tests/offer.rs           the node over triq: a status from the first reading, a backlog, refusals, notes
 ```
 
