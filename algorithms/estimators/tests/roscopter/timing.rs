@@ -145,11 +145,13 @@ fn time_going_back_starts_it_again_as_a_new_estimator() {
 
 #[test]
 fn a_gap_up_to_the_longest_is_predicted_through_and_a_longer_one_starts_it_again() {
-    // A gap of the longest, 0.2 s, without IMU readings or anything else, and it goes on at once:
-    // the difference of two times that are each a number of 1/400 s is 0.2 but for rounding, and
-    // rounding is no gap. Then one of 0.2025 s, and it starts again, says why, and finds itself
-    // again once it has a hundred pressures from then, which at 100 Hz take 0.99 s.
+    // A gap of the longest, from the reading of 3 s to the reading of 3.2 s, without IMU readings or
+    // anything else, and it goes on at once: 3.2 − 3.0 is 0.20000000000000018 in floating point,
+    // the longest but for rounding, and rounding is no gap. Then one of 0.2025 s, and it starts
+    // again, says why, and finds itself again once it has a hundred pressures from then, which at
+    // 100 Hz take 0.99 s.
     let mut run = found();
+    run.step();
     run.tick += 79;
     let answer = run.step();
     assert!(answer.estimate.is_some() && answer.notes.is_empty(), "{:?}", answer.notes);
