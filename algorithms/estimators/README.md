@@ -69,7 +69,7 @@ the mean of its mounts since its reading before (`algorithms/sensors/src/imu.rs`
 - **One reading lost** among intervals that are all the usual one leaves twice the usual interval,
   which is not a gap: the reading after it, the mean over its own interval, stands for both. What
   that misses is what the specific force changes by over an interval, of the order of the jerk times
-  the interval squared, 20 m/s³ × (2.5 ms)² = 1.3e-4 m/s of velocity, and the reading's white noise
+  the interval squared, 6 m/s³ × (2.5 ms)² = 3.8e-5 m/s of velocity, and the reading's white noise
   is counted for one interval where it moves the state for two. A node that falls behind does not
   lose readings one at a time: the IMU sensor keeps 256 for each input, 0.64 s at 400 Hz, and a node
   held up longer loses hundreds at once, a gap past the longest.
@@ -625,7 +625,7 @@ pressure may move the height (`baro_measurement_gate`, 1.35 m a reading).
 src/lib.rs               offer(), the kind's name
 src/model.rs             the state, how it moves with an IMU reading, its Jacobians
 src/measurements.rs      what a fix, a barometer and a compass should read, their Jacobians
-src/filter.rs            the prediction, the correction, and a reading held across a gap
+src/filter.rs            the prediction, the correction, and what it considers: a held reading, the accelerometer's bias
 src/gap.rs               the time between IMU readings, and a filter predicted across it
 src/corrections.rs       each sensor's correction, from its message, and taking a fix or a heading for the truth
 src/readings.rs          the readings held in time order until the IMU reaches them, and those refused
@@ -642,12 +642,13 @@ tests/measurements.rs    each sensor's expectation against its geometry, and its
 tests/filter.rs          a correction, a prediction and a gap held by hand, refusals, the covariance at two rates
 tests/corrections.rs     each correction, and each way back, by hand
 tests/readings.rs        the readings held, in order, and those refused
+tests/lockout.rs         the lock-out's clocks, and the pressures it anchors again at
 tests/gap.rs             the IMU's usual interval, and what is a gap
 tests/triad.rs           the start's attitude from two vectors, and its slopes against finite differences
 tests/roscopter/         the estimator flown by a source of readings made as this workspace's
                          sensors make theirs: starting, estimating, consistency, timing, refusing,
                          waiting
-tests/offer.rs           the node over triq: a status from the first reading, a backlog, refusals, notes
+tests/offer.rs           the node over triq: a status from the first reading, a backlog, refusals, notes, readings lost
 ```
 
 ## What was checked and changed
