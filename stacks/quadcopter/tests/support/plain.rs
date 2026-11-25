@@ -8,7 +8,7 @@
 //! `quadcopter_truth` wires them, and the wrench the cascade sends for it drives the body over
 //! the next step, as a body of the world acts on what it heard last.
 use glam::{DMat3, DQuat, DVec3, EulerRot};
-use triq_algorithm_controllers::{Cascade, Follower};
+use triq_algorithm_controllers::{Cascade, Follower, Following, Follows};
 use triq_algorithm_path_managers::{Action, Route, RouteSettings};
 use triq_algorithm_path_planners::{Plan, PlannerSettings, WaypointSettings};
 use triq_message_types::{self as wire, ControlCommand, Navigation, Trajectory};
@@ -76,7 +76,7 @@ pub struct Flight {
     pub moments: Vec<Moment>,
     /// The time and the speed of each touchdown, in metres a second.
     pub touchdowns: Vec<(f64, f64)>,
-    /// What any node refused, as it would report it.
+    /// What any node refused or said of itself, as it would report it as its error.
     pub refused: Vec<String>,
 }
 
@@ -232,14 +232,13 @@ impl Body {
     }
 }
 
-/// The planner, the manager, the follower and the cascade.
+/// The planner, the manager, the follower and the cascade, the last two as their nodes follow
+/// what they are told.
 struct Stack {
     planner: Plan,
     route: Route,
-    follower: Follower,
-    trajectory: Following<Trajectory>,
-    cascade: Cascade,
-    command: Following<ControlCommand>,
+    follower: Following<Follower>,
+    cascade: Following<Cascade>,
     delivery: Delivery,
     /// What the manager and the follower sent for the last estimate, which over triq the nodes
     /// after them hear only once they have answered the next.
@@ -249,14 +248,18 @@ struct Stack {
 
 impl Stack {
     fn new(quadcopter: &Quadcopter, delivery: Delivery, fault: Option<Fault>) -> Self {
-        let (follower, cascade) = (quadcopter.follower.clone(), quadcopter.cascade.clone());
+        let (follower, cascade) = (&quadcopter.follower, &quadcopter.cascade);
         Self {
             planner: Plan::new(&quadcopter.planner).expect("the group's planner settings are a plan"),
             route: Route::new(quadcopter.manager).expect("the group's manager settings are a route"),
-            trajectory: Following::new(follower.timeout),
-            follower: Follower::new(follower).expect("the group's follower settings are a follower"),
-            command: Following::new(cascade.timeout),
-            cascade: Cascade::new(cascade).expect("the group's cascade settings are a cascade"),
+            follower: Following::new(
+                Follower::new(follower.clone()).expect("the group's follower settings are a follower"),
+                follower.timeout,
+            ),
+            cascade: Following::new(
+                Cascade::new(cascade.clone()).expect("the group's cascade settings are a cascade"),
+                cascade.timeout,
+            ),
             delivery,
             sent: (None, None),
             fault,
@@ -297,29 +300,15 @@ impl Stack {
         let heard =
             if self.delivery.nodes_a_step_late { std::mem::replace(&mut self.sent.0, trajectory) } else { trajectory };
         if let Some(heard) = heard {
-            self.trajectory.hear(self.fault.map_or(heard, |fault| fault.on_trajectory(heard)));
+            self.follower.hear(self.fault.map_or(heard, |fault| fault.on_trajectory(heard)));
         }
-        let follower = &mut self.follower;
-        let command = self.trajectory.answer(estimate.time, follower, Follower::reset, |follower, dt, trajectory| {
-            follower.step(estimate, &trajectory, dt)
-        });
-        let command = command.unwrap_or_else(|problem| {
-            refused.push(format!("follower: {problem}"));
-            None
-        });
+        let command = answered("follower", &mut self.follower, estimate, refused);
         let heard =
             if self.delivery.nodes_a_step_late { std::mem::replace(&mut self.sent.1, command) } else { command };
         if let Some(heard) = heard {
-            self.command.hear(heard);
+            self.cascade.hear(heard);
         }
-        let cascade = &mut self.cascade;
-        let wrench = self.command.answer(estimate.time, cascade, Cascade::reset, |cascade, dt, command| {
-            cascade.step(estimate, &command, dt)
-        });
-        let wrench = wrench.unwrap_or_else(|problem| {
-            refused.push(format!("cascade: {problem}"));
-            None
-        });
+        let wrench = answered("cascade", &mut self.cascade, estimate, refused);
         let wrench = wrench.map(|wrench| self.fault.map_or(wrench, |fault| fault.on_wrench(wrench)));
         Moment { time, body, trajectory, navigation, command, wrench, rotors: Vec::new() }
     }
@@ -346,59 +335,18 @@ impl Fault {
     }
 }
 
-/// What the follower's and the cascade's nodes do with the times of the estimates they hear, as
-/// `triq-algorithm-controllers`' `following.rs` does it, which that crate keeps to itself. Each
-/// answers an estimate with `dt` from the last it answered, following the newest of what it was
-/// told until that is `timeout` seconds old in the estimates' time, counted from the first
-/// estimate after it came; 0 follows it until something newer comes. The first estimate, one
-/// after a gap of more than 0.1 s or going back, and one with nothing to follow start its loops
-/// again and are not answered; one of the same time as the last is passed over.
-struct Following<T> {
-    timeout: f64,
-    /// The newest it was told, and the time of the first estimate after it came.
-    told: Option<(T, Option<f64>)>,
-    /// The time of the estimate it last answered, or started again at.
-    last: Option<f64>,
-}
-
-impl<T: Copy> Following<T> {
-    fn new(timeout: f64) -> Self {
-        Self { timeout, told: None, last: None }
-    }
-
-    fn hear(&mut self, told: T) {
-        self.told = Some((told, None));
-    }
-
-    fn answer<A, O>(
-        &mut self,
-        time: f64,
-        loops: &mut A,
-        reset: impl FnOnce(&mut A),
-        step: impl FnOnce(&mut A, f64, T) -> Result<O, String>,
-    ) -> Result<Option<O>, String> {
-        if self.last == Some(time) {
-            return Ok(None);
-        }
-        let dt = self.last.map(|last| time - last).filter(|dt| *dt > 0.0 && *dt <= 0.1);
-        let fresh = self.told.as_mut().and_then(|(told, since)| {
-            let age = time - *since.get_or_insert(time);
-            (self.timeout == 0.0 || (0.0..=self.timeout).contains(&age)).then_some(*told)
-        });
-        if fresh.is_none() {
-            self.told = None;
-        }
-        match (dt, fresh) {
-            (Some(dt), Some(told)) => {
-                let answer = step(loops, dt, told)?;
-                self.last = Some(time);
-                Ok(Some(answer))
-            }
-            _ => {
-                reset(loops);
-                self.last = Some(time);
-                Ok(None)
-            }
-        }
-    }
+/// What the node `name` answers `estimate` with, as it does: what it says of itself, that what
+/// it follows stopped coming, and why it refused the estimate, it reports as its error.
+fn answered<A: Follows>(
+    name: &str,
+    following: &mut Following<A>,
+    estimate: &wire::Motion,
+    said: &mut Vec<String>,
+) -> Option<A::Answer> {
+    let answer = following.answer(estimate);
+    said.extend(following.take_news().map(|news| format!("{name}: {news}")));
+    answer.unwrap_or_else(|problem| {
+        said.push(format!("{name}: {problem}"));
+        None
+    })
 }

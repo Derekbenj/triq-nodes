@@ -169,9 +169,10 @@ takes about (34.3 − 21.1) N times 0.37 m, 4.9 N m, and no flight here asks for
   default `ground` takes as a vehicle read 0.1 m high: it lands 1.31 to 1.96 s after touching down.
   A `ground` of -0.1 would land it sooner, but would be undone by the first `{"action": ...}` a
   person sets, as settings are replaced whole. It stands.
-- `triq-algorithm-controllers` keeps the rule its nodes follow for time and timeouts
-  (`following.rs`) to itself, so the plain flights say it again (`tests/support/plain.rs`,
-  `Following`): if the crate's rule changes, this copy will not. It stands.
+- `triq-algorithm-controllers` kept the rule its nodes follow for time and timeouts
+  (`following.rs`) to itself, so the plain flights said it again. Resolved: the crate offers it,
+  `Following`, and the plain flights follow through it, as the nodes do; every flight flew the
+  same to the last digit printed.
 - `Physics::run`, woken late, steps without waiting until it has caught up, and the stacks do not
   answer between those steps: the body flies them on the wrench it heard last. On a quiet machine
   the stacks answer within the step; on a busy one they and the world are late together (below,
@@ -245,7 +246,7 @@ rotors (above, being mended).
 with no runtime and no clock: the reference multirotor of `triq-models`, `multirotor::step` on
 `rigid::step`, and the planner's `Plan`, the manager's `Route`, the `Follower` and the `Cascade`,
 each with what `Quadcopter::default()` gives it, stepped together at 400 Hz. Every node hears the
-body's motion as its estimate, the follower and the cascade with their nodes' rule for time, the
+body's motion as its estimate, the follower and the cascade through `Following`, as their nodes, the
 planner sends its mission once a second, and a person's commands are given as `triq set` gives
 them, the rest of the settings their defaults. `rigid.rs` has no ground, so the loop has one: after
 a step, a body whose box would reach below down 0 is put on the ground as rapier's stiff contact
