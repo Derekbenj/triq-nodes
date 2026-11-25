@@ -81,6 +81,22 @@ Landing below).
   that height or above flies at once. So does every setting off again, told to fly from a hold, a
   return or a landing, and a new mission heard in flight. No estimate within some distance of the
   ground decides it: from 0.19 m and from 0.21 m up alike, it climbs to 2 m.
+- **A takeoff from where the vehicle stands is over where the estimate has it, and no lower.** An
+  estimate wanders while its vehicle stands, a tenth of a metre in a second by a barometer's walk,
+  and a takeoff's leg starts more gently than that: 2 m at 0.5 m/s is 5 cm up after a second, and
+  13 m, as a vehicle that flies on a receiver's altitude is given, 1 cm. Measured from where the
+  estimate was when it began, the takeoff is then under its vehicle, which is asked for less than
+  its weight and stands until the leg has come past, with its loops learning an error the ground
+  holds it to: flown on its own estimate it stood up to 13 s, and once lifted off sideways at
+  0.5 m/s. So while the vehicle has not moved, slower than `settle_speed`, the takeoff it woke to is
+  moved to where the estimate has it now: over it, and raised to it wherever the leg is lower, so
+  that it is asked to rise as the leg rises, from where it is. What the takeoff is moved by is
+  less as its leg goes on and nothing where it ends, and once the vehicle moves it is what it was
+  then: the takeoff ends where its leg does. It is only ever raised, and by no more than the
+  estimate is above the leg, so a vehicle that follows what it is sent exactly, or never moves at
+  all, is sent the leg as it was planned (`tests/takeoff.rs`). This is the one place where what it
+  sends follows the estimate. A takeoff from a hold in the air, or one begun by a vehicle that
+  already moves, is as it is planned.
 - **A waypoint.** The leg to it flies no faster than its `speed` or the limits' `max_speed`,
   whichever is less, and turns to its `yaw` the short way as it goes (`FLYING`). It holds there
   for `hold_seconds` (`HOLDING`), or until told `go_on` if `hold_forever`. After the last, a
@@ -363,7 +379,8 @@ and through each rule above; `tests/actions.rs` tells each action from each phas
 `tests/handovers.rs` flies a mission told a new mission and every action, in mid-leg and in
 mid-brake, with every profile, and checks that nothing it sends moves further between two
 estimates a millisecond apart than its limits allow; `tests/ground.rs` takes off and lands a
-vehicle whose estimate of its height is biased or noisy; `tests/heights.rs` holds it no lower than
+vehicle whose estimate of its height is biased or noisy; `tests/takeoff.rs` takes off a vehicle
+whose estimate wanders while it stands; `tests/heights.rs` holds it no lower than
 `min_height`; `tests/settings_in_flight.rs` tells it new
 settings in mid-leg and mid-brake, and a random walk of settings, actions and missions in which
 nothing passes the larger of two sets of limits; `tests/offer.rs` does it over triq.
