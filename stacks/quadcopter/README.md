@@ -28,6 +28,7 @@ alpha.planner ─mission─▶ alpha.manager ─trajectory─▶ alpha.follower 
 cargo run --release -p triq-stack-quadcopter [runtime name]     # runtime "quadcopter" by default
 cargo test -p triq-stack-quadcopter
 cargo run --release -p triq-stack-quadcopter --example cost      # what quadcopters cost, below
+cargo run -p triq-stack-quadcopter --example watch               # a line of text a second for each quadcopter, below
 ```
 
 In a program of your own, `runtime(name)` makes a runtime with the pool the stacks run in, and
@@ -78,6 +79,29 @@ Stop the program with `triq shutdown`. Ctrl-C stops it too, but leaves its files
 
 The manager's other actions are `"hold"`, `"go_on"` and `"return"`, as
 `algorithms/path-managers`' README says.
+
+**Watching one without a window.** `cargo run -p triq-stack-quadcopter --example watch` is a
+runtime of its own, `watch`, that prints a line a second for each quadcopter connected to it:
+where it truly is, what its manager is doing, the thrust asked of its rotors or that they have
+stopped, and where it takes itself to be.
+
+```sh
+triq connect quadcopter/alpha.body/state watch/watch/state
+triq connect quadcopter/alpha.manager/navigation watch/watch/navigation
+triq connect quadcopter/alpha.cascade/wrench watch/watch/wrench
+triq connect quadcopter/alpha.estimator/estimate watch/watch/estimate
+```
+
+```
+alpha  100.6 s  north 11.12 east 10.44 up 12.10  holding, waypoint 1  thrust 34.9 N  | by its estimate north 9.96 east 10.02 up 11.82
+alpha  173.1 s  north  9.79 east 10.12 up  0.10  landed, waypoint -1  no wrench since 166.3 s: rotors stopped  | by its estimate north 10.23 east 10.22 up -0.38
+```
+
+Those two lines are from one of each kind flown so by hand: alpha, on its estimate, took off,
+flew both waypoints above, a metre from them by its receiver's error, was told to land at
+107.6 s, was on the ground 59 s later and had landed 2 s after that; bravo, on its body's state,
+held each waypoint within 2 cm, and had landed 13 s after it was told to. Every node of both was
+running at the end with nothing to report, and none had lost a message from another.
 
 **Changing a setting.** `triq change <runtime>/<node> '<json>'` changes the settings it names and
 leaves the rest, as every command here does. `triq set` gives a node all of its settings, and
