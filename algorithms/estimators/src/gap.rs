@@ -1,12 +1,17 @@
 //! The time from one IMU reading to the next, and a filter predicted across it.
 //!
 //! An IMU reading is the mean of what the IMU felt over the time since the reading before it, and
-//! stands for the IMU's usual interval: the shortest it has had. Past that the time is a gap, of
-//! readings that were never sent: the reading before it is held across the gap in their place, as
-//! [`Filter::hold`] says, and the reading itself covers its own usual interval at the gap's end.
-//! Every prediction is made in steps no longer than the usual interval.
+//! is taken for that, whatever the interval, unless readings were lost: a gap, an interval of more
+//! than twice the usual one, is of readings that were never sent. The reading before it is held
+//! across the gap in their place, as [`Filter::hold`] says, and the reading itself covers the
+//! usual interval at the gap's end. Every prediction is made in steps no longer than the usual
+//! interval.
 use crate::filter::{Filter, ProcessNoise};
 use crate::model::ImuReading;
+use std::collections::VecDeque;
+
+/// How many of the IMU's last intervals the usual one is the middle of.
+const INTERVALS: usize = 9;
 
 /// How far past an interval a time may be and be that interval still, as a fraction of it: the
 /// rounding of times that are a number of steps of a world is far less, and a reading lost is a
@@ -16,6 +21,42 @@ const SLACK: f64 = 1e-6;
 /// Whether `seconds` is more than `limit`, past what rounding makes of times.
 pub fn longer(seconds: f64, limit: f64) -> bool {
     seconds > limit * (1.0 + SLACK)
+}
+
+/// The IMU's usual interval: the middle one of its last nine intervals between readings, or of
+/// fewer while it has had fewer, and of an even number the shorter of the two in the middle. One
+/// odd interval, a reading lost or one that came a moment after the last, does not move it; an
+/// IMU whose rate does not divide the world's, and whose intervals are uneven, has its middle one;
+/// and an IMU that comes to read at another rate has that rate's within five readings.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Usual {
+    /// The oldest first.
+    intervals: VecDeque<f64>,
+}
+
+impl Usual {
+    /// Count the interval of `seconds` before a reading taken.
+    pub fn add(&mut self, seconds: f64) {
+        if self.intervals.len() == INTERVALS {
+            self.intervals.pop_front();
+        }
+        self.intervals.push_back(seconds);
+    }
+
+    /// The usual interval, in seconds, once there has been one.
+    pub fn interval(&self) -> Option<f64> {
+        let mut sorted: Vec<f64> = self.intervals.iter().copied().collect();
+        sorted.sort_by(f64::total_cmp);
+        sorted.get(sorted.len().checked_sub(1)? / 2).copied()
+    }
+
+    /// Whether `seconds` between two readings is a gap: more than twice the usual interval, past
+    /// what rounding makes of times. Twice, because an IMU whose rate does not divide the world's
+    /// reads up to twice its shortest interval apart: 300 Hz on a world of 400 Hz reads 2.5 ms and
+    /// 5 ms apart. Nothing is a gap before there is a usual interval.
+    pub fn gap(&self, seconds: f64) -> bool {
+        self.interval().is_some_and(|usual| longer(seconds, 2.0 * usual))
+    }
 }
 
 /// How to cross from the time a filter has reached to an IMU reading: across a gap with the
@@ -34,13 +75,14 @@ pub struct Crossing {
 
 impl Crossing {
     /// From `clock`, the time of the reading `before` (or of a correction made since), to the IMU
-    /// reading `reading` of `time`, with the IMU's usual interval.
-    pub fn new(clock: f64, before: Option<ImuReading>, usual: Option<f64>, time: f64, reading: ImuReading) -> Self {
-        let gap_ends = match (before, usual) {
-            (Some(_), Some(usual)) if longer(time - clock, usual) => time - usual,
+    /// reading `reading` of `time`, with the IMU's usual interval before it. A reading after a gap
+    /// stands for the usual interval at the gap's end, and any other for its whole interval.
+    pub fn new(clock: f64, before: Option<ImuReading>, usual: &Usual, time: f64, reading: ImuReading) -> Self {
+        let gap_ends = match (before, usual.interval()) {
+            (Some(_), Some(interval)) if usual.gap(time - clock) => time - interval,
             _ => clock,
         };
-        Self { gap_ends, before: before.unwrap_or(reading), reading, usual }
+        Self { gap_ends, before: before.unwrap_or(reading), reading, usual: usual.interval() }
     }
 
     /// Predict `filter` from `from` to `to`, within this crossing: across what lies in the gap

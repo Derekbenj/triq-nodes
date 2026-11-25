@@ -14,7 +14,7 @@
 //! the vehicle is not turning. Its covariance is what the noise of every reading it was made
 //! from, and the bias, make of it.
 use crate::filter::Filter;
-use crate::gap;
+use crate::gap::Usual;
 use crate::measurements::PressureAnchor;
 use crate::model::{ANGLES, Covariance, GYRO_BIAS, ImuReading, POSITION, State, VELOCITY, angles, euler_rates};
 use crate::readings::Reading;
@@ -101,14 +101,14 @@ struct Window {
 }
 
 impl Starting {
-    /// Hear an IMU reading of `time`, for the IMU's `usual` interval. A gap since the one before
-    /// ends the window: its means would miss what the gap held, and they begin again at the next
-    /// fix after the reading, which covers its usual interval alone.
-    pub fn imu(&mut self, time: f64, reading: &ImuReading, usual: Option<f64>) {
-        if let (Some(last), Some(usual)) = (self.last_imu, usual)
-            && gap::longer(time - last, usual)
+    /// Hear an IMU reading of `time`, with the IMU's `usual` interval before it. A gap since the
+    /// one before ends the window: its means would miss what the gap held, and they begin again at
+    /// the next fix after the reading, which covers the usual interval alone.
+    pub fn imu(&mut self, time: f64, reading: &ImuReading, usual: &Usual) {
+        if let (Some(last), Some(interval)) = (self.last_imu, usual.interval())
+            && usual.gap(time - last)
         {
-            (self.window, self.unbroken) = (None, Some(time - usual));
+            (self.window, self.unbroken) = (None, Some(time - interval));
         }
         self.last_imu = Some(time);
         self.unbroken.get_or_insert(time);

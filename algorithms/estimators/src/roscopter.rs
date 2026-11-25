@@ -7,15 +7,16 @@
 //! corrects, and goes on to the IMU reading's time. At one time the magnetometer goes first, then
 //! the barometer, then the fix, as ROScopter has them.
 //!
-//! An IMU reading stands for the IMU's usual interval before it, the shortest it has had. Past
-//! that the time is a gap, of readings that were never sent, which [`gap`](crate::gap) crosses.
+//! An IMU reading is the mean over the time since the one before it. An interval of more than
+//! twice the IMU's usual one is a gap, of readings that were never sent, which [`gap`](crate::gap)
+//! crosses.
 mod node;
 
 pub use node::{RoscopterNode, RoscopterPorts};
 
 use crate::corrections::{self, Frame, SensorNoise};
 use crate::filter::Filter;
-use crate::gap::{self, Crossing};
+use crate::gap::{self, Crossing, Usual};
 use crate::lockout::LockOut;
 use crate::measurements::PressureAnchor;
 use crate::model::{ANGLES, Covariance, ImuReading, POSITION, State, VELOCITY, YAW, rotation, wrapped};
@@ -58,8 +59,8 @@ pub struct Roscopter {
     clock: Option<f64>,
     /// The last IMU reading, held across a gap.
     last: Option<ImuReading>,
-    /// The IMU's usual interval: the shortest it has had, in seconds.
-    usual: Option<f64>,
+    /// The IMU's usual interval.
+    usual: Usual,
     phase: Phase,
     held: Held,
     lockout: LockOut,
@@ -90,7 +91,7 @@ impl Roscopter {
             settings,
             clock: None,
             last: None,
-            usual: None,
+            usual: Usual::default(),
             phase: Phase::Starting(Box::default()),
             held: Held::default(),
             lockout: LockOut::default(),
@@ -187,6 +188,7 @@ impl Roscopter {
         let reading =
             ImuReading { specific_force: Vector3::from(imu.acceleration), rates: Vector3::from(imu.angular_rate) };
         let mut notes = Vec::new();
+        let mut interval = None;
         // The time reached before this reading, and from which it is crossed.
         let mut reached = match self.clock {
             Some(clock) if time < clock => {
@@ -203,15 +205,18 @@ impl Roscopter {
                 time
             }
             Some(clock) => {
-                self.usual = Some(self.usual.map_or(time - clock, |usual| usual.min(time - clock)));
+                interval = Some(time - clock);
                 clock
             }
             None => time,
         };
         if let Phase::Starting(starting) = &mut self.phase {
-            starting.imu(time, &reading, self.usual);
+            starting.imu(time, &reading, &self.usual);
         }
-        let crossing = Crossing::new(reached, self.last, self.usual, time, reading);
+        let crossing = Crossing::new(reached, self.last, &self.usual, time, reading);
+        if let Some(interval) = interval {
+            self.usual.add(interval);
+        }
         for held in self.held.reached(time) {
             match self.put_in(&held, &mut reached, &crossing) {
                 Put::In => {}

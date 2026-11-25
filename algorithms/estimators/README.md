@@ -42,18 +42,34 @@ magnetometer goes first, then the barometer, then the fix, as ROScopter has them
 An IMU reading is, as `Imu` says, the mean of what the IMU felt and of how fast it turned over the
 time since the reading before, along the axes it had through that time; a body's `Motion` says the
 same of its specific force and rates over the world's step. The estimator is fed means, and takes
-each reading for its interval, the IMU's usual one: the shortest it has had. Each step of the state
+each reading for the mean over the whole time since the one before, whatever that is, unless
+readings were lost in it. Each step of the state
 is Heun's, second order in the step for a reading that is its interval's mean; see The step,
 below. triq's rapier world gives a body's specific force so, the step's change of velocity along
 the axes it had half way through the step (`physics/rapier/src/world.rs`), and the IMU sensor reads
 the mean of its mounts since its reading before (`algorithms/sensors/src/imu.rs`).
 
-- **A gap**, more than the usual interval since the last IMU reading, is readings that were never
-  sent: the IMU's readings are each the mean of what it felt since the one before, so the reading
-  after a gap is the mean of its own interval alone. The gap is crossed with the last reading held
-  over it, in steps no longer than the usual interval, and the reading after it covers its own
-  interval at the gap's end (`gap.rs`). Readings of the other sensors that came within it are put
-  in at their times on the way. See The gap, below, for its covariance.
+- **The usual interval** is the middle one of the IMU's last nine intervals, or of fewer while it
+  has had fewer (`gap::Usual`). One odd interval does not move it: a reading lost, or one that comes
+  a microsecond after the last, which taken for the usual interval would make every interval after
+  it a gap crossed in steps of a microsecond. An IMU whose rate does not divide the world's reads as
+  near its period as the world's steps let it (`algorithms/sensors/src/riding.rs`), so its intervals
+  are uneven: 400 Hz on a world of 1000 Hz reads 2 ms and 3 ms apart, and 300 Hz on one of 400 Hz
+  2.5 ms and 5 ms apart. Each reading is the mean over its own interval, and is taken for that.
+- **A gap**, more than twice the usual interval since the last IMU reading, is readings that were
+  never sent: the IMU's readings are each the mean of what it felt since the one before, so the
+  reading after a gap is the mean of its own interval alone. Twice, because an IMU whose rate does
+  not divide the world's reads up to twice its shortest interval apart. The gap is crossed with the
+  last reading held over it, in steps no longer than the usual interval, and the reading after it
+  covers the usual interval at the gap's end (`gap.rs`). Readings of the other sensors that came
+  within it are put in at their times on the way. See The gap, below, for its covariance.
+- **One reading lost** among intervals that are all the usual one leaves twice the usual interval,
+  which is not a gap: the reading after it, the mean over its own interval, stands for both. What
+  that misses is what the specific force changes by over an interval, of the order of the jerk times
+  the interval squared, 20 m/s³ × (2.5 ms)² = 1.3e-4 m/s of velocity, and the reading's white noise
+  is counted for one interval where it moves the state for two. A node that falls behind does not
+  lose readings one at a time: the IMU sensor keeps 256 for each input, 0.64 s at 400 Hz, and a node
+  held up longer loses hundreds at once, a gap past the longest.
 - **A gap longer than `longest_gap`**, 0.2 s, starts the estimator again, and says so. What it
   refused stays counted, and what it holds stays held: a reading from before the start again is
   older than the time it has reached, and refused. Two times that are each a number of a world's
@@ -442,12 +458,11 @@ pressure may move the height (`baro_measurement_gate`, 1.35 m a reading).
 - **The step needs a reading that is its interval's mean.** An IMU that reads the instant at its
   end, or the mean of a shorter time, as an IMU read more slowly than the world steps does, gives a
   first-order error again, of the order of what the motion changes over half an interval.
-- **The IMU's readings must all arrive.** A reading the node never hears is a gap. triq's queue
-  is the sending output's, `#[port(queue = N)]`, 32 by default, a twelfth of a second at 400 Hz;
-  an input may ask for less with `depth`, not more. So a node held up longer than that by a busy
-  machine loses IMU readings, and crosses them as a gap. The IMU sensor's `reading` output needs
-  room for half a second, 200 readings at 400 Hz, for this estimator not to lose them; that is in
-  the sensors crate, not this one.
+- **The IMU's readings must all arrive.** A reading the node never hears is lost. triq's queue
+  is the sending output's, `#[port(queue = N)]`; an input may ask for less with `depth`, not more.
+  The IMU sensor's `reading` output keeps 256 for each input (`algorithms/sensors/src/imu/node.rs`),
+  0.64 s at 400 Hz, so a node held up longer than that by a busy machine loses IMU readings, and
+  crosses them as a gap, or starts again past the longest.
 - **A late receiver is refused.** A fix whose time is before the last IMU reading stepped to is
   refused, so a receiver whose fixes come one IMU interval after their time has them all refused.
 - **The magnetometer's error is taken for white noise**, of the deviation it amounts to at 50 Hz
@@ -486,6 +501,7 @@ tests/measurements.rs    each sensor's expectation against its geometry, and its
 tests/filter.rs          a correction, a prediction and a gap held by hand, refusals, the covariance at two rates
 tests/corrections.rs     each correction, and each way back, by hand
 tests/readings.rs        the readings held, in order, and those refused
+tests/gap.rs             the IMU's usual interval, and what is a gap
 tests/triad.rs           the start's attitude from two vectors, and its slopes against finite differences
 tests/roscopter/         the estimator flown by a source of readings made as this workspace's
                          sensors make theirs: starting, estimating, consistency, timing, refusing
