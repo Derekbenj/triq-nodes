@@ -648,6 +648,11 @@ pub struct Run {
     /// Whether the IMU's readings reach the estimator. Lost, each is still the mean over its own
     /// interval: the one after them is the mean over its own alone.
     pub imu: bool,
+    /// Seconds from a fix's time to when it reaches the estimator, as the sensors crate's
+    /// receiver's `latency` has it: it is given at the first of the world's steps that late.
+    pub gnss_latency: f64,
+    /// Fixes read and not yet given, each with when it is due.
+    late_fixes: Vec<(f64, Gnss)>,
 }
 
 impl Run {
@@ -671,6 +676,8 @@ impl Run {
             pressures: true,
             fields: true,
             imu: true,
+            gnss_latency: 0.0,
+            late_fixes: Vec::new(),
         }
     }
 
@@ -703,6 +710,10 @@ impl Run {
             }
             if self.fixes && tick % (hz / 10) == 0 {
                 let reading = self.sensors.gnss(&truth);
+                self.late_fixes.push((truth.time + self.gnss_latency, reading));
+            }
+            let due = self.late_fixes.partition_point(|(due, _)| *due <= truth.time + 1e-9);
+            for (_, reading) in self.late_fixes.drain(..due) {
                 self.estimator.gnss(&reading);
             }
             self.tick += 1;
