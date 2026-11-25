@@ -432,17 +432,18 @@ reference vehicle, 3.5 kg with J = diag(0.08, 0.08, 0.12) kg m², and every `tau
 | `mass`, `gravity` | 3.5 kg, 9.81 m/s² | the vehicle's weight is their product |
 | `position` | kp 0.5, 1, 1; ki 0.01, 0.01, 0; kd 0.1, 0.4, 0.4; no limits | north, east, down: m/s per m |
 | `velocity` | kp 0.1, 0.1, 0.4; ki 0.01; kd 0.1; down from −1/0.65 to 0.5 | north, east, down: g per m/s |
-| `attitude` | kp 5, 5, 2; ki 0, 0, 0.002; kd 0.8, 0.8, 1; ±10 | roll, pitch, yaw: N m per rad |
-| `rates` | kp 0.5; ±10 | roll, pitch, yaw rate: N m per rad/s |
+| `attitude` | kp 5, 5, 2; ki 0, 0, 0.002; kd 0.8, 0.8, 1; ±10, ±10, ±0.39 | roll, pitch, yaw: N m per rad |
+| `rates` | kp 0.5; ±10, ±10, ±0.39 | roll, pitch, yaw rate: N m per rad/s |
 | `yaw` | kp 4, kd 2; ±1 | yaw to yaw rate: rad/s per rad |
 | `max_angle` | 25° in radians, less than π/2 | the most roll and pitch asked for |
 | `max_rate` | 60°/s in radians | the most roll, pitch and yaw rate asked for |
-| `max_torque` | 10 N m | about each of the body's axes |
+| `max_torque` | 10, 10 and 0.39 N m | about the body's front, right and down |
 | `min_throttle`, `max_throttle` | 0.4, 0.85 | the least and the most thrust, as throttle |
 | `equilibrium_throttle` | 0.65, between the two | the throttle that hovers |
 | `timeout` | 0.5 s | how long a command is followed; 0 follows it until a newer one comes |
 
-The gains are flightstack's `ControllerConfig` defaults.
+The gains are flightstack's `ControllerConfig` defaults; the limits about down are not, as the
+quaternion controller's are not (below, and "What was checked and changed").
 
 A loop whose output nothing is added to before it is limited is held within that limit as well as
 its own: the attitude and rate loops within `max_torque`; the north and east velocity loops within
@@ -610,8 +611,9 @@ rotors', and for the cascade track its lag.
 | the same eight with no air | 0.18 m | 0.0004 m | see below |
 | the same eight, the drag fed forward | 0.144 m | 0.017 m | 0.177 m and 0.043 m: 0.79 of the cascade's 0.184 m in still air, and the air left, 0.029 m across and 0.032 m up |
 | circle, 2 m at 1 rad/s, the drag fed forward | 0.127 m | 0.048 m | 0.178 m and 0.056 m: 0.79 of the cascade's 0.223 m in still air, and the air left, 0.050 m across and 0.025 m up; without it, 0.55 m and 0.70 m |
-| a half turn in place | 4 mm off | 3 mm | 1 cm: no torque about down asked is more than the rotors make |
-| 20 m north-east while turning to face south | tilts 35.5° at most | 27.3° | 40° and 30°: a box of 25° by 25° is 33.4° diagonally, a cone 25° |
+| a half turn in place | 2 mm off | 3 mm | 1 cm: no torque about down asked is more than the rotors make |
+| knocked into a spin of 5 rad/s, or 2, about down | climbs nothing; back on its heading after 6.6 s, or 4.4 s | 0.2 mm; 3.0 s, or 2.3 s | 1 cm, and on its heading after 12 s: the same; on 10 N m the cascade track climbed 3.43 m, or 0.37 m |
+| 20 m north-east while turning to face south | tilts 35.3° at most | 27.3° | 40° and 30°: a box of 25° by 25° is 33.4° diagonally, a cone 25° |
 | a dive at 7 m/s² it cannot keep up with, on the defaults | | level, 1.14 m above at most, within 5 cm by 3.9 s | 1°, 1.5 m, within 5 cm after 7 s; with no floor on the correction and no limits it turns over, 179.6° |
 | a metre down at the path legs' default limits, 5 m/s², on the defaults | | 8.9 cm off at most, below the end at 1.5 s; within 5 cm by 2.2 s | 12 cm, and 5 cm after 2.5 s: the legs ask for more than the vehicle makes either way |
 | upside down, 20 m up | | falls 5.4 m, level in 1.3 s | 7 m, 2 s |
@@ -758,6 +760,19 @@ Within 10⁻⁶ of cos θ = 0 the modes with angles are refused, where the refer
 refusal is the narrow end of a wider band: φ̇ and ψ̇ grow as 1/cos θ, 115 times the body's rates at
 89.5°, so the angle loops' damping, right as it is, swamps them within a few degrees of vertical,
 and the modes with angles fly poorly there.
+
+**The torque about down** (`ControllerConfig`, 10 N m about each axis). A quad's rotors turn it
+about down only by their reaction, κ = k_Q/k_T = 0.0187 m of torque per newton of thrust for the
+reference quad: at most κ·T without raising the thrust T they make, 0.4 to 0.8 N m between the
+least thrust and the most. Asked for more, the allocation raises their thrust to make it, and the
+body climbs: when the whole stack was flown together, a hovering vehicle knocked into a spin of
+5 rad/s about down climbed 3.43 m, its thrust raised to 50.7 N; at 2 rad/s, 0.37 m. The least thrust
+the cascade sends is 0.4 over the 0.65 that hovers of the weight, 21.13 N, where κ·T is 0.395 N m. So
+0.39 N m about down by default, as the quaternion controller has it, and the loops that make torque
+about down, from yaw (`attitude[2]`) and from the yaw rate (`rates[2]`), are held to it by their
+own limits as well. Spun at either rate it climbs nothing a test can see, and the spin stops at
+0.39 N m on 0.12 kg m², 3.25 rad/s², in 1.5 s from 5 rad/s; the heading the spin carried it from is
+then turned back at 60°/s. A turn asked of it at the yaw rate limit, 60°/s, is reached in 0.32 s.
 
 #### Noted and left as the reference has them
 
