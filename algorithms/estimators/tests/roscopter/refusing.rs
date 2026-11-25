@@ -257,3 +257,19 @@ fn settings_that_make_no_estimator_are_refused_by_name() {
         assert!(Roscopter::new(settings).is_err());
     }
 }
+
+#[test]
+fn another_estimators_settings_have_these_nested_beside_their_own() {
+    // A second estimator of this filter, with a setting of its own, has these as a field: a name
+    // that is neither its nor theirs is refused, and theirs keep their defaults.
+    #[derive(Debug, Default, serde::Deserialize)]
+    #[serde(default, deny_unknown_fields)]
+    struct Another {
+        estimator: RoscopterSettings,
+        history: f64,
+    }
+    let another: Another = serde_json::from_value(json!({ "estimator": { "gate": 5.0 }, "history": 2.0 })).unwrap();
+    assert_eq!((another.estimator, another.history), (RoscopterSettings { gate: 5.0, ..Default::default() }, 2.0));
+    let misspelt = serde_json::from_value::<Another>(json!({ "estimator": { "gaet": 5.0 } }));
+    assert!(misspelt.unwrap_err().to_string().contains("gaet"));
+}

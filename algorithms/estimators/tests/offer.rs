@@ -256,3 +256,31 @@ fn settings_are_refused_when_misspelt_or_wrong_and_new_ones_take_effect() -> tri
     assert_eq!((status.time, status.origin), (at(7), [40.0, -111.0, 1387.0]));
     Ok(())
 }
+
+#[test]
+fn every_note_of_a_run_is_reported() -> triq::Result {
+    // Found and going, the node is held while an IMU reading that is not a number comes, and then
+    // one half a second after the last, past the longest gap. The run that takes both reports
+    // both, the refusal and the start again, in order.
+    let (rt, body, listener) = started("estimator-notes", settings())?;
+    for n in 0..4 {
+        read(&body, at(n))?;
+    }
+    assert_eq!(next(&listener)?.0.time, at(3));
+    rt.pause("estimator")?;
+    let still = Imu { time: at(3) + 0.5, acceleration: [0.0, 0.0, -GRAVITY], angular_rate: [0.0; 3] };
+    body.imu.send(Imu { time: f64::NAN, ..still })?;
+    body.imu.send(still)?;
+    rt.resume("estimator")?;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let node = rt.inventory().nodes.into_iter().find(|node| node.name == "estimator").expect("the node is there");
+        let error = node.last_error.unwrap_or_default();
+        if let (Some(refused), Some(again)) = (error.find("not a number"), error.find("longest gap")) {
+            assert!(refused < again, "{error}");
+            return Ok(());
+        }
+        assert!(Instant::now() < deadline, "not both notes within five seconds: {error}");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}

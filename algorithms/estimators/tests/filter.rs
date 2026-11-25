@@ -224,21 +224,24 @@ fn a_predictions_covariance_carries_a_tilt_into_where_it_is_to_the_second_order(
 }
 
 #[test]
-fn a_predictions_covariance_is_carried_by_the_motion_where_the_step_starts() {
-    // Flying north at 2 m/s with a yaw of 0, turning at 0.2 rad/s, unsure only of the yaw. Where
-    // the step starts, a yaw error moves the vehicle east at 2 m/s and north not at all, and
-    // nothing else moves with the yaw: after 0.25 s east's variance is (2·0.25)² and north's
-    // none. Taken where the step ends, at a yaw of 0.05, north would move with the yaw too, by
-    // −2·sin 0.05·0.25 = −0.025 m a radian.
+fn a_predictions_covariance_is_carried_by_the_jacobian_of_heuns_step() {
+    // Flying north at 2 m/s with a yaw of 0, turning at 0.2 rad/s, unsure only of the yaw. Heun's
+    // step moves the position by the mean of the velocity turned into the world where the step
+    // starts and where an Euler step would end, at a yaw of 0.05: its slope in the yaw is the mean
+    // of theirs, (0, 2) and (−2·sin 0.05, 2·cos 0.05), times 0.25 s. So north moves with the yaw by
+    // −0.25·sin 0.05 = −0.0125 m a radian, and east by 0.25·(1 + cos 0.05). The motion where the
+    // step starts alone would have north not move with the yaw at all.
     let mut state = State::zeros();
     state[3] = 2.0;
     let mut filter = Filter::new(state, only(YAW)).unwrap();
     let turning = ImuReading { specific_force: Vector3::new(0.0, 0.4, -G), rates: Vector3::new(0.0, 0.0, 0.2) };
     filter.predict(&turning, 0.25, &quiet()).unwrap();
     let covariance = filter.covariance();
-    assert!(covariance[(0, 0)].abs() < 1e-10, "{covariance}");
-    assert!((covariance[(1, 1)] - 0.25).abs() < 1e-10, "{covariance}");
-    assert!((covariance[(1, YAW)] - 0.5).abs() < 1e-10, "{covariance}");
+    let (north, east) = (-0.25 * 0.05f64.sin(), 0.25 * (1.0 + 0.05f64.cos()));
+    assert!((covariance[(0, 0)] - north * north).abs() < 1e-10, "{covariance}");
+    assert!((covariance[(0, YAW)] - north).abs() < 1e-10, "{covariance}");
+    assert!((covariance[(1, 1)] - east * east).abs() < 1e-10, "{covariance}");
+    assert!((covariance[(1, YAW)] - east).abs() < 1e-10, "{covariance}");
     assert!((covariance[(YAW, YAW)] - 1.0).abs() < 1e-10, "{covariance}");
 }
 
