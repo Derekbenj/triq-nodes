@@ -41,15 +41,16 @@ fn for_white_sensors() -> RoscopterSettings {
 #[derive(Clone, Copy)]
 struct Trial {
     flight: Flying,
-    /// The IMU's rate.
+    /// The IMU's rate, and the world's steps a second.
     hz: u64,
+    world: u64,
     /// When the receiver stops, if it does.
     fixes_stop: Option<f64>,
 }
 
 impl Trial {
     fn at(flight: Flying) -> Self {
-        Self { flight, hz: 400, fixes_stop: None }
+        Self { flight, hz: 400, world: 400, fixes_stop: None }
     }
 }
 
@@ -58,7 +59,7 @@ impl Trial {
 /// sensor as noisy as the settings say from the first reading.
 fn mean_nees(trial: Trial, times: &[f64]) -> Vec<f64> {
     let runs = 16;
-    let Trial { flight, hz, fixes_stop } = trial;
+    let Trial { flight, hz, world, fixes_stop } = trial;
     let each: Vec<Vec<f64>> = std::thread::scope(|scope| {
         let threads: Vec<_> = (0..runs)
             .map(|seed| {
@@ -66,9 +67,9 @@ fn mean_nees(trial: Trial, times: &[f64]) -> Vec<f64> {
                     let settings = for_white_sensors();
                     let errors = Errors::as_settings_say(&settings, hz as f64);
                     let sensors = Sensors::noisy(Origin::default(), errors, seed + 1);
-                    let mut run = Run::new(settings, sensors, flight(standing()), hz);
-                    while run.step().estimate.is_none() {}
-                    let mut now = run.time(run.tick);
+                    let mut run = Run::on_a_world(settings, sensors, flight(standing()), world, hz as f64);
+                    run.find(2.0);
+                    let mut now = run.flight.truth.time;
                     times
                         .iter()
                         .map(|time| {
@@ -109,8 +110,22 @@ fn in_flight_with_noise_the_errors_are_what_the_covariance_says() {
 fn in_flight_at_100_and_200_hz_the_errors_are_what_the_covariance_says() {
     let times = [5.0, 10.0, 20.0, 30.0];
     for hz in [100, 200] {
-        for (time, nees) in times.iter().zip(mean_nees(Trial { hz, ..Trial::at(manoeuvring) }, &times)) {
+        for (time, nees) in times.iter().zip(mean_nees(Trial { hz, world: hz, ..Trial::at(manoeuvring) }, &times)) {
             assert!(BAND.0 < nees && nees < BAND.1, "at {hz} Hz and {time} s the mean NEES is {nees}");
+        }
+    }
+}
+
+#[test]
+fn with_an_imu_whose_rate_does_not_divide_the_worlds_the_errors_are_what_the_covariance_says() {
+    // An IMU of 400 Hz on a world of 1000 Hz reads 3 ms and 2 ms apart; of 300 Hz on a world of
+    // 400 Hz, 5 ms and 2.5; of 250 Hz, 5 and 2.5; of 150 Hz, 7.5 and 5. Each reading is the mean
+    // over its own interval, none is a gap, and it is as sure as an IMU read evenly makes it.
+    let times = [5.0, 10.0, 20.0, 30.0];
+    for (world, hz) in [(1000, 400), (400, 300), (400, 250), (400, 150)] {
+        let trial = Trial { hz, world, ..Trial::at(manoeuvring) };
+        for (time, nees) in times.iter().zip(mean_nees(trial, &times)) {
+            assert!(BAND.0 < nees && nees < BAND.1, "{hz} Hz on {world} Hz, at {time} s: the mean NEES is {nees}");
         }
     }
 }
@@ -332,7 +347,7 @@ fn mean_starting_nees(flight: Flying) -> f64 {
                             let errors = Errors::as_settings_say(&settings, 400.0);
                             let sensors = Sensors::noisy(Origin::default(), errors, 100 * thread + run + 1);
                             let mut run = Run::new(settings, sensors, flight(standing()), 400);
-                            while run.step().estimate.is_none() {}
+                            run.find(2.0);
                             run.own_nees()
                         })
                         .sum::<f64>()

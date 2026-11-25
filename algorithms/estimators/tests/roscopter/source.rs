@@ -593,15 +593,53 @@ pub fn answer(estimator: &mut Roscopter, imu: &Imu) -> Answer {
     estimator.step(imu).unwrap().unwrap()
 }
 
-/// An estimator flying with a body's sensors: the IMU at `hz`, each reading the mean over its
-/// interval, and ROSflight's others on the IMU's ticks, the fix at 10 Hz, the barometer at 100
-/// and the magnetometer at 50, each given to the estimator before the IMU reading of its time.
+/// When a sensor reads, as the sensors crate's own clock has it (`algorithms/sensors/src/riding.rs`,
+/// written again here, since this source does not depend on that crate): on a grid of its period
+/// from its first reading, at the first of the world's steps at or after each time of the grid,
+/// with a microsecond's slack for the rounding of times. A world that goes back starts the grid
+/// again.
+#[derive(Debug, Clone, Copy)]
+struct Grid {
+    hz: f64,
+    /// The time of the first reading, and of the last; and how many periods after the first the
+    /// last was.
+    start: f64,
+    last: f64,
+    periods: f64,
+}
+
+impl Grid {
+    /// Whether a sensor of `hz` on `grid` reads at the world's step of `time`.
+    fn reads(grid: &mut Option<Grid>, hz: f64, time: f64) -> bool {
+        match grid {
+            Some(grid) if time >= grid.last => {
+                let periods = ((time - grid.start + 1e-6) * grid.hz).floor();
+                if periods <= grid.periods {
+                    return false;
+                }
+                (grid.last, grid.periods) = (time, periods);
+                true
+            }
+            _ => {
+                *grid = Some(Grid { hz, start: time, last: time, periods: 0.0 });
+                true
+            }
+        }
+    }
+}
+
+/// An estimator flying with a body's sensors on a world that steps `hz` times a second: the IMU
+/// at `imu_hz`, every step unless a test says otherwise, each reading the mean over its interval,
+/// and ROSflight's others on the world's steps, the fix at 10 Hz, the barometer at 100 and the
+/// magnetometer at 50, each given to the estimator before the IMU reading of its time.
 pub struct Run {
     pub estimator: Roscopter,
     pub sensors: Sensors,
     pub flight: Flight,
     pub hz: u64,
-    /// The next IMU reading's number, from 0 at the flight's start.
+    pub imu_hz: f64,
+    imu_grid: Option<Grid>,
+    /// The next step of the world, from 0 at the flight's start.
     pub tick: u64,
     /// Whether the receiver gives fixes, the barometer pressures, and the magnetometer fields.
     pub fixes: bool,
@@ -614,45 +652,82 @@ pub struct Run {
 
 impl Run {
     pub fn new(settings: RoscopterSettings, sensors: Sensors, flight: Flight, hz: u64) -> Self {
-        let estimator = Roscopter::new(settings).unwrap();
-        Self { estimator, sensors, flight, hz, tick: 0, fixes: true, pressures: true, fields: true, imu: true }
+        Self::on_a_world(settings, sensors, flight, hz, hz as f64)
     }
 
-    /// The time of IMU reading `tick`.
+    /// A run on a world of `hz` steps a second whose IMU reads at `imu_hz`, on the steps its
+    /// clock says.
+    pub fn on_a_world(settings: RoscopterSettings, sensors: Sensors, flight: Flight, hz: u64, imu_hz: f64) -> Self {
+        let estimator = Roscopter::new(settings).unwrap();
+        Self {
+            estimator,
+            sensors,
+            flight,
+            hz,
+            imu_hz,
+            imu_grid: None,
+            tick: 0,
+            fixes: true,
+            pressures: true,
+            fields: true,
+            imu: true,
+        }
+    }
+
+    /// The time of the world's step `tick`.
     pub fn time(&self, tick: u64) -> f64 {
         tick as f64 / self.hz as f64
     }
 
-    /// One IMU reading, and the others due with it: the estimator's answer. Each reading of a run
-    /// is a number, of a time the last was not.
+    /// The world's steps up to the next IMU reading, and the others due with them: the
+    /// estimator's answer to the IMU reading. Each reading of a run is a number, of a time the
+    /// last was not.
     pub fn step(&mut self) -> Answer {
         self.try_step().unwrap().unwrap()
     }
 
-    /// One IMU reading, and the others due with it: what the estimator makes of it.
+    /// The world's steps up to the next IMU reading, and the others due with them: what the
+    /// estimator makes of the IMU reading.
     pub fn try_step(&mut self) -> Result<Option<Answer>, String> {
-        let (tick, hz) = (self.tick, self.hz);
-        self.flight.to(self.time(tick));
-        let truth = self.flight.truth;
-        if self.fields && tick % (hz / 50) == 0 {
-            let reading = self.sensors.magnetometer(&truth);
-            self.estimator.magnetometer(&reading);
+        loop {
+            let (tick, hz) = (self.tick, self.hz);
+            self.flight.to(self.time(tick));
+            let truth = self.flight.truth;
+            if self.fields && tick % (hz / 50) == 0 {
+                let reading = self.sensors.magnetometer(&truth);
+                self.estimator.magnetometer(&reading);
+            }
+            if self.pressures && tick % (hz / 100) == 0 {
+                let reading = self.sensors.barometer(&truth);
+                self.estimator.barometer(&reading);
+            }
+            if self.fixes && tick % (hz / 10) == 0 {
+                let reading = self.sensors.gnss(&truth);
+                self.estimator.gnss(&reading);
+            }
+            self.tick += 1;
+            if Grid::reads(&mut self.imu_grid, self.imu_hz, truth.time) {
+                return self.read_imu();
+            }
         }
-        if self.pressures && tick % (hz / 100) == 0 {
-            let reading = self.sensors.barometer(&truth);
-            self.estimator.barometer(&reading);
-        }
-        if self.fixes && tick % (hz / 10) == 0 {
-            let reading = self.sensors.gnss(&truth);
-            self.estimator.gnss(&reading);
-        }
+    }
+
+    /// The IMU's reading now, of the means since its last, and what the estimator makes of it.
+    fn read_imu(&mut self) -> Result<Option<Answer>, String> {
         let (specific_force, rates) = self.flight.means();
-        let reading = self.sensors.imu_of(truth.time, specific_force, rates);
-        self.tick += 1;
+        let reading = self.sensors.imu_of(self.flight.truth.time, specific_force, rates);
         if !self.imu {
             return Ok(None);
         }
         self.estimator.step(&reading)
+    }
+
+    /// One IMU reading `seconds` after the last, between the world's steps, as an IMU's clock that
+    /// slipped would give: the mean over those seconds, and the estimator's answer. The next
+    /// reading is the mean over the time since this one.
+    pub fn read_imu_after(&mut self, seconds: f64) -> Answer {
+        self.flight.to(self.flight.truth.time + seconds);
+        self.read_imu().unwrap().unwrap()
     }
 
     /// Lose the IMU's next `readings` readings, while the other sensors read on.
@@ -664,15 +739,22 @@ impl Run {
         self.imu = true;
     }
 
-    /// Fly on for `seconds`: the truth and the answer at each IMU reading.
+    /// Fly on until it has found itself, which it must within `seconds` of the flight's start.
+    pub fn find(&mut self, seconds: f64) {
+        while self.step().estimate.is_none() {
+            assert!(self.flight.truth.time < seconds, "it has not found itself in {seconds} s");
+        }
+    }
+
+    /// Fly on for `seconds` of the world's steps: the truth and the answer at each IMU reading.
     pub fn fly(&mut self, seconds: f64) -> Vec<(Truth, Answer)> {
-        let ticks = (seconds * self.hz as f64).round() as u64;
-        (0..ticks)
-            .map(|_| {
-                let answer = self.step();
-                (self.flight.truth, answer)
-            })
-            .collect()
+        let end = self.tick + (seconds * self.hz as f64).round() as u64;
+        let mut flown = Vec::new();
+        while self.tick < end {
+            let answer = self.step();
+            flown.push((self.flight.truth, answer));
+        }
+        flown
     }
 
     /// Fly on for `seconds`: the truth and the estimate at each IMU reading once it has found

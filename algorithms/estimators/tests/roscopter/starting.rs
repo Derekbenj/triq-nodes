@@ -41,6 +41,26 @@ fn a_status_goes_with_every_reading_and_an_estimate_once_it_has_a_fix_a_field_an
 }
 
 #[test]
+fn with_an_imu_whose_rate_does_not_divide_the_worlds_it_finds_itself_in_a_second() {
+    // An IMU of 400 Hz on a world of 1000 Hz, and of 300, 250 and 150 Hz on one of 400 Hz, reads
+    // as near its period as the world's steps let it, so its intervals are uneven: none is a gap,
+    // its window runs on, and it finds itself at the first fix after a hundred pressures, 1 s, as
+    // an IMU read evenly does, with nothing to say.
+    for (world, hz) in [(1000, 400.0), (400, 300.0), (400, 250.0), (400, 150.0)] {
+        let flight = Flight::still(standing());
+        let mut run =
+            Run::on_a_world(RoscopterSettings::default(), Sensors::exact(Origin::default()), flight, world, hz);
+        let flown = run.fly(1.5);
+        let first = flown.iter().position(|(_, answer)| answer.estimate.is_some());
+        let found = first.map(|first| flown[first].0.time);
+        assert_eq!(found, Some(1.0), "{hz} Hz on {world} Hz");
+        for (truth, answer) in &flown {
+            assert!(answer.notes.is_empty(), "{hz} Hz on {world} Hz, at {} s: {:?}", truth.time, answer.notes);
+        }
+    }
+}
+
+#[test]
 fn while_it_starts_its_status_counts_what_it_refuses() {
     let mut run = exact(standing(), 400);
     run.fly(0.5);
