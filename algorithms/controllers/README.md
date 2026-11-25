@@ -1307,6 +1307,33 @@ and not mended:
   at its most 13% of the time, and the vehicle sinks 2.2 m in 30 s, as the loop's limits clip the
   noise unevenly. The quaternion hold's thrust has a deviation of 0.35 N, and it does not sink.
 
+**What a third review found**, the manager's own, on 25 November 2026: the whole stack as plain
+structs in the second review's loop, hovering where its estimate says, told to land, and one of
+the path manager and the follower paused (for 0.3 to 100 s), stopped or made again at a random
+moment of the landing, or nothing; the estimate reading the height off by a constant, up to a
+little past what the landing's depth allows for; at the default heights and at those of a vehicle
+that flies on a receiver's altitude; on both tracks. Of 6000 such landings:
+- **None was let go in the air.** 5132 ended on the ground with the rotors stopped. Of the 868
+  that did not, 502 had a node stopped for good, and 366 an estimate that read lower than the
+  landing's depth allows for (both below, "What cannot be mended here"); none was anything else.
+- **564 touched down faster than 1 m/s, 3.8 m/s at the most**, each a follower coming down to a
+  target far below it as fast as its window let it: a landing that had ended while it was paused,
+  or a path that had run on while its manager was. With the window at half a metre, 14 do, 1.04 m/s
+  at the most (above, "The window and the floor").
+- **The ground is judged by the weight the follower is told, to 5%, and that is not mended.** A
+  vehicle lighter than its follower's `mass` hovers on less thrust than the follower takes for its
+  weight, and one 6% lighter or more on less than `grounded_lift`: hovering still, it looks like a
+  vehicle the ground carries, and it is let go as soon as it is told it has landed. With nothing
+  failed that is only where the path manager says `LANDED` of a vehicle still coming down, its
+  estimate reading low by nearly the landing's depth or more: let go from 0.37 m at the highest,
+  of 3000 landings of vehicles 6, 10 and 15% light. With the follower paused across `LANDED` it is
+  from where it hovers: 4.45 m at the highest. A vehicle 10 or 20% heavier is never let go in the
+  air, and is more often left on the ground with its rotors turning. The quadcopter stack gives
+  its follower the mass of its body's model, so there it is right; for a vehicle whose mass or
+  thrust is known less well, a lower `grounded_lift` allows for that much (0.85 for 15%), and
+  needs the landing's depth deeper by a quarter of a metre for each tenth of a g. What would mend
+  it is a follower that learns in flight what thrust holds its vehicle up.
+
 **What cannot be mended here,** as it is:
 - A controller that stops drops the vehicle: nothing stands between it and the rotors.
 - A path manager that dies in the last half metre or the settle second leaves the vehicle on or
