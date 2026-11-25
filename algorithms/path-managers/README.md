@@ -103,12 +103,13 @@ Landing below).
   the trajectory down to the landing's depth under the ground, and lets go only once it sees the
   ground carry the vehicle. Read high, the vehicle meets the ground before its reference does,
   stops, and has landed a second after its reference reaches the ground: read 1 m high, 3.9 s
-  after it touched, from 3 m up (`tests/ground.rs`). Read low, it comes down to the ground if by no more than about
-  0.48 m with the defaults: the depth, less the 1.7 cm its reference still has to go when the
-  vehicle has been slower than 0.1 m/s for a second. Read 1 m low, it has landed 0.52 m up, and
-  drops that far (`tests/ground.rs`). With 0.1 m of noise in the estimate's height, it always takes
-  off and lands on the ground; with noise in its velocity of 0.04 m/s or more, at 400 Hz, it never
-  has the vehicle slower than 0.1 m/s for a second, and never lands (flown, not pinned).
+  after it touched, from 3 m up (`tests/ground.rs`). Read low, it comes down to the ground if by
+  no more than about 0.48 m with the defaults: the depth, less the 1.7 cm its reference still has
+  to go when the vehicle has been slower than 0.1 m/s for a second. Read 1 m low, it has landed
+  0.52 m up, and drops that far (`tests/ground.rs`). With 0.1 m of noise in the estimate's height,
+  it always takes off and lands on the ground; with noise in its velocity of 0.04 m/s or more, at
+  400 Hz, it never has the vehicle slower than 0.1 m/s for a second, and never lands (flown, not
+  pinned).
 - **The same mission** is the same revision, the same `repeat` and the same waypoints, and
   heard again changes nothing: a planner sends its mission again every second. Anything else is a
   new mission: other waypoints under any revision, as from a planner that started again and counts
@@ -121,8 +122,9 @@ Landing below).
   refused when it is heard, by the waypoint's number, saying to land instead; a `takeoff_height`
   lower is refused with the settings. Settings are checked as settings, alone, and never refused
   for the mission: whatever a leg or a stay is planned for lower than `min_height`, as under a
-  ground or a least height that came after the mission, is planned at it, and while it flies a
-  mission with a waypoint lower than that, the node says so. When settings arrive, a stay or a leg
+  ground or a least height that came after the mission, is planned at it, and the node says it
+  flies a waypoint of its mission at that height once, when it becomes so, and never in place of a
+  refusal. When settings arrive, a stay or a leg
   they leave lower is planned again at that height: it climbs. Told to hold lower, as in a
   landing's last half metre or a takeoff's first, it brakes and climbs straight up to that height
   at no more than `takeoff_speed`, and holds there: a hold told in a landing stops the landing and
@@ -150,10 +152,13 @@ Landing below).
 - **Time.** An estimate of the same time as the last, or less than a second before it, is passed
   over: nothing is sent for it, and nothing changes. One a second or more before it is of another
   world, which started again: it forgets its mission and where it started, and is silent until it
-  hears a mission, whatever its revision. A gap in the estimates is a gap in what it sends: the
-  reference went on meanwhile, and the next trajectory is where the timetable says. Behind its
-  timetable by more than 100 000 hand-overs from one step to the next, it catches up over the
-  estimates that follow.
+  hears a mission, whatever its revision. The followers and controllers keep the same rule
+  (`triq-algorithm-controllers`' README); so every node passes over the time already flown,
+  sending nothing, and a step back of more than a quarter second stops the vehicle's rotors, as
+  the body stops them a quarter second after its last wrench. A gap in the estimates is a gap in
+  what it sends: the reference went on meanwhile, and the next trajectory is where the timetable
+  says. Behind its timetable by more than 100 000 hand-overs from one step to the next, it catches
+  up over the estimates that follow.
 - **Phases** are those of `triq_message_types::phases`, and the waypoint is the number of the
   one it is flying to or staying at, from 0; -1 while it takes off, holds where it was told or is
   stuck, returns or lands. `WAITING` is not used: nothing in this workspace takes command away from
@@ -254,7 +259,9 @@ acceleration is least.
 Input<[Waypoint], Mission>`, and `trajectory: Output<Trajectory>` and `navigation:
 Output<Navigation>`. It runs when either input has something: it takes the newest mission, then
 answers every estimate waiting, in order. A refused mission or estimate is the node's error, and
-so is why it is stuck, while it is.
+so is why it is stuck, while it is. That it flies a waypoint at `min_height`, lower under settings
+that came after its mission, is said once, when it becomes so; in a run that refuses something,
+the refusal is said, and that in the next.
 
 ```sh
 cargo run -p triq-algorithm-path-managers      # a runtime that offers path_manager nodes
@@ -570,6 +577,9 @@ The route is ported from flightstack's `crates/navigation/src/mission.rs` and RO
   action that changes to `land` lands from where the next estimate has the vehicle. Flown, made
   again 6.6 m up in a leg with `hold` in its settings and then told to land, it comes down and
   lands; with `land` in its settings it hovers until told `hold` and then `land`.
+- **The node's report of a low waypoint** was said in every run, up to 400 times a second, and
+  over a refusal of the same run; removed altogether, no test noticed. Now it is said once, when
+  it becomes so, and never in place of a refusal (`tests/offer.rs`).
 - **Resuming makes the vehicle lunge.** The timetable runs on while the manager, or its follower,
   is paused, and when it is resumed the vehicle chases its reference: the review measured up to
   7.6 m/s after a leg and 9.5 m/s after a climb, past the tilt limit (27.8° against 25°), with a

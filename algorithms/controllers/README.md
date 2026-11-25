@@ -44,11 +44,11 @@ with no goodbye is a failure** of whoever sent it, with the vehicle in the air: 
 node answers every estimate holding the vehicle still, a velocity of nothing and no yaw rate
 (`VELOCITY_YAW_RATE` with nothing), and says so on the node, once. It trusts the estimate's
 velocity, and holds no place: what pushes the vehicle moves it, and its velocity loops' integrals,
-which hold the distance since the hold began, bring it back toward there slowly. A command that
-comes again is followed again. Before its first command it sends nothing; a command
-from before the world started again is let go of for good, however far the new clock runs, and is
-neither followed nor held. A step the cascade refuses (a number that is not finite, an attitude its
-mode cannot work with) sends nothing and is reported as the node's error. New settings rebuild the
+which learn the distance since the hold began, bring it back part of the way ("How far a
+controller holding with no follower drifts", below). A command that comes again is followed again.
+Before its first command it sends nothing, and after the world starts again it does as "What the
+nodes share" says. A step the cascade refuses (a number that is not finite, an attitude its mode
+cannot work with) sends nothing and is reported as the node's error. New settings rebuild the
 controller; the command and the time stay.
 
 A mode enters the chain where its values are:
@@ -281,7 +281,7 @@ that goes stale with no goodbye is held: it aims at the body's own attitude with
 the shortest way, level and facing as it does, so that nothing about down is off and only the
 damping of the rate about down acts, with the thrust that carries the weight and stops a rise or a
 fall, m·(g + k·v_down) with k its `vertical_damping`, within its thrust limits. It has no loop on a
-velocity across, and does not stop a drift over the ground: from a 3 m/s leg it coasts on 7.85 m,
+velocity across, and does not stop a drift over the ground: from a 3 m/s leg it coasts on 7.8 m,
 slowed by the air alone (`tests/tracks.rs`).
 
 ## `velocity_commander`
@@ -1239,37 +1239,60 @@ pinned by a test unless one is named.
   has seen the ground for longer than a second by then.
 
 **What a vehicle now does**, each node paused at 3 m up, or where the phase is, for 2 s, for 30 s,
-and for ever, on both tracks. Flown on 25 November 2026 with this crate as it is here, as plain
-structs in one loop at 400 Hz: each node as `Following` keeps it, a paused node taking the newest of
-what waited for it when it is resumed, both followers feeding the rotors' drag forward, the path
-manager on its defaults, the reference multirotor, whose rotors stop a quarter second after their
-last wrench, and a ground under its centre's resting height, 0.1 m. Not pinned by a test: flown
-again, the numbers may move. Where the tracks differ the cascade's is first.
+and for ever (120 s), on both tracks. Flown on 25 November 2026, after this round's changes, in the
+second review's loop: the whole stack as plain structs at 400 Hz, inputs that keep 32 and take the
+newest of what is followed, a paused node taking the newest of what waited for it when it is
+resumed, both followers feeding the rotors' drag forward, the path manager on its defaults, and the
+reference multirotor on a ground, whose rotors stop a quarter second after their last wrench.
+Heights are of the vehicle's centre, which rests 0.1 m up. Not pinned by a test unless one is
+named: flown again, the numbers may move. Where the tracks differ the cascade's is first.
 
-| Paused | hover | 3 m/s leg | 3 m/s climb | takeoff, 1 m up | brake from 2.7 m/s |
+| Paused | hover | 3 m/s leg | 3 m/s climb | takeoff, 1 m up | brake from 2.9 m/s |
 | --- | --- | --- | --- | --- | --- |
-| path manager | nothing moves | 2.5 m on, 1.5 m past where its trajectory stopped, and holds; height within 7 cm | stops 2 m on and holds | stops 0.26 m on and holds | stops 1.5 m on and holds |
-| follower, 2 s | nothing moves | still, 4.2 m on; level, 4.9 m | stops 3.1 m on; 3.8 m | stops 0.5 m on; 0.6 m | 2.4 m on, 13 cm lower; 2.5 m, 17 cm |
-| follower, 30 s or for ever | nothing moves | still, 5.0 m on; level, 7.8 m | 3.2 m on, creeping back to 1.5 m at a few cm/s; 4.4 m and still | 0.5 m on, creeping back; 0.7 m and still | 2.8 m on; 3.8 m, 21 cm lower |
-| controller | falls: 7.4 m/s | falls: 7.9 m/s | rises 1.2 m and falls 21 m: 17.7 m/s; resumed after 2 s, it is 11.6 m up at 12.9 m/s and cannot stop: 8.2 m/s | falls: 4.7 m/s | falls: 7.7 m/s |
+| path manager | nothing moves | 2.5 m on, and holds; height within 6 cm | stops 2.0 m on and holds | stops 0.27 m on and holds | stops 1.9 m on and holds |
+| follower, 2 s | nothing moves | 4.3 m on, still going 0.9 m/s when resumed; level, 4.9 m on, 1.5 m/s | 3.1 m on; 3.8 m on, still rising 0.6 m/s | 0.49 m on; 0.65 m on, still rising | 3.3 m on, 7 cm lower; 3.5 m on, 12 cm lower |
+| follower, 30 s | nothing moves | 5.0 m on at the farthest, 2.1 m on at 30 s; level, 7.8 m on and still | 3.2 m on at the farthest, 2.7 m on at 30 s; 4.4 m on and still | 0.50 m on at the farthest, 0.38 m at 30 s; 0.76 m on and still | 3.8 m on and still, 8 cm lower; 5.5 m on, 14 cm lower |
+| follower, for ever | nothing moves | 1.5 m on after two minutes, where its hold began; 7.8 m on | 2.24 m on after ten, 0.74 m short of where its hold began; 4.4 m on | 0.27 m on after two minutes; 0.76 m on | 3.8 m on; 5.5 m on |
+| controller | falls: 7.4 m/s | falls: 7.9 m/s | rises 1.2 m and falls: resumed after 2 s, 22.2 m up at 12.9 m/s, it is caught; after 30 s, it hit the ground at 20.2 m/s | falls: 4.5 m/s | falls: 7.6 m/s |
 
 | Paused | last half metre of a landing | the settle second, on the ground |
 | --- | --- | --- |
-| path manager, 2 s or 30 s | holds the last reference, 0.31 m up; resumed, the reference has gone on to its depth: touches at 0.66 m/s or 0.85 m/s, and has landed a second later | rotors at 33 N on the ground for the pause; resumed, landed a second later |
-| path manager, for ever | hovers 0.3 to 0.5 m up, for ever | rotors at 32 N on the ground, for ever |
-| follower, 2 s | the cascade stops the descent, 0.16 m up; the quaternion controller settles onto the ground. Resumed: the rotors stop (0.46 m/s from 0.16 m; 0.29 m/s) | the manager says `LANDED` 1.1 s on; rotors at the weight's thrust on the ground until the follower is resumed, and then stop |
-| follower, 30 s | the cascade hovers 0.15 to 0.3 m up; the manager, the vehicle being no higher than the landing's depth, and slow, says `LANDED` 2.9 s on; resumed, the follower hears it and the rotors stop: a drop of 2.1 m/s from 0.23 m. The quaternion controller sits on the ground, the rotors at the weight's thrust, until then | the same, for 30 s |
-| follower, for ever | the cascade hovers 0.31 m up, the quaternion controller sits on the ground, rotors at the weight's thrust, for ever | rotors at the weight's thrust on the ground, for ever |
-| controller | drops 0.5 m: 2.8 m/s | the rotors stop |
+| path manager, 2 s or 30 s | the follower holds the last reference, 0.6 m up; resumed, the reference has gone on to its depth, and the vehicle touches at 0.66 m/s or 0.85 m/s; `LANDED` a second later, and the follower lets go at once | rotors at 33 N on the ground for the pause; resumed, `LANDED` a second later, and the follower lets go at once |
+| path manager, for ever | hovers 0.6 m up, for ever | rotors at 31 N on the ground, for ever |
+| follower, 2 s | the cascade stops the descent 0.26 m up, and the quaternion controller 0.15 m up; resumed before `LANDED`, the follower flies the vehicle down, touching at 0.46 m/s or 0.30 m/s, and lets go a settle second after | the rotors carry the weight on the ground for the pause; resumed, the follower is told the vehicle has landed, sees the ground afresh, and lets go 0.93 s after |
+| follower, 30 s | the cascade hovers 0.25 to 0.33 m up; the quaternion controller's hold sets the vehicle down at 0.03 m/s, the rotors at the weight's thrust; `LANDED` is said 2.9 s in. Resumed, the follower is told the vehicle has landed: the cascade's comes down at 0.69 m/s and is let go a second after it touches, the quaternion controller's 0.89 s after it resumes | the same, for 30 s |
+| follower, for ever | the cascade hovers 0.41 m up; the quaternion controller's sits on the ground, rotors at the weight's thrust, for ever | rotors at the weight's thrust on the ground, for ever |
+| controller | drops 0.4 m: 2.9 m/s | the rotors stop |
 
-Resumed, each flies on as its path manager says, from wherever it is; the vehicle that hit the
-ground takes off again, as nothing in the arithmetic knows it hit.
+Resumed, each flies on as its path manager says, from wherever it is. A controller resumed after
+the vehicle hit the ground takes off again, as nothing in the arithmetic knows it hit.
 
 **How far a controller holding with no follower drifts.** The cascade holds still, at a velocity of
-nothing, trusting the estimate's velocity: from 3 m/s it stops 5.0 m on, and creeps back toward
-where its hold began as its velocity loops' integrals unlearn the distance they hold (`tests/tracks.rs`
-derives both). What pushes it moves it. The quaternion controller holds level, which holds no place:
-from 3 m/s it coasts 7.85 m, slowed by the air alone, but neither rises nor falls.
+nothing, trusting the estimate's velocity. From 3 m/s across it goes on 5.0 m at the farthest, and
+its velocity loops' integrals, which learn the distance since its hold began, bring it back: 2.1 m
+on at 30 s, and 1.5 m on, where its hold began, after two minutes. In a 3 m/s climb it goes on
+3.2 m, and settles 2.24 m on: its down velocity loop is held at its limit, the least thrust, while
+it brakes, and its integral does not learn there, so it settles 0.74 m short of where its hold
+began (`tests/tracks.rs` bounds both). What pushes it moves it. The quaternion controller holds
+level, which holds no place: from 3 m/s it coasts 7.8 m, slowed by the air alone, but neither rises
+nor falls.
+
+**What the holds take on trust**, recorded with the second review's numbers, flown again here alike,
+and not mended:
+- The quaternion controller's hold takes its weight on trust: it asks for m·(g + k·v_down) of the
+  mass it is told. A vehicle 0.2 kg heavier than its settings sinks at ΔW/(m·k) = 0.56 m/s for
+  ever, and one 0.2 kg lighter climbs as fast. "Neither rising nor falling" is so when the mass is
+  right. The cascade's down velocity loop learns the difference, slowly: 0.2 kg heavier, it sinks
+  3.1 m in 30 s, and is sinking still at 7 cm/s.
+- Both holds trust the estimate's velocity: one that reads 0.5 m/s wrong drifts the cascade's hold
+  at 0.5 m/s for ever, and the quaternion controller's if it is wrong up or down. In a steady wind
+  of 5 m/s the quaternion hold goes downwind at 5 m/s, as it has no loop across; the cascade's
+  leans into it, and in 30 s ends 23 m downwind and 2.5 m higher (the review flew it for longer:
+  26.5 m and 6.3 m).
+- The cascade's hold is hard on a noisy velocity, the first use of ROScopter's derivative on the
+  measured velocity: with white noise of 0.1 m/s at 400 Hz its thrust has a deviation of 7.0 N, is
+  at its most 13% of the time, and the vehicle sinks 2.2 m in 30 s, as the loop's limits clip the
+  noise unevenly. The quaternion hold's thrust has a deviation of 0.35 N, and it does not sink.
 
 **What cannot be mended here,** as it is:
 - A controller that stops drops the vehicle: nothing stands between it and the rotors.
@@ -1295,6 +1318,15 @@ from 3 m/s it coasts 7.85 m, slowed by the air alone, but neither rises nor fall
   waits for it, which skips a goodbye only for something newer, a new takeoff, which supersedes
   it; and a full input drops the oldest, never the newest.
 - The velocity commander and the signal generator never say goodbye (above).
+- A path manager made again with `fly` in its settings, its planner sending a mission, flies it
+  from its first waypoint, in the air or from the ground.
+- A stray `Trajectory::default()`, with the path manager gone, is followed to the origin's ground:
+  a follower holds it at rest there, pressing the vehicle onto the ground with 32 N, for good, as
+  it does not say the vehicle has landed.
+- A step back of more than a quarter second in the estimates' time stops the rotors: every node
+  passes over the estimates of the time already flown, sending nothing, and the body stops its
+  rotors a quarter second after its last wrench. Half a second back, a hover 3 m up drops 1.5 m;
+  0.9 s back, it hits the ground at 6.4 m/s. Up to a quarter second, nothing changes.
 
 **Resuming makes the vehicle lunge.** The path manager's timetable runs on while it, or its
 follower, is paused, and when it is resumed the vehicle chases its reference: the review measured up
