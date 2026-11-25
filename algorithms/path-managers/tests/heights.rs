@@ -209,3 +209,28 @@ fn told_to_fly_or_go_on_from_low_it_takes_off_first() {
         assert_eq!((up.position, navigation.phase), ([0.0, 0.0, -2.0], phases::HOLDING), "{action:?}");
     }
 }
+
+#[test]
+fn it_does_not_say_it_has_landed_of_a_vehicle_higher_than_its_landing_depth() {
+    // Told to land at 5 s from 2 m up, 2.5 m down to the landing's depth in 4.6875 s, its reference
+    // reaches the ground 0.8 of the way down, at u = 0.672 of the time (10u³ − 15u⁴ + 6u⁵ = 0.8), at
+    // 8.15 s; the first estimate after is at 8.1875 s. A vehicle still 0.6 m up, as one whose
+    // follower has failed hovers, is higher than that half metre: it never says LANDED. One 0.5 m
+    // up, no higher, has landed a second after that estimate, at 9.1875 s; so has one on it.
+    for (up, lands) in [(0.6, false), (0.5, true), (0.0, true)] {
+        let mut route = holding();
+        route.set(RouteSettings { action: Action::Land, ..settings() }).unwrap();
+        let mut landed = None;
+        for n in 81..=1600 {
+            let time = f64::from(n) / 16.0;
+            let (trajectory, navigation) =
+                route.step(&Motion { time, position: [0.0, 0.0, -up], ..Motion::ORIGIN }).unwrap().unwrap();
+            assert_eq!(trajectory.landed, navigation.phase == phases::LANDED);
+            if navigation.phase == phases::LANDED && landed.is_none() {
+                landed = Some(time);
+            }
+        }
+        assert_eq!(landed.is_some(), lands, "{up} m up: {landed:?}");
+        assert!(landed.is_none_or(|time| time == 9.1875), "{up} m up: {landed:?}");
+    }
+}

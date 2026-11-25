@@ -190,10 +190,10 @@ fn its_action_is_a_setting_and_is_done_from_what_it_last_sent() -> triq::Result 
 }
 
 #[test]
-fn the_trajectory_it_sends_as_it_lands_says_so_and_is_the_last() -> triq::Result {
+fn once_it_has_landed_it_says_so_for_every_estimate() -> triq::Result {
     // Told to land as it takes off, from the ground, its reference comes down onto it at once; the
-    // vehicle is still, so a second later it has landed. What it sends with LANDED is the only
-    // trajectory to say so, and then it sends nothing.
+    // vehicle is still, so a second later it has landed. What it sends with LANDED, and only that,
+    // says so, and it goes on saying so for every estimate.
     let (rt, vehicle, listener) = started("manager-landed", Value::Null)?;
     vehicle.mission.send_slice_with(&mission(), Mission { revision: 0, repeat: false })?;
     wait_until_taken(&rt, "mission", 1);
@@ -210,10 +210,17 @@ fn the_trajectory_it_sends_as_it_lands_says_so_and_is_the_last() -> triq::Result
         assert_eq!(trajectory.landed, navigation.phase == phases::LANDED, "{navigation:?}");
         landed = trajectory.landed.then_some(navigation.time);
     }
-    wait_until_taken(&rt, "estimate", 25);
+    let landed = landed.expect("it landed");
+    loop {
+        let (trajectory, navigation) = next(&listener)?;
+        assert!(trajectory.landed && navigation.phase == phases::LANDED, "after {landed} s: {navigation:?}");
+        if navigation.time == at(24).time {
+            break;
+        }
+    }
     vehicle.estimate.send(at(25))?;
-    wait_until_taken(&rt, "estimate", 26);
-    assert!(listener.trajectory.recv()?.is_none() && listener.navigation.recv()?.is_none(), "landed at {landed:?}");
+    let (trajectory, navigation) = next(&listener)?;
+    assert_eq!((trajectory.time, trajectory.landed, navigation.phase), (at(25).time, true, phases::LANDED));
     Ok(())
 }
 
