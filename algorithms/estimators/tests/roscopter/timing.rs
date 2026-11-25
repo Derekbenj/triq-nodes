@@ -193,7 +193,8 @@ fn one_reading_a_moment_after_the_last_changes_nothing_to_speak_of_and_costs_no_
     // within a hundred-thousandth (8e-7), and flying those seconds takes no longer than without.
     // (Were the moment taken for the usual interval, each reading after would be a gap crossed in
     // steps of it: 2,500 or 25 times the work.) The two are flown by turns, half a second at a
-    // time, so that a machine busy with other tests slows both alike.
+    // time, so that a machine busy with other tests slows both alike, and the middle of the twenty
+    // half seconds each is compared, which a moment the machine gave to another test does not move.
     for after in [1e-6, 1e-4] {
         let start = || {
             let flight = manoeuvring(standing());
@@ -203,21 +204,26 @@ fn one_reading_a_moment_after_the_last_changes_nothing_to_speak_of_and_costs_no_
         };
         let (mut plain, mut slipped) = (start(), start());
         slipped.read_imu_after(after);
-        let (mut plain_took, mut slipped_took) = (Duration::ZERO, Duration::ZERO);
+        let (mut plain_took, mut slipped_took) = (Vec::new(), Vec::new());
         for _ in 0..20 {
             let clock = Instant::now();
             plain.fly(0.5);
-            plain_took += clock.elapsed();
+            plain_took.push(clock.elapsed());
             let clock = Instant::now();
             slipped.fly(0.5);
-            slipped_took += clock.elapsed();
+            slipped_took.push(clock.elapsed());
         }
+        let middle = |mut took: Vec<Duration>| {
+            took.sort();
+            took[took.len() / 2]
+        };
+        let (plain_took, slipped_took) = (middle(plain_took), middle(slipped_took));
         let (a, b) = (plain.estimator.filter().unwrap(), slipped.estimator.filter().unwrap());
         let apart = a.state() - b.state();
         assert!(apart.amax() < 1e-9, "{after} s: {apart}");
         let covariance = (a.covariance() - b.covariance()).component_div(a.covariance()).amax();
         assert!(covariance < 1e-5, "{after} s: {covariance}");
-        assert!(slipped_took < plain_took * 5, "{after} s: {slipped_took:?} against {plain_took:?}");
+        assert!(slipped_took < plain_took * 3, "{after} s: {slipped_took:?} against {plain_took:?}");
     }
 }
 
