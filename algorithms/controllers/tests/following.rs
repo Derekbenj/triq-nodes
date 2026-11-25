@@ -114,22 +114,24 @@ fn a_follower_follows_its_trajectory_until_it_is_stale_then_holds_its_place_and_
 }
 
 #[test]
-fn told_it_has_landed_a_follower_sends_one_command_that_is_not_valid_and_is_silent_until_a_new_trajectory() {
+fn while_its_trajectory_says_it_has_landed_a_follower_answers_every_estimate_with_a_command_that_is_not_valid() {
+    // What a landed trajectory says stays true until one comes that does not say it, whatever its
+    // age: long past the timeout, and across the world starting again, every estimate is answered
+    // with a command that is not valid, with the estimate's time. It is not news.
     let mut following = Following::new(follower(), 0.5);
     following.hear(going());
     for n in 0..=3 {
         following.answer(&south(at(n))).unwrap();
     }
     following.hear(Trajectory { landed: true, ..going() });
-    let goodbye = following.answer(&south(at(4))).unwrap().expect("it says goodbye");
-    assert_eq!((goodbye.time, goodbye.valid), (at(4), false));
-    // Silent, and not holding: a goodbye is not news.
-    for n in 5..=40 {
-        assert_eq!(following.answer(&south(at(n))), Ok(None), "at {}", at(n));
+    let times = (4..=200).map(at).chain((0..=16).map(|n| f64::from(n) / 16.0));
+    for time in times {
+        let goodbye = following.answer(&south(time)).unwrap().expect("it says goodbye");
+        assert_eq!((goodbye.time, goodbye.valid), (time, false));
         assert_eq!(following.take_news(), None);
     }
     following.hear(going());
-    near(&following.answer(&south(at(41))).unwrap().expect("it answers").values, &following_going());
+    near(&following.answer(&south(1.0625)).unwrap().expect("it answers").values, &following_going());
 }
 
 #[test]
@@ -215,21 +217,21 @@ fn a_flatness_follower_follows_its_trajectory_until_it_is_stale_then_holds_its_p
 }
 
 #[test]
-fn told_it_has_landed_a_flatness_follower_sends_one_command_that_is_not_valid_and_is_silent() {
+fn while_its_trajectory_says_it_has_landed_a_flatness_follower_answers_every_estimate_with_a_command_that_is_not_valid()
+{
     let mut following = Following::new(flatness(), 0.5);
     following.hear(going());
     for n in 0..=3 {
         following.answer(&south(at(n))).unwrap();
     }
     following.hear(Trajectory { landed: true, ..going() });
-    let goodbye = following.answer(&south(at(4))).unwrap().expect("it says goodbye");
-    assert_eq!((goodbye.time, goodbye.valid), (at(4), false));
-    for n in 5..=40 {
-        assert_eq!(following.answer(&south(at(n))), Ok(None), "at {}", at(n));
+    for time in (4..=200).map(at).chain((0..=16).map(|n| f64::from(n) / 16.0)) {
+        let goodbye = following.answer(&south(time)).unwrap().expect("it says goodbye");
+        assert_eq!((goodbye.time, goodbye.valid), (time, false));
     }
     assert_eq!(following.take_news(), None);
     following.hear(going());
-    assert!(following.answer(&south(at(41))).unwrap().is_some_and(|command| command.valid));
+    assert!(following.answer(&south(1.0625)).unwrap().is_some_and(|command| command.valid));
 }
 
 #[test]

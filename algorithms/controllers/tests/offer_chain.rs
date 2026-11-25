@@ -213,14 +213,15 @@ fn while_its_path_is_paused_the_follower_holds_the_place_at_rest_and_the_cascade
 #[test]
 fn told_the_vehicle_has_landed_the_goodbye_reaches_the_end_of_the_chain_and_the_wrenches_stop_at_once() -> triq::Result
 {
-    // The trajectory sent with the 17th estimate says the vehicle has landed, and no trajectory
-    // follows it. The follower, which has taken it, answers that estimate with a command that is
-    // not valid; the cascade, if it has not taken that command yet, answers the estimate with the
-    // last it followed, and then lets go. So no wrench answers an estimate after the 17th. In a
-    // stack the follower may take the landed trajectory one estimate later, as the path manager
-    // works it out from the same estimate: the last wrench answers the estimate of LANDED or the
-    // next, 2.5 ms later at 400 Hz. Before, it was a second: the follower's half second and then
-    // the cascade's.
+    // From the 17th estimate on, the trajectory sent with each says the vehicle has landed, as a
+    // path manager that has landed says it for every estimate. The follower, which has taken the
+    // first, answers that estimate, and every one after, with a command that is not valid; the
+    // cascade, if it has not taken the first of those yet, answers the estimate with the last it
+    // followed, and then lets go. So no wrench answers an estimate after the 17th. In a stack the
+    // follower may take the landed trajectory one estimate later, as the path manager works it
+    // out from the same estimate: the last wrench answers the estimate of LANDED or the next,
+    // 2.5 ms later at 400 Hz. Before, it was a second: the follower's half second and then the
+    // cascade's.
     let (rt, path, listener) = started("chain-landed")?;
     for n in 0..=16 {
         send(&rt, &path, n, Some(north()), true)?;
@@ -228,11 +229,12 @@ fn told_the_vehicle_has_landed_the_goodbye_reaches_the_end_of_the_chain_and_the_
     path.trajectory.send(Trajectory { landed: true, ..north() })?;
     wait_until_taken(&rt, "follower", "trajectory", 18);
     send(&rt, &path, 17, None, true)?;
-    // The follower's commands: one for each of the 16 estimates it answered, and its goodbye.
     wait_until_taken(&rt, "cascade", "command", 17);
     for n in 18..=60 {
-        send(&rt, &path, n, None, true)?;
+        send(&rt, &path, n, Some(Trajectory { landed: true, ..north() }), true)?;
     }
+    // The follower's commands: one for each estimate it answered, 1 to 60.
+    wait_until_taken(&rt, "cascade", "command", 60);
     let heard = heard_until(&listener, at(16).time)?;
     assert!(heard.ends_with(&[following(at(16).time)]), "{heard:?}");
     let mut after = Vec::new();
@@ -242,6 +244,39 @@ fn told_the_vehicle_has_landed_the_goodbye_reaches_the_end_of_the_chain_and_the_
     assert!(after.iter().all(|wrench| wrench.time <= at(17).time), "{after:?}");
     // Neither holds: a goodbye is not a failure.
     assert_eq!((errors(&rt, "follower").0, errors(&rt, "cascade").0), (0, 0));
+    Ok(())
+}
+
+#[test]
+fn a_follower_paused_through_the_landing_hears_it_when_it_is_resumed_and_the_cascade_lets_go() -> triq::Result {
+    // Paused at the 9th estimate, the follower hears nothing while the vehicle lands: from the 17th
+    // estimate the path says it has landed, with every estimate, and the cascade, its commands
+    // stale, holds the vehicle still. Resumed at the 30th, the follower takes the newest trajectory
+    // waiting, which says it has landed, answers what waited with commands that are not valid,
+    // and the cascade lets go: no wrench answers an estimate after the 31st.
+    let (rt, path, listener) = started("chain-landed-paused")?;
+    for n in 0..=8 {
+        send(&rt, &path, n, Some(north()), true)?;
+    }
+    rt.pause("follower")?;
+    for n in 9..=29 {
+        let landed = (n >= 17).then_some(Trajectory { landed: true, ..north() });
+        send(&rt, &path, n, landed.or(Some(north())), false)?;
+    }
+    rt.resume("follower")?;
+    wait_until_taken(&rt, "follower", "estimate", 30);
+    for n in 30..=40 {
+        send(&rt, &path, n, Some(Trajectory { landed: true, ..north() }), true)?;
+    }
+    // Its commands: one for each of the 8 estimates it answered before its pause, and one, not
+    // valid, for each of the 32 after, those that waited for it too.
+    wait_until_taken(&rt, "cascade", "command", 40);
+    let mut heard = Vec::new();
+    while let Some(wrench) = listener.wrench.recv()? {
+        heard.push(*wrench);
+    }
+    assert!(heard.iter().any(|wrench| wrench.time == at(29).time), "it held while the follower was paused: {heard:?}");
+    assert!(heard.iter().all(|wrench| wrench.time <= at(31).time), "{heard:?}");
     Ok(())
 }
 
