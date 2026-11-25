@@ -14,7 +14,7 @@ use triq_algorithm_controllers::{
     Cascade, CascadeSettings, FlatnessFollower, FlatnessSettings, Follower, FollowerSettings, Following, PidGains,
     QuaternionController, QuaternionSettings,
 };
-use triq_message_types::{AttitudeCommand, AttitudeReference, ControlCommand, Motion, Trajectory, Wrench, modes};
+use triq_message_types::{AttitudeCommand, AttitudeReference, ControlCommand, Motion, Trajectory, modes};
 
 const OFF: PidGains = PidGains { kp: 0.0, ki: 0.0, kd: 0.0, tau: 0.05, min: None, max: None };
 
@@ -266,16 +266,26 @@ fn cascade_settings() -> CascadeSettings {
     }
 }
 
-/// Roll and pitch held at 1 N m per radian, and the yaw rate at 1 N m per rad/s.
+/// Roll and pitch held at 1 N m per radian, and the yaw rate at 1 N m per rad/s; the velocity north
+/// at 0.1 g per m/s, and down at 0.4.
 fn cascade() -> Cascade {
     let one = PidGains { kp: 1.0, ..OFF };
-    Cascade::new(CascadeSettings { attitude: [one, one, OFF], rates: [OFF, OFF, one], ..cascade_settings() }).unwrap()
+    let velocity = [PidGains { kp: 0.1, ..OFF }, OFF, PidGains { kp: 0.4, ..OFF }];
+    let settings =
+        CascadeSettings { velocity, attitude: [one, one, OFF], rates: [OFF, OFF, one], ..cascade_settings() };
+    Cascade::new(settings).unwrap()
 }
 
-/// Rolled 0.1 rad and pitched 0.05, facing north, and turning right about its own down at 0.3 rad/s.
+/// Rolled 0.1 rad and pitched 0.05, facing north, going north at 2 m/s and sinking at 0.5, and
+/// turning right about its own down at 0.3 rad/s.
 fn tilted(time: f64) -> Motion {
     let attitude = DQuat::from_rotation_y(0.05) * DQuat::from_rotation_x(0.1);
-    Motion { time, attitude: attitude.to_array(), rates: [0.0, 0.0, 0.3], ..Motion::ORIGIN }
+    Motion { time, velocity: [2.0, 0.0, 0.5], attitude: attitude.to_array(), rates: [0.0, 0.0, 0.3], ..Motion::ORIGIN }
+}
+
+/// Roll 0.1, pitch 0.2, turning about down at 0.5 rad/s, with 25 N.
+fn turning() -> ControlCommand {
+    ControlCommand { time: 0.0, mode: modes::ATTITUDE_YAW_RATE_THRUST, values: [0.1, 0.2, 0.5, 25.0], valid: true }
 }
 
 fn wrench_of(command: [f64; 4]) -> ControlCommand {
@@ -283,32 +293,38 @@ fn wrench_of(command: [f64; 4]) -> ControlCommand {
 }
 
 #[test]
-fn a_cascade_follows_its_command_until_it_is_stale_then_holds_the_vehicle_level_with_its_weight() {
-    // Asked for a wrench, it sends it. Held, it is asked for no roll, no pitch and no yaw rate, with
-    // the weight: 1 N m per radian back from the roll and the pitch, 1 N m per rad/s against the
-    // turn, and 20 N.
+fn a_cascade_follows_its_command_until_it_is_stale_then_holds_a_velocity_of_nothing() {
+    // Asked for a roll, a pitch and a turn, it holds them: 1 N m per radian of what is off, and 1
+    // N m per rad/s. Held, it is asked for no velocity and no yaw rate, `VELOCITY_YAW_RATE` with
+    // nothing: going 2 m/s north and sinking at 0.5, that is 0.2 g back and 0.2 g up, a force per
+    // unit of weight along (0.2, 0, 1.2), so no roll, a pitch of atan2(0.2, 1.2) nose up, and 1.2
+    // weights made at the tilt it has, 24 N over cos 0.1 cos 0.05; and against its turn, -0.3 N m,
+    // not the 0.5 rad/s it was turning at before.
     let mut following = Following::new(cascade(), 0.5);
-    following.hear(wrench_of([0.1, 0.2, 0.3, 25.0]));
+    following.hear(turning());
     assert_eq!(following.answer(&tilted(at(0))), Ok(None));
     for n in 1..=8 {
         let wrench = following.answer(&tilted(at(n))).unwrap().expect("it answers");
-        assert_eq!(wrench, Wrench { time: at(n), force: [0.0, 0.0, -25.0], torque: [0.1, 0.2, 0.3] });
+        assert_eq!((wrench.time, wrench.force), (at(n), [0.0, 0.0, -25.0]));
+        near(&wrench.torque, &[0.0, 0.15, 0.2]);
     }
     assert_eq!(following.take_news(), None);
+    let thrust = 24.0 / (0.1f64.cos() * 0.05f64.cos());
     for n in 9..=200 {
         let wrench = following.answer(&tilted(at(n))).unwrap().expect("it holds");
-        assert_eq!((wrench.time, wrench.force), (at(n), [0.0, 0.0, -20.0]));
-        near(&wrench.torque, &[-0.1, -0.05, -0.3]);
+        assert_eq!(wrench.time, at(n));
+        near(&wrench.force, &[0.0, 0.0, -thrust]);
+        near(&wrench.torque, &[-0.1, 0.2f64.atan2(1.2) - 0.05, -0.3]);
         let news = following.take_news();
         if n == 9 {
             let news = news.expect("it says it holds");
-            assert!(news.contains("command stopped coming") && news.contains("level"), "{news}");
+            assert!(news.contains("command stopped coming") && news.contains("still"), "{news}");
         } else {
             assert_eq!(news, None, "at {}", at(n));
         }
     }
-    following.hear(wrench_of([0.1, 0.2, 0.3, 25.0]));
-    assert_eq!(following.answer(&tilted(at(201))).unwrap().expect("it answers").torque, [0.1, 0.2, 0.3]);
+    following.hear(turning());
+    near(&following.answer(&tilted(at(201))).unwrap().expect("it answers").torque, &[0.0, 0.15, 0.2]);
     assert_eq!(following.take_news(), None);
 }
 
@@ -363,15 +379,16 @@ fn quaternion() -> QuaternionController {
         min_thrust: 0.0,
         max_thrust: 100.0,
         max_tilt: None,
+        vertical_damping: 1.0,
         timeout: 0.5,
     };
     QuaternionController::new(settings).unwrap()
 }
 
-/// Facing 1 rad, rolled 0.2 rad, and turning about its own down at 0.3 rad/s.
+/// Facing 1 rad, rolled 0.2 rad, sinking at 0.5 m/s, and turning about its own down at 0.3 rad/s.
 fn banked(time: f64) -> Motion {
     let attitude = DQuat::from_rotation_z(1.0) * DQuat::from_rotation_x(0.2);
-    Motion { time, attitude: attitude.to_array(), rates: [0.0, 0.0, 0.3], ..Motion::ORIGIN }
+    Motion { time, velocity: [0.0, 0.0, 0.5], attitude: attitude.to_array(), rates: [0.0, 0.0, 0.3], ..Motion::ORIGIN }
 }
 
 /// To be as `banked` is, turning as it turns, with 25 N.
@@ -385,10 +402,11 @@ fn as_it_is() -> AttitudeCommand {
 #[test]
 fn a_quaternion_controller_follows_its_command_until_it_is_stale_then_holds_the_vehicle_level_facing_as_it_does() {
     // Asked to be as it is, it needs no torque: nothing is off, and ω × Jω is none for a turn about
-    // a principal axis. Held, it aims level, facing 1 rad as it does, with the weight: the tilt to
-    // take off is 0.2 rad about its front, an error of 2 sin 0.1, turned back at 1 N m per unit;
-    // about down nothing is off, and the turn is damped, -0.3 N m. The 20 N asked along the world's
-    // up is made along the body's, 20 cos 0.2.
+    // a principal axis. Held, it aims level, facing 1 rad as it does, with the weight and what
+    // stops its sinking: the tilt to take off is 0.2 rad about its front, an error of 2 sin 0.1,
+    // turned back at 1 N m per unit; about down nothing is off, and the turn is damped, -0.3 N m.
+    // Sinking at 0.5 m/s, with 1 per second of damping, it asks for 2·(10 + 0.5) = 21 N along the
+    // world's up, made along the body's, 21 cos 0.2.
     let mut following = Following::new(quaternion(), 0.5);
     following.hear(as_it_is());
     assert_eq!(following.answer(&banked(at(0))), Ok(None));
@@ -402,7 +420,7 @@ fn a_quaternion_controller_follows_its_command_until_it_is_stale_then_holds_the_
     for n in 9..=200 {
         let wrench = following.answer(&banked(at(n))).unwrap().expect("it holds");
         assert_eq!(wrench.time, at(n));
-        near(&wrench.force, &[0.0, 0.0, -20.0 * 0.2f64.cos()]);
+        near(&wrench.force, &[0.0, 0.0, -21.0 * 0.2f64.cos()]);
         near(&wrench.torque, &[-2.0 * 0.1f64.sin(), 0.0, -0.3]);
         let news = following.take_news();
         if n == 9 {
@@ -415,6 +433,23 @@ fn a_quaternion_controller_follows_its_command_until_it_is_stale_then_holds_the_
     following.hear(as_it_is());
     near(&following.answer(&banked(at(201))).unwrap().expect("it answers").force, &[0.0, 0.0, -25.0]);
     assert_eq!(following.take_news(), None);
+}
+
+#[test]
+fn a_quaternion_controllers_hold_stops_a_rise_or_a_fall_within_its_thrust_limits() {
+    // Level and held, it asks for the weight and k·v_down more per kilogram, k = 1/s: sinking at
+    // 0.5 m/s, 2·(10 + 0.5) N; rising at 0.5, 2·(10 − 0.5). Rising at 20 m/s it would ask for less
+    // than nothing, and gets the least, none here; falling at 50, for 120 N, and gets the most, 100.
+    for (sinking, thrust) in [(0.5, 21.0), (-0.5, 19.0), (-20.0, 0.0), (50.0, 100.0)] {
+        let mut following = Following::new(quaternion(), 1.0 / 16.0);
+        following.hear(as_it_is());
+        let level = |n: u32| Motion { time: at(n), velocity: [0.0, 0.0, sinking], ..Motion::ORIGIN };
+        following.answer(&level(0)).unwrap();
+        following.answer(&level(1)).unwrap();
+        let held = following.answer(&level(2)).unwrap().expect("it holds");
+        near(&held.force, &[0.0, 0.0, -thrust]);
+        assert!(following.take_news().is_some(), "sinking at {sinking} m/s");
+    }
 }
 
 #[test]

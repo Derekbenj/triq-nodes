@@ -881,19 +881,27 @@ fn in_a_3_m_s_leg_whose_trajectory_stops_for_2_s_or_30_s_each_track_stops_and_ho
 }
 
 #[test]
-fn while_its_follower_is_paused_for_2_s_or_30_s_each_controller_holds_the_vehicle_level_and_aloft() {
+fn while_its_follower_is_paused_for_2_s_or_30_s_each_controller_keeps_the_vehicle_aloft_with_no_rise_or_fall() {
     // The commands stop at 5 s in a hover, and at 10 s in the 3 m/s leg. For half a second the
-    // controller follows the last command, which keeps the vehicle as it was; then it holds it
-    // level with its weight. Level, nothing holds a place, and the rotors' drag across their discs,
-    // c = 0.05·g = 0.49 per second at hover's thrust, slows it: from v it coasts v/c, 6.1 m from
-    // 3 m/s, 1.5 m on in the half second before. So in the leg it goes no more than
-    // v(0.5 + (1 − e^(−c(T − 0.5)))/c): 4.7 m in 2 s and 7.6 m in 30 s, with 0.3 m more while it
-    // levels, which takes it a few tenths of a second at its speed. In a hover it does not move.
-    // Level, the thrust is the weight, and its vertical speed does not change: nothing holds a
-    // height either. While it levels out of the 9° it leaned into the air at 3 m/s, its thrust is
-    // short of the weight by up to W(1 − cos² 9°), 0.9 N, and the drag across its tilted discs
-    // lifts it by up to Tkv sin 9°, 0.8 N, for half a second: on 3.5 kg, no more than 0.05 m/s
-    // either way, which over 30 s is 1.5 m. Gone quiet as the stack did before, it fell.
+    // controller follows the last command, which keeps the vehicle as it was, 1.5 m on in the leg;
+    // then it holds.
+    //
+    // The cascade holds a velocity of nothing. Its velocity loops, 0.1 g per m/s, 0.01 per m and
+    // less 0.1 per m/s², with the rotors' drag c = 0.05·g = 0.49/s, the attitude taken as instant,
+    // obey (1 + 0.98)x'' + (0.98 + 0.49)x' + 0.098x = 0 from 3 m/s: modes of 0.67/s and 0.074/s,
+    // farthest 3.41 m on after 3.7 s, and then back, at no more than 0.25 m/s from 10 s on, as the
+    // integral of the velocity, which is distance, is unlearned. With its tilt's 0.18 s of lag,
+    // 0.54 m more: no more than 5.5 m in all. Its down velocity loop keeps its height.
+    //
+    // The quaternion controller holds level, which holds no place: the drag alone slows it, from v
+    // no more than v(0.5 + (1 − e^(−c(T − 0.5)))/c), 4.7 m in 2 s and 7.6 m in 30 s, and 0.3 m more
+    // while it levels. It stops a rise or fall, dying in 1/k = 1 s.
+    //
+    // Either way, while it levels out of the 9° it leaned into the air at 3 m/s, the thrust falls
+    // short of the weight by up to W(1 − cos² 9°), 0.84 N, or the drag across its tilted discs lifts
+    // it by up to Tkv sin 9°, 0.80 N, for half a second: on 3.5 kg, a vertical speed of 0.12 m/s at
+    // most, which the hold stops, so no more than 0.18 m of height, and from 5 s on, still. Gone
+    // quiet as the stack did before, it fell.
     let c = 0.05 * 9.81;
     for (path, start, speed) in [(&hover as &dyn Fn(f64) -> Trajectory, 5.0, 0.0), (&leg, 10.0, 3.0)] {
         for pause in [2.0, 30.0] {
@@ -902,25 +910,134 @@ fn while_its_follower_is_paused_for_2_s_or_30_s_each_controller_holds_the_vehicl
                 let flight =
                     fly_paused(stack.as_mut(), &mut vehicle, path, start + pause + 1.0, 0.0..0.0, start..start + pause);
                 let at_pause = flight.iter().find(|moment| moment.time >= start).unwrap().body;
-                let level = flight.iter().find(|moment| moment.time >= start + 1.5).unwrap().body;
-                let drift = speed * (0.5 + (1.0 - (-c * (pause - 0.5)).exp()) / c) + 0.3;
+                // From v the cascade goes v/(0.67 − 0.074)·(e^(−0.074t) − e^(−0.67t)), at most 1.137·v.
+                let drift = if name == "the cascade track" {
+                    speed * (0.5 + 1.137 + 0.18)
+                } else {
+                    speed * (0.5 + (1.0 - (-c * (pause - 0.5)).exp()) / c) + 0.1 * speed
+                };
                 for moment in during(&flight, start..start + pause) {
                     let (time, body) = (moment.time, moment.body);
                     let said = format!("{name}, {speed} m/s, paused {pause} s, at {time} s");
                     let moved = (body.position - at_pause.position).truncate().length();
-                    assert!(moved < drift.max(0.01), "{said}: {moved} m");
-                    assert!(body.velocity.z.abs() < 0.05, "{said}: {}", body.velocity);
+                    assert!(moved < drift.max(0.01), "{said}: {moved} m, against {drift} m");
+                    assert!(body.velocity.z.abs() < 0.12, "{said}: {}", body.velocity);
                     let height = (body.position.z - at_pause.position.z).abs();
-                    assert!(height < 0.05 * (time - start + 1.0), "{said}: {height} m");
-                    if time >= start + 1.5 {
-                        let tilt = moment.tilt().to_degrees();
-                        assert!(tilt < 1.0, "{said}: {tilt}°");
-                        assert!(body.rates.z.abs() < 0.01, "{said}: {}", body.rates);
-                        assert!((body.velocity.z - level.velocity.z).abs() < 0.001, "{said}: {}", body.velocity);
+                    assert!(height < 0.18, "{said}: {height} m");
+                    if time >= start + 5.0 {
+                        assert!(body.velocity.z.abs() < 0.005, "{said}: {}", body.velocity);
+                    }
+                    if time >= start + 10.0 && name == "the cascade track" {
+                        assert!(body.velocity.truncate().length() < 0.25, "{said}: {}", body.velocity);
+                    }
+                    if time >= start + 1.5 && name == "the quaternion track" {
+                        assert!(moment.tilt().to_degrees() < 1.0, "{said}: {}°", moment.tilt().to_degrees());
                     }
                 }
             }
         }
+    }
+}
+
+/// Up at 3 m/s, from 3 m up.
+fn climb(t: f64) -> Trajectory {
+    Trajectory { position: [0.0, 0.0, -3.0 - 3.0 * t], velocity: [0.0, 0.0, -3.0], ..Trajectory::default() }
+}
+
+#[test]
+fn a_climb_whose_follower_stops_is_stopped_and_held_there() {
+    // Climbing at 3 m/s, the follower stops for good at 5 s, 18 m up. For half a second the
+    // controller follows the last command, 1.5 m on. Then the cascade, holding a velocity of
+    // nothing, brakes with all its down velocity loop may ask, the least throttle, 1 − 0.4/0.65 =
+    // 0.385 g: 1.19 m in 0.8 s, and 0.54 m more for its lag, 3.3 m on in all. The quaternion
+    // controller asks for the weight less k·3 m/s, 3 m/s² less, within its least thrust: the climb
+    // dies in 1/k = 1 s, 3 m, 4.6 m on in all with the rotors' lag; then it neither rises nor falls.
+    // The cascade's down velocity loop integrates the velocity's error, which is the distance from
+    // where its hold began, 1.5 m on: it creeps back toward there, never past it, at its slow mode,
+    // 0.01/0.4 = 0.025/s, so no faster than 0.025/s times the 1.8 m it went past, 0.045 m/s.
+    // Level with the weight's thrust, both climbed on at nearly 3 m/s for ever.
+    for (name, mut stack) in stacks() {
+        let mut vehicle = Vehicle::on(&climb(0.0), Settings::default());
+        let flight = fly_paused(stack.as_mut(), &mut vehicle, &climb, 40.0, 0.0..0.0, 5.0..40.0);
+        let at_pause = flight.iter().find(|moment| moment.time >= 5.0).unwrap().body;
+        let cascade = name == "the cascade track";
+        let most = if cascade { 3.3 } else { 4.6 };
+        let climbed = farthest(during(&flight, 5.0..40.0).map(|moment| at_pause.position.z - moment.body.position.z));
+        assert!(climbed < most, "{name} climbed {climbed} m on");
+        for moment in during(&flight, 15.0..40.0) {
+            let (time, body) = (moment.time, moment.body);
+            let creep = if cascade { 0.045 } else { 0.001 };
+            assert!(body.velocity.z.abs() < creep, "{name} at {time} s: {}", body.velocity);
+            assert!(at_pause.position.z - body.position.z > 1.5, "{name} at {time} s: {}", body.position);
+        }
+    }
+}
+
+/// Fly the vehicle with the quaternion controller of the defaults alone, told once, at its first
+/// estimate, to hold level with the weight, and then nothing: from the next estimate it holds.
+fn held_alone(vehicle: &mut Vehicle, seconds: f64) -> Vec<Moment> {
+    let mut controller = Following::new(QuaternionController::new(QuaternionSettings::default()).unwrap(), DT);
+    let level = Motion::ORIGIN.attitude;
+    let reference =
+        AttitudeReference { attitude: level, rates: [0.0; 3], angular_acceleration: [0.0; 3], thrust: WEIGHT };
+    controller.hear(AttitudeCommand { time: 0.0, reference, attitude: level, thrust: WEIGHT, valid: true });
+    controller.answer(&vehicle.motion(-DT)).unwrap();
+    let mut heard: Option<(f64, Wrench)> = None;
+    let steps = (seconds / DT).round() as usize;
+    let mut flight = Vec::with_capacity(steps);
+    for n in 0..steps {
+        let time = n as f64 * DT;
+        if let Some(wrench) = controller.answer(&vehicle.motion(time)).unwrap() {
+            heard = Some((time, wrench));
+        }
+        flight.push(Moment {
+            time,
+            body: vehicle.body,
+            trajectory: Trajectory { position: [0.0, 0.0, -50.0], ..Trajectory::default() },
+        });
+        let wrench = heard.as_ref().filter(|(at, _)| time - at <= BODY_TIMEOUT).map(|(_, wrench)| wrench);
+        vehicle.step_heard(wrench);
+    }
+    flight
+}
+
+#[test]
+fn held_by_the_quaternion_controller_alone_from_upside_down_50_m_up_it_turns_over_and_stops_its_fall() {
+    // Upside down 50 m up, rotors at hovering's thrust. It turns over at its most torque, 10 N m on
+    // 0.08 kg m²; while it is over, the least thrust, 21.13 N, pushes it down with gravity, at up to
+    // 15.85 m/s². Turned over within a second, as its loops do from a half turn (see the recovery
+    // above), it is falling at 15.9 m/s at most, 7.9 m down; the hold then asks for the weight and
+    // 15.9 m/s² more, more than the most thrust, 44.9 N, which stops it at 3.02 m/s² in 41.8 m.
+    // That bound is loose, the more so as the turn takes 0.4 s, flown: no more than 50 m down, so
+    // aloft, 5.7 m down flown. Then it neither rises nor falls. Level with the weight's thrust, it
+    // fell all 50 m.
+    let over = DQuat::from_axis_angle(DVec3::new(1.0, 0.2, 0.0).normalize(), PI) * DQuat::from_rotation_z(0.3);
+    let mut vehicle = Vehicle::at([0.0, 0.0, -50.0], [0.0; 3], over, [0.0; 3]);
+    let flight = held_alone(&mut vehicle, 30.0);
+    let fell = farthest(flight.iter().map(|moment| moment.body.position.z + 50.0));
+    assert!(fell < 50.0, "it fell {fell} m");
+    for moment in after(&flight, 20.0) {
+        assert!(moment.body.velocity.z.abs() < 0.01 && moment.tilt() < 0.01, "at {} s: {:?}", moment.time, moment.body);
+    }
+}
+
+#[test]
+fn held_by_the_quaternion_controller_alone_from_a_tumble_at_720_degrees_a_second_it_ends_aloft_and_still() {
+    // Level 20 m up and turning at 4π rad/s about (1, 2, −2)/3. As the tumble above, roll and pitch
+    // stop in a tenth of a second and the turn about down in under 3 s, tilting it 35° at most.
+    // What roll and pitch take, at the least thrust, lifts it half a metre, as with a trajectory to
+    // follow (above): so under a metre up. Held, nothing holds its place: what the tilt pushed it
+    // across, the air alone slows, at c = 0.49/s (3.9 m across, flown). Then it neither rises nor
+    // falls. Level with the weight's thrust, it was left sinking at 0.3 to 0.8 m/s.
+    let spin = (DVec3::new(1.0, 2.0, -2.0) / 3.0 * 4.0 * PI).to_array();
+    let mut vehicle = Vehicle::at([0.0, 0.0, -20.0], [0.0; 3], DQuat::IDENTITY, spin);
+    let flight = held_alone(&mut vehicle, 30.0);
+    let rose = farthest(flight.iter().map(|moment| -20.0 - moment.body.position.z));
+    let fell = farthest(flight.iter().map(|moment| moment.body.position.z + 20.0));
+    assert!(rose < 1.0 && fell < 0.1, "it rose {rose} m and fell {fell} m");
+    for moment in after(&flight, 15.0) {
+        let (time, body) = (moment.time, moment.body);
+        assert!(body.velocity.z.abs() < 0.001 && moment.tilt() < 0.01, "at {time} s: {body:?}");
     }
 }
 
