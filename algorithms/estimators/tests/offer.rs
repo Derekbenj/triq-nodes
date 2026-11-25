@@ -3,7 +3,7 @@
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 use triq::prelude::*;
-use triq_algorithm_estimators::ROSCOPTER;
+use triq_algorithm_estimators::{GPS_HEIGHT, ROSCOPTER};
 use triq_message_types::{Barometer, EstimatorStatus, Gnss, Imu, Magnetometer, Motion, fixes};
 use triq_models::earth::{self, GRAVITY, Origin, Place};
 
@@ -36,6 +36,11 @@ fn settings() -> Value {
 
 /// What a body at rest at the world's origin, level and facing north, reads at `time`.
 fn read(body: &Body, time: f64) -> triq::Result {
+    read_with_a_fix(body, time, 0.0)
+}
+
+/// The same, with a receiver that has it `above` metres over the origin.
+fn read_with_a_fix(body: &Body, time: f64, above: f64) -> triq::Result {
     let origin = Origin::default();
     let field = earth::magnetic_field(Place::from(origin), 2025.0).map_err(Error::Other)?;
     let air = earth::air(origin.altitude).map_err(Error::Other)?;
@@ -44,7 +49,7 @@ fn read(body: &Body, time: f64) -> triq::Result {
         time,
         latitude: origin.latitude,
         longitude: origin.longitude,
-        altitude: origin.altitude,
+        altitude: origin.altitude + above,
         velocity: [0.0; 3],
         fix: fixes::FULL,
     })?;
@@ -54,9 +59,14 @@ fn read(body: &Body, time: f64) -> triq::Result {
 }
 
 fn started(name: &str, settings: Value) -> triq::Result<(Runtime, Body, Listener)> {
+    started_as(ROSCOPTER, name, settings)
+}
+
+/// An estimator of `kind` on a runtime of its own, wired to a body and a listener.
+fn started_as(kind: &str, name: &str, settings: Value) -> triq::Result<(Runtime, Body, Listener)> {
     let rt = Runtime::builder(&format!("{name}{}", std::process::id())).start()?;
     triq_algorithm_estimators::offer(&rt)?;
-    rt.spawn_kind(ROSCOPTER, "estimator", Placement::Dedicated, settings)?;
+    rt.spawn_kind(kind, "estimator", Placement::Dedicated, settings)?;
     let (body, listener) = (rt.attach("body")?, rt.attach("listener")?);
     for sensor in ["imu", "gnss", "barometer", "magnetometer"] {
         rt.connect(&format!("body/{sensor}"), &format!("estimator/{sensor}"))?;
@@ -314,4 +324,31 @@ fn imu_readings_lost_before_it_could_take_them_are_said() -> triq::Result {
         assert!(Instant::now() < deadline, "not said within five seconds: {error}");
         std::thread::sleep(Duration::from_millis(1));
     }
+}
+
+/// The estimate's down once a still body has read sixteen times, the last eight with a receiver
+/// that has it a centimetre higher than before, for an estimator of `kind`.
+fn down_with_a_centimetre_more_altitude(kind: &str, name: &str) -> triq::Result<f64> {
+    let (_rt, body, listener) = started_as(kind, name, settings())?;
+    for n in 0..16 {
+        read_with_a_fix(&body, at(n), if n < 8 { 0.0 } else { 0.01 })?;
+    }
+    let mut down = 0.0;
+    for _ in 3..16 {
+        down = next(&listener)?.0.position[2];
+    }
+    Ok(down)
+}
+
+#[test]
+fn either_kind_stands_where_the_other_does_and_one_of_them_reads_the_receivers_altitude() -> triq::Result {
+    // The same ports, the same settings, the same readings: the barometer's say the body has not
+    // moved, and the receiver's that it is a centimetre higher. ROScopter's own does not read the
+    // altitude, and stays. The other does, and rises by a part of the centimetre, since the
+    // barometer says otherwise.
+    let roscopters = down_with_a_centimetre_more_altitude(ROSCOPTER, "barometers")?;
+    let gps_height = down_with_a_centimetre_more_altitude(GPS_HEIGHT, "gpsheight")?;
+    assert!(roscopters.abs() < 1e-9, "{roscopters} m");
+    assert!(gps_height < -1e-3 && gps_height > -0.01, "{gps_height} m");
+    Ok(())
 }

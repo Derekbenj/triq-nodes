@@ -246,7 +246,9 @@ pub struct Route {
 /// where the estimate has it: over it, and raised to it wherever the leg is lower, so that the
 /// vehicle is asked to rise as the leg rises, from where it is. What it is moved by is `off` where
 /// the leg starts and less as the leg goes on, nothing where it ends: the takeoff ends where its
-/// leg does. Once the vehicle moves, `off` is what it was.
+/// leg does. Once the vehicle moves, `off` is what it was: but a vehicle that is still again
+/// under way, as one whose estimate wandered up past the leg and which was set down again, has
+/// its takeoff raised to it again. It stays over where the vehicle first moved.
 ///
 /// It is only ever raised, and by no more than the estimate is above the leg, so a vehicle that
 /// follows what it is sent exactly is sent the leg as it was planned.
@@ -268,11 +270,16 @@ impl Rise {
         let climb = self.top - self.start;
         let part = |of: [f64; 3]| if climb == 0.0 { 0.0 } else { of[2] / climb };
         let done = part([0.0, 0.0, trajectory.position[2] - self.start]).clamp(0.0, 1.0);
-        self.stands &= DVec3::from(estimate.velocity).length() < settle_speed && done < 1.0;
-        if self.stands {
-            // What would put the takeoff where the estimate has the vehicle, now.
+        let still = DVec3::from(estimate.velocity).length() < settle_speed && done < 1.0;
+        self.stands &= still;
+        if still {
+            // What would put the takeoff where the estimate has the vehicle, now: over it while
+            // it has never moved, and no lower than it whenever it is still.
             let to_it = (DVec3::from(estimate.position) - DVec3::from(trajectory.position)) / (1.0 - done);
-            self.off = DVec3::new(to_it.x, to_it.y, self.off.z.min(to_it.z));
+            if self.stands {
+                (self.off.x, self.off.y) = (to_it.x, to_it.y);
+            }
+            self.off.z = self.off.z.min(to_it.z);
         }
         let moved = |of: [f64; 3], by: f64| (DVec3::from(of) + self.off * by).to_array();
         Trajectory {

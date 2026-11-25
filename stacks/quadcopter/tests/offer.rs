@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use triq::PoolInfo;
 use triq::prelude::*;
 use triq_algorithm_controllers::{CASCADE, CascadeSettings, FollowerSettings, TRAJECTORY_FOLLOWER};
-use triq_algorithm_estimators::ROSCOPTER;
+use triq_algorithm_estimators::{GPS_HEIGHT, ROSCOPTER};
 use triq_algorithm_path_managers::{MANAGER, RouteSettings};
 use triq_algorithm_path_planners::{PLANNER, PlannerSettings};
 use triq_algorithm_sensors::{
@@ -160,13 +160,16 @@ fn the_kind_quadcopter_is_offered_beside_the_other_and_one_made_is_its_ten_nodes
     let _world = offer(&runtime, WorldSettings::default())?;
     let factories = runtime.inventory().factories;
     let kinds: Vec<&str> = factories.iter().map(|factory| factory.kind.as_str()).collect();
-    for kind in [KIND, ON_ESTIMATE, IMU, GNSS, BAROMETER, MAGNETOMETER, ROSCOPTER] {
+    // Both kinds of estimator are offered: the group's, and the other for a person to put in its place.
+    for kind in [KIND, ON_ESTIMATE, IMU, GNSS, BAROMETER, MAGNETOMETER, ROSCOPTER, GPS_HEIGHT] {
         assert!(kinds.contains(&kind), "{kind} is not among {kinds:?}");
     }
     runtime.spawn_kind(ON_ESTIMATE, "alpha", Placement::Dedicated, json!(null))?;
     let nodes = named(&runtime, "alpha.");
     let members = ["baro", "body", "cascade", "estimator", "follower", "gnss", "imu", "mag", "manager", "planner"];
     assert_eq!(nodes, members.map(|member| format!("alpha.{member}")));
+    // Its estimator is the one that reads the GPS's altitude too.
+    assert_eq!(node(&runtime, "alpha.estimator").expect("the node is there").kind, GPS_HEIGHT);
 
     let mut heard: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for name in &nodes {
@@ -211,7 +214,7 @@ fn each_node_of_a_quadcopter_on_its_estimate_has_the_settings_its_group_gives_it
     let shown = |member: &str| node(&runtime, &format!("alpha.{member}")).map(|info| info.params);
     let quadcopter = Quadcopter::default();
     // The manager keeps clear of the ground by the margin; the estimator is told its sensors.
-    let margin = quadcopter.height_margin().expect("the default sensors give a margin");
+    let margin = quadcopter.height_margin();
     let own = RouteSettings::default();
     let manager = RouteSettings {
         min_height: own.min_height + margin,

@@ -1,8 +1,8 @@
 //! The extended Kalman filter: the state and its covariance, a prediction with each IMU reading
 //! and a correction with each reading of another sensor.
 use crate::model::{
-    Covariance, ImuReading, InputJacobian, PITCH, PITCH_LIMIT, ROLL, State, YAW, input_jacobian, rate_of_change,
-    state_jacobian, wrapped,
+    Covariance, ImuReading, InputJacobian, PITCH, PITCH_LIMIT, RECEIVER_ERROR, ROLL, STATES, State, YAW,
+    input_jacobian, rate_of_change, state_jacobian, wrapped,
 };
 use nalgebra::{SMatrix, SVector};
 
@@ -22,6 +22,10 @@ pub struct ProcessNoise {
     pub jerk: f64,
     /// How fast the rates may change, on each axis: (rad/s²)².
     pub angular_acceleration: f64,
+    /// Seconds: how long the receiver's slow error in down takes to forget all but e⁻¹ of itself.
+    /// It wanders about nothing, as a first-order Gauss–Markov error does, where every other state
+    /// keeps what it has. Infinite, it forgets nothing.
+    pub receiver_time_constant: f64,
 }
 
 impl ProcessNoise {
@@ -136,8 +140,12 @@ impl Filter {
         // The Jacobian of Heun's step: with Ã the motion's at the Euler end,
         // I + dt·(A + Ã)/2 + dt²·Ã·A/2.
         let ahead_motion = state_jacobian(&ahead, reading);
-        let transition =
+        let mut transition =
             Covariance::identity() + (motion + ahead_motion) * (dt / 2.0) + ahead_motion * motion * (dt * dt / 2.0);
+        // The receiver's slow error, which no motion moves, keeps e^(−dt/τ) of itself.
+        let kept = (-dt / noise.receiver_time_constant).exp();
+        state[RECEIVER_ERROR] *= kept;
+        transition[(RECEIVER_ERROR, RECEIVER_ERROR)] *= kept;
         let mut covariance =
             transition * self.covariance * transition.transpose() + Covariance::from_diagonal(&noise.states) * dt;
         let mut bias = self.bias.clone();
@@ -173,11 +181,11 @@ impl Filter {
     pub fn correct<const M: usize>(
         &mut self,
         innovation: &SVector<f64, M>,
-        jacobian: &SMatrix<f64, M, 12>,
+        jacobian: &SMatrix<f64, M, STATES>,
         noise: &SMatrix<f64, M, M>,
         gate: f64,
     ) -> Result<(), Refusal> {
-        self.correct_only(innovation, jacobian, noise, gate, &[true; 12])
+        self.correct_only(innovation, jacobian, noise, gate, &[true; STATES])
     }
 
     /// Correct as [`Filter::correct`] does, but only the states `corrected` says: the gain's rows
@@ -191,10 +199,10 @@ impl Filter {
     pub fn correct_only<const M: usize>(
         &mut self,
         innovation: &SVector<f64, M>,
-        jacobian: &SMatrix<f64, M, 12>,
+        jacobian: &SMatrix<f64, M, STATES>,
         noise: &SMatrix<f64, M, M>,
         gate: f64,
-        corrected: &[bool; 12],
+        corrected: &[bool; STATES],
     ) -> Result<(), Refusal> {
         let numbers = innovation.iter().chain(jacobian.iter()).chain(noise.iter());
         if !numbers.copied().all(f64::is_finite) {
@@ -281,12 +289,12 @@ impl Filter {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Considered<const K: usize> {
     variance: SMatrix<f64, K, K>,
-    slope: SMatrix<f64, 12, K>,
+    slope: SMatrix<f64, STATES, K>,
 }
 
 impl<const K: usize> Considered<K> {
     /// An error of variance `variance` that has so far moved the state by `slope` times itself.
-    pub fn new(variance: SMatrix<f64, K, K>, slope: SMatrix<f64, 12, K>) -> Self {
+    pub fn new(variance: SMatrix<f64, K, K>, slope: SMatrix<f64, STATES, K>) -> Self {
         Self { variance, slope }
     }
 
@@ -301,7 +309,7 @@ impl<const K: usize> Considered<K> {
     }
 
     /// Γ.
-    pub fn slope(&self) -> &SMatrix<f64, 12, K> {
+    pub fn slope(&self) -> &SMatrix<f64, STATES, K> {
         &self.slope
     }
 
@@ -312,7 +320,7 @@ impl<const K: usize> Considered<K> {
 
     /// Over a step whose transition is `transition`, in which it moves the state by `moves` times
     /// itself: add to `covariance` what it makes of the step.
-    fn step(&mut self, covariance: &mut Covariance, transition: &Covariance, moves: &SMatrix<f64, 12, K>) {
+    fn step(&mut self, covariance: &mut Covariance, transition: &Covariance, moves: &SMatrix<f64, STATES, K>) {
         let carried = transition * self.slope;
         let with_state = carried * self.variance * moves.transpose();
         *covariance += with_state + with_state.transpose() + moves * self.variance * moves.transpose();

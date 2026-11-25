@@ -10,7 +10,7 @@ use triq_algorithm_estimators::{Answer, RoscopterSettings};
 use triq_message_types::EstimatorStatus;
 use triq_models::earth::{GRAVITY, Origin};
 
-fn standing() -> Truth {
+pub fn standing() -> Truth {
     Truth::still(DVec3::new(3.0, 2.0, -1.0), attitude(0.0, 0.0, 0.7))
 }
 
@@ -18,10 +18,10 @@ fn standing() -> Truth {
 /// Its 0.05% and 99.95% points, worked out by bisection on its regularised incomplete gamma
 /// function, over sixteen. A filter whose covariance is right is outside this band one time in a
 /// thousand at any one time, and at one of five times at most one in 200.
-const BAND: (f64, f64) = (8.374, 16.443);
+pub const BAND: (f64, f64) = (8.374, 16.443);
 
 /// The same for one state: χ² with sixteen degrees of freedom, over sixteen.
-const ONE_STATE_BAND: (f64, f64) = (0.221, 2.582);
+pub const ONE_STATE_BAND: (f64, f64) = (0.221, 2.582);
 
 /// The settings of an estimator whose sensors have white noise alone, as the first trials' do:
 /// the defaults, with no slow error of the receiver and no walk of the barometer's bias or the
@@ -160,7 +160,7 @@ struct OnTheSensors {
 /// errors are densities, so read at 200 Hz it is the same IMU, and the estimator's defaults are as
 /// right for it. The accelerometer's bias, drawn from ±0.05 m/s², the filter counts and does not
 /// estimate; its walk, 2e-4 m/s² per √s, it does not count.
-fn this_workspaces_sensors() -> Errors {
+pub fn this_workspaces_sensors() -> Errors {
     Errors::sensors_crates(200.0)
 }
 
@@ -168,7 +168,7 @@ fn this_workspaces_sensors() -> Errors {
 /// and turning steadily at 5 m/s, at 1 rad/s banked 27° and at 2 rad/s banked 45°, where a tilt
 /// that the accelerometer's bias leaves off, held against the turn, reads as an error of the
 /// gyroscope's bias.
-const ON_THE_SENSORS: [(&str, Flying); 5] = [
+pub const ON_THE_SENSORS: [(&str, Flying); 5] = [
     ("hovering", Flight::still),
     ("cruising", |start| cruising(start, 5.0)),
     ("swaying", swaying),
@@ -352,7 +352,7 @@ fn on_sensors_with_no_accelerometer_bias_it_claims_no_state_more_than_six_times_
 }
 
 /// A flight from where it starts.
-type Flying = fn(Truth) -> Flight;
+pub type Flying = fn(Truth) -> Flight;
 
 /// Flights to lose the IMU's readings in: hovering; cruising at 5 m/s; turning at 1 rad/s, banked
 /// 27°; and tossing, turning at up to 1.4 rad/s every way.

@@ -1,7 +1,6 @@
 //! How the estimator finds itself: what it waits for, and where it starts.
 use crate::source::{Errors, Flight, Run, Sensors, Truth, attitude, circling, climbing};
 use glam::{DQuat, DVec3};
-use triq_algorithm_estimators::model::Covariance;
 use triq_algorithm_estimators::{Roscopter, RoscopterSettings};
 use triq_message_types::Gnss;
 use triq_models::earth::{self, GRAVITY, Origin};
@@ -211,8 +210,9 @@ fn it_reports_the_filters_variances_and_what_the_receiver_and_the_barometer_are_
     }
     let reported = run.estimator.covariance().unwrap();
     assert_eq!(reported.diagonal().as_slice(), status.variance.as_slice());
-    let apart = reported - covariance;
-    assert_eq!(apart, Covariance::from_diagonal(&apart.diagonal()));
+    // Of the vehicle's twelve, as the status is.
+    let apart = reported - covariance.fixed_view::<12, 12>(0, 0);
+    assert_eq!(apart, nalgebra::SMatrix::<f64, 12, 12>::from_diagonal(&apart.diagonal()));
 }
 
 #[test]

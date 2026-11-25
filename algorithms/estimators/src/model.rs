@@ -1,7 +1,7 @@
 //! What the filter keeps of a vehicle, how that moves with an IMU reading, and the Jacobians of
 //! the motion.
 //!
-//! The state is ROScopter's twelve numbers:
+//! The state is ROScopter's twelve numbers, and two more:
 //!
 //! | Index | What | Unit |
 //! | --- | --- | --- |
@@ -9,6 +9,12 @@
 //! | 3, 4, 5 | velocity along the body's front, right and down | m/s |
 //! | 6, 7, 8 | roll, pitch and yaw | rad |
 //! | 9, 10, 11 | what the gyroscope reads when the body does not turn, about its front, right and down | rad/s |
+//! | 12 | how far the barometer's account of down is from down | m |
+//! | 13 | how far the receiver's account of down is from down | m |
+//!
+//! The last two are the slow errors of the two sensors that say where down is. An estimator that
+//! has its down from the barometer alone, as ROScopter's has, does not use them: each stays at
+//! nothing, and nothing reads it ([`Down`]). No motion of the vehicle moves either.
 //!
 //! The body is turned from the world's axes by yaw about down, then pitch about its new right,
 //! then roll about its new front. The IMU is at the body's origin, along the body's axes.
@@ -16,10 +22,17 @@ use nalgebra::{Matrix3, SMatrix, SVector, Vector3};
 use std::f64::consts::{PI, TAU};
 use triq_models::earth::GRAVITY;
 
-pub type State = SVector<f64, 12>;
-pub type Covariance = SMatrix<f64, 12, 12>;
+/// How many numbers the filter keeps: the twelve of how the vehicle moves, and two more.
+pub const STATES: usize = 14;
+/// How many of them are how the vehicle moves, and its gyroscope's bias: the first twelve.
+pub const VEHICLE: usize = 12;
+
+pub type State = SVector<f64, STATES>;
+pub type Covariance = SMatrix<f64, STATES, STATES>;
 /// How the state's rate of change follows the six numbers of an IMU reading.
-pub type InputJacobian = SMatrix<f64, 12, 6>;
+pub type InputJacobian = SMatrix<f64, STATES, 6>;
+/// The covariance of how the vehicle moves, and its gyroscope's bias: of the first twelve.
+pub type Reported = SMatrix<f64, VEHICLE, VEHICLE>;
 
 /// Where each part of the state starts.
 pub const POSITION: usize = 0;
@@ -29,6 +42,24 @@ pub const GYRO_BIAS: usize = 9;
 pub const ROLL: usize = 6;
 pub const PITCH: usize = 7;
 pub const YAW: usize = 8;
+/// How far the barometer's account of down is from the truth, in metres.
+pub const BAROMETER_ERROR: usize = 12;
+/// How far the receiver's account of down is from the truth, in metres.
+pub const RECEIVER_ERROR: usize = 13;
+
+/// What says where down is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Down {
+    /// The barometer alone, anchored at the receiver's altitude when the estimator starts, as
+    /// ROScopter's is. Down is then the barometer's own account of it, which is off from the
+    /// truth by where it was anchored and by its bias's walk since; the receiver's altitude is not
+    /// read again, and the two slow errors are not used.
+    Barometer,
+    /// The barometer and the receiver's altitude, each with its slow error a state: the
+    /// barometer's walks, and the receiver's wanders about nothing. Down is the truth, as well as
+    /// the two together know it.
+    Both,
+}
 
 /// The most pitch, either way, at which the filter works: ROScopter's `max_estimated_theta`,
 /// 80°. Roll, pitch and yaw are not defined at ±90°, and short of it their rates grow as

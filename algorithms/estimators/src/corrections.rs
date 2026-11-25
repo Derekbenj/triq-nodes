@@ -3,7 +3,8 @@
 use crate::filter::{Filter, Refusal};
 use crate::measurements::{self, PressureAnchor};
 use crate::model::{
-    ANGLES, Covariance, GYRO_BIAS, PITCH, POSITION, ROLL, VELOCITY, YAW, rotation, rotation_derivatives, wrapped,
+    ANGLES, BAROMETER_ERROR, Covariance, Down, GYRO_BIAS, PITCH, POSITION, RECEIVER_ERROR, ROLL, STATES, VELOCITY, YAW,
+    rotation, rotation_derivatives, wrapped,
 };
 use crate::readings::Reading;
 use nalgebra::{Matrix2, Matrix3, SMatrix, SVector, Vector3};
@@ -38,15 +39,56 @@ pub struct Frame<'a> {
     pub declination: f64,
     /// The earth's field there, north, east and down, in tesla, turned to the declination.
     pub field: &'a Vector3<f64>,
+    /// What the estimator has its down from.
+    pub down: Down,
 }
 
-/// Correct `filter` by `reading`, at the time the filter has been predicted to.
+/// Correct `filter` by `reading`, at the time the filter has been predicted to. Where down is
+/// from the barometer and the receiver both, a fix is its altitude too, all of it or none, and a
+/// pressure is read at the barometer's account of down.
 pub fn put_in(filter: &mut Filter, reading: &Reading, frame: &Frame, noise: &SensorNoise) -> Result<(), Refusal> {
-    match reading {
-        Reading::Gnss(fix) => gnss(filter, fix, frame.origin, noise),
-        Reading::Barometer(barometer) => pressure(filter, barometer, frame.anchor, frame.origin.altitude, noise),
-        Reading::Magnetometer(magnetometer) => heading(filter, magnetometer, frame.field, frame.declination, noise),
+    let altitude = frame.origin.altitude;
+    match (reading, frame.down) {
+        (Reading::Gnss(fix), Down::Barometer) => gnss(filter, fix, frame.origin, noise),
+        (Reading::Gnss(fix), Down::Both) => {
+            let mut corrected = filter.clone();
+            gnss(&mut corrected, fix, frame.origin, noise)?;
+            self::altitude(&mut corrected, fix, frame.origin, noise)?;
+            *filter = corrected;
+            Ok(())
+        }
+        (Reading::Barometer(barometer), Down::Barometer) => pressure(filter, barometer, frame.anchor, altitude, noise),
+        (Reading::Barometer(barometer), Down::Both) => {
+            pressure_with_error(filter, barometer, frame.anchor, altitude, noise)
+        }
+        (Reading::Magnetometer(magnetometer), _) => {
+            heading(filter, magnetometer, frame.field, frame.declination, noise)
+        }
     }
+}
+
+/// A fix's altitude, as a down from the origin: what it says of the state's down and the
+/// receiver's slow error together, with a fix's own noise.
+pub fn altitude(filter: &mut Filter, fix: &Gnss, origin: &Origin, noise: &SensorNoise) -> Result<(), Refusal> {
+    let expected = measurements::altitude(filter.state());
+    let innovation = SVector::<f64, 1>::new(origin.altitude - fix.altitude - expected.reading[0]);
+    let covariance = SMatrix::<f64, 1, 1>::new(noise.gnss_position.powi(2));
+    filter.correct(&innovation, &expected.jacobian, &covariance, noise.gate)
+}
+
+/// A pressure, read at the barometer's account of down, the state's down and the barometer's
+/// error: what it says of the two together, with its white noise.
+pub fn pressure_with_error(
+    filter: &mut Filter,
+    barometer: &Barometer,
+    anchor: &PressureAnchor,
+    altitude: f64,
+    noise: &SensorNoise,
+) -> Result<(), Refusal> {
+    let expected = measurements::pressure_with_error(filter.state(), anchor, altitude).map_err(Refusal::Unusable)?;
+    let innovation = SVector::<f64, 1>::new(barometer.pressure - expected.reading[0]);
+    let covariance = SMatrix::<f64, 1, 1>::new(noise.barometer.powi(2));
+    filter.correct(&innovation, &expected.jacobian, &covariance, noise.gate)
 }
 
 /// A fix: north and east from the origin through the origin's map, and the velocity north, east
@@ -111,7 +153,7 @@ pub fn heading(
     let innovation = SVector::<f64, 1>::new(wrapped(heading.heading - filter.state()[YAW]));
     let field = noise.magnetometer * heading.field_sensitivity;
     let covariance = SMatrix::<f64, 1, 1>::new(field * field + noise.heading.powi(2));
-    let mut corrected = [false; 12];
+    let mut corrected = [false; STATES];
     (corrected[YAW], corrected[GYRO_BIAS + 2]) = (true, true);
     filter.correct_only(&innovation, &heading.jacobian, &covariance, noise.gate, &corrected)
 }
@@ -149,6 +191,75 @@ pub fn take_fix(filter: &mut Filter, fix: &Gnss, origin: &Origin, noise: &Sensor
     let mut own = Covariance::zeros();
     own.fixed_view_mut::<2, 2>(POSITION, POSITION).copy_from(&(Matrix2::identity() * noise.gnss_position.powi(2)));
     own.fixed_view_mut::<3, 3>(VELOCITY, VELOCITY).copy_from(&(turn.transpose() * fix_velocity * turn));
+    filter.take(state, &follows, &own)
+}
+
+/// Take the fix for where the vehicle is, how it moves, and how high it is: [`take_fix`], and its
+/// altitude for the state's down, less the receiver's slow error as the filter has it. The
+/// barometer's account of down, the state's down and the barometer's error together, is left as it
+/// was: the barometer's error moves the other way.
+///
+/// Down is then off by a fix's own noise, and by all of the error in the receiver's slow error,
+/// the other way. The barometer's error is off by what it was, by what down was, and by all of
+/// what down now is, the other way.
+pub fn take_fix_with_altitude(
+    filter: &mut Filter,
+    fix: &Gnss,
+    origin: &Origin,
+    noise: &SensorNoise,
+) -> Result<(), String> {
+    const DOWN: usize = POSITION + 2;
+    let mut taken = filter.clone();
+    take_fix(&mut taken, fix, origin, noise)?;
+    let mut state = *taken.state();
+    let down = origin.altitude - fix.altitude - state[RECEIVER_ERROR];
+    state[BAROMETER_ERROR] += state[DOWN] - down;
+    state[DOWN] = down;
+    let mut follows = Covariance::identity();
+    (follows[(DOWN, DOWN)], follows[(DOWN, RECEIVER_ERROR)]) = (0.0, -1.0);
+    (follows[(BAROMETER_ERROR, DOWN)], follows[(BAROMETER_ERROR, RECEIVER_ERROR)]) = (1.0, 1.0);
+    let fixes = noise.gnss_position.powi(2);
+    let mut own = Covariance::zeros();
+    (own[(DOWN, DOWN)], own[(BAROMETER_ERROR, BAROMETER_ERROR)]) = (fixes, fixes);
+    (own[(DOWN, BAROMETER_ERROR)], own[(BAROMETER_ERROR, DOWN)]) = (-fixes, -fixes);
+    taken.take(state, &follows, &own)?;
+    *filter = taken;
+    Ok(())
+}
+
+/// Take the barometer's error from its newest pressures, for when every pressure has been refused
+/// for long enough that the weather, not the filter, has changed, or the vehicle is not where the
+/// filter has it: at the mean of `pressures`, each a time and pascals, against the down the filter
+/// has, carried back to their mean time by its velocity down.
+///
+/// The barometer's account of down there is where its anchor's curve has that mean pressure, under
+/// an origin `altitude` metres above the sea. Its error is that less the filter's down: off by the
+/// mean pressure's noise over the slope and its bias's walk since, and by all of the filter's error
+/// in down, the other way.
+pub fn take_pressures(
+    filter: &mut Filter,
+    anchor: &PressureAnchor,
+    pressures: &[(f64, f64)],
+    time: f64,
+    altitude: f64,
+    noise: &SensorNoise,
+) -> Result<(), String> {
+    let count = pressures.len() as f64;
+    let mean_time = pressures.iter().map(|(time, _)| time).sum::<f64>() / count;
+    let mean = pressures.iter().map(|(_, pressure)| pressure).sum::<f64>() / count;
+    let mut state = *filter.state();
+    let falling = (rotation(&state.fixed_rows::<3>(ANGLES).into_owned()) * state.fixed_rows::<3>(VELOCITY)).z;
+    let down = state[POSITION + 2] - falling * (time - mean_time);
+    let scale = anchor.pressure / earth::air(altitude - anchor.down)?.pressure;
+    let account = altitude - earth::pressure_altitude(mean / scale)?;
+    state[BAROMETER_ERROR] = account - down;
+    let slope = earth::air(altitude - account)?.pressure_slope;
+    let (first, last) = (pressures[0].0, pressures[pressures.len() - 1].0);
+    let walked = (noise.barometer_walk / slope).powi(2) * (time - (last - (last - first) / 3.0));
+    let mut follows = Covariance::identity();
+    (follows[(BAROMETER_ERROR, BAROMETER_ERROR)], follows[(BAROMETER_ERROR, POSITION + 2)]) = (0.0, -1.0);
+    let mut own = Covariance::zeros();
+    own[(BAROMETER_ERROR, BAROMETER_ERROR)] = (noise.barometer / (count.sqrt() * slope)).powi(2) + walked;
     filter.take(state, &follows, &own)
 }
 

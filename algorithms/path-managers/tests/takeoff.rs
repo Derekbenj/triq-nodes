@@ -4,7 +4,8 @@
 //! when it began, the takeoff would be under its vehicle, which would stand until it came past.
 //! So while the vehicle has not moved, its takeoff is moved to where the estimate has it: over
 //! it, and raised to it wherever the leg is lower. What it is moved by is less as the leg goes on,
-//! and nothing where the leg ends; once the vehicle moves, it is what it was then.
+//! and nothing where the leg ends; once the vehicle moves, it is what it was then, but that a
+//! vehicle that comes to rest again under way has its takeoff raised to it again.
 //!
 //! By default a path manager takes off to 2 m above the ground at 0.5 m/s, a quintic leg of
 //! 1.875 × 2/0.5 = 7.5 s, and a vehicle slower than 0.1 m/s has not moved.
@@ -163,4 +164,51 @@ fn a_takeoff_that_does_not_begin_from_a_standing_vehicle_is_as_it_is_planned() {
         let moved: [f64; 3] = std::array::from_fn(|axis| trajectory.position[axis] - from[axis]);
         near(moved, expected.position, &format!("at the {n}th estimate"));
     }
+}
+
+#[test]
+fn a_vehicle_that_comes_to_rest_again_has_its_takeoff_raised_to_it_again_and_no_more() {
+    // It stands half a second, lifts at 0.2 m/s for half a second, and is then still again, its
+    // estimate 0.3 m above the leg and a metre north of it: as one that left the ground and whose
+    // estimate then wandered up past a leg that has hardly begun to climb, which would be asked
+    // for less than its weight and set down again. The takeoff is raised to it, and from then
+    // rises as the leg does. It stays over where the vehicle stood when it first moved: only a
+    // vehicle that has never moved is where its takeoff is over. An estimate under the takeoff
+    // lowers nothing.
+    let mut route = told_to_fly();
+    let stood = wandered(at(8));
+    let (done, _) = climbed(at(8));
+    let over = stood[0] / (1.0 - done);
+    let mut raised = 0.0;
+    for n in 0..=48 {
+        let (leg, _) = moved_by([0.0; 3], at(n));
+        let (has, velocity) = match n {
+            0..=8 => (wandered(at(n)), [0.0; 3]),
+            9..=16 => ([stood[0], 0.0, stood[2] - 0.2 * (at(n) - at(8))], [0.0, 0.0, -0.2]),
+            17..=32 => ([1.0, 0.0, leg[2] - 0.3], [0.0; 3]),
+            _ => ([1.0, 0.0, leg[2] + 0.5], [0.0; 3]),
+        };
+        let (trajectory, _) = route.step(&estimate(at(n), has, velocity)).unwrap().expect("it sends");
+        let (done, _) = climbed(at(n));
+        if (17..=32).contains(&n) {
+            assert!((trajectory.position[2] - has[2]).abs() < 1e-9, "at {} s it is not at the estimate", at(n));
+            raised = (trajectory.position[2] - leg[2]) / (1.0 - done);
+        }
+        if n > 32 {
+            // What it was raised by where the leg starts is what it was when the vehicle was last
+            // above it, and less of it is left as the leg goes on.
+            let expected = leg[2] + raised * (1.0 - done);
+            assert!((trajectory.position[2] - expected).abs() < 1e-9, "at {} s it was lowered", at(n));
+        }
+        if n > 8 {
+            let north = over * (1.0 - done);
+            assert!(
+                (trajectory.position[0] - north).abs() < 1e-9,
+                "at {} s it is {} north",
+                at(n),
+                trajectory.position[0]
+            );
+        }
+    }
+    assert!(raised < -0.3, "it was raised by {raised} m where the leg starts");
 }

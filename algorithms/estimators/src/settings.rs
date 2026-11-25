@@ -3,7 +3,7 @@
 use crate::corrections::SensorNoise;
 use crate::filter::ProcessNoise;
 use crate::measurements::PressureAnchor;
-use crate::model::State;
+use crate::model::{BAROMETER_ERROR, Down, POSITION, RECEIVER_ERROR, State};
 use crate::report::Accounts;
 use crate::starting::StartSettings;
 use nalgebra::{Rotation3, Vector3};
@@ -199,14 +199,31 @@ impl Settings {
         let receivers = 2.0 * self.gnss_horizontal_sigma.powi(2) / self.gnss_error_time_constant;
         let barometers = (self.barometer_bias_walk / slope).powi(2);
         let bias = self.gyroscope_bias_walk.powi(2);
-        let states = [receivers, receivers, barometers].into_iter().chain([0.0; 6]).chain([bias; 3]);
+        let states = [receivers, receivers, barometers].into_iter().chain([0.0; 6]).chain([bias; 3]).chain([0.0; 2]);
         ProcessNoise {
             states: State::from_iterator(states),
             accelerometer: self.accelerometer_noise * self.accelerometer_noise,
             gyroscope: self.gyroscope_noise * self.gyroscope_noise,
             jerk: self.jerk * self.jerk,
             angular_acceleration: self.angular_acceleration * self.angular_acceleration,
+            receiver_time_constant: f64::INFINITY,
         }
+    }
+
+    /// The same for an estimator that has its down from `down`. Where that is the barometer and
+    /// the receiver's altitude both, down is the truth, and nothing moves it but the vehicle: the
+    /// barometer's account of down wanders from it as its bias walks, over the slope; and the
+    /// receiver's as its slow error does, σ·√(2/τ) per √s, forgetting itself over τ.
+    pub fn process_as(&self, down: Down, slope: f64) -> ProcessNoise {
+        let mut noise = self.process(slope);
+        if down == Down::Both {
+            let (barometers, time_constant) = (noise.states[POSITION + 2], self.gnss_error_time_constant);
+            noise.states[POSITION + 2] = 0.0;
+            noise.states[BAROMETER_ERROR] = barometers;
+            noise.states[RECEIVER_ERROR] = 2.0 * self.gnss_vertical_sigma.powi(2) / time_constant;
+            noise.receiver_time_constant = time_constant;
+        }
+        noise
     }
 
     /// The noise of the sensors besides the IMU, and the gate, as the corrections take them.
@@ -225,7 +242,18 @@ impl Settings {
     /// What the receiver's and the barometer's own accounts of where the vehicle is are off by,
     /// with the barometer anchored at `anchor`.
     pub fn accounts<'a>(&self, anchor: &'a PressureAnchor) -> Accounts<'a> {
-        Accounts { horizontal: self.gnss_horizontal_sigma.powi(2), anchor, walk: self.barometer_bias_walk }
+        let horizontal = self.gnss_horizontal_sigma.powi(2);
+        Accounts { horizontal, barometers: Some((anchor, self.barometer_bias_walk)) }
+    }
+
+    /// The same for an estimator that has its down from `down`. Where that is the barometer and
+    /// the receiver's altitude both, north and east are still the receiver's account, and down is
+    /// no sensor's: it is the truth.
+    pub fn accounts_as<'a>(&self, down: Down, anchor: &'a PressureAnchor) -> Accounts<'a> {
+        match down {
+            Down::Barometer => self.accounts(anchor),
+            Down::Both => Accounts { barometers: None, ..self.accounts(anchor) },
+        }
     }
 
     /// The declination: the setting's, or the field's at the origin on `date`. For settings that
@@ -245,9 +273,16 @@ impl Settings {
         Ok(Rotation3::from_axis_angle(&Vector3::z_axis(), turn) * Vector3::new(field.x, field.y, field.z))
     }
 
-    /// What a start needs, with the declination and the field worked out.
+    /// What a start needs, with the declination and the field worked out, for an estimator whose
+    /// down is the barometer's account.
     pub fn start(&self, declination: f64, field: Vector3<f64>) -> StartSettings<'_> {
+        self.start_as(Down::Barometer, declination, field)
+    }
+
+    /// What a start needs, for an estimator that has its down from `down`.
+    pub fn start_as(&self, down: Down, declination: f64, field: Vector3<f64>) -> StartSettings<'_> {
         StartSettings {
+            down,
             origin: &self.origin,
             pressure_readings: self.pressure_readings,
             declination,

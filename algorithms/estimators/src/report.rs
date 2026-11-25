@@ -9,7 +9,7 @@
 //! themselves off by, which does not depend on the filter's error, so that the variances add.
 use crate::filter::Filter;
 use crate::measurements::PressureAnchor;
-use crate::model::{ANGLES, Covariance, GYRO_BIAS, PITCH, ROLL, VELOCITY, YAW, rotation};
+use crate::model::{ANGLES, GYRO_BIAS, PITCH, ROLL, Reported, VEHICLE, VELOCITY, YAW, rotation};
 use crate::readings::Refused;
 use nalgebra::{UnitQuaternion, Vector3};
 use triq_message_types::{EstimatorStatus, Imu, Motion};
@@ -22,10 +22,9 @@ pub struct Accounts<'a> {
     /// The variance of the receiver's slow error on north, and on east, in m². It is steady: the
     /// same at any time.
     pub horizontal: f64,
-    /// Where the barometer was anchored, and how far its account was from the truth there.
-    pub anchor: &'a PressureAnchor,
-    /// How fast the barometer's bias walks, in Pa per √s.
-    pub walk: f64,
+    /// Where the barometer was anchored, and how fast its bias walks, in Pa per √s, where down is
+    /// the barometer's account. None where down is the truth, with the barometer's error a state.
+    pub barometers: Option<(&'a PressureAnchor, f64)>,
 }
 
 impl Accounts<'_> {
@@ -36,11 +35,13 @@ impl Accounts<'_> {
     /// mean pressure it was anchored at, and the walk since, which cancel in the estimate's error
     /// against the truth: this counts them twice, 0.01 m² at the defaults against the account's
     /// 8.8 m², until the pressures that follow have taken them out of the filter's error.
-    pub fn covariance(&self, filter: &Filter, time: f64) -> Covariance {
-        let mut covariance = *filter.covariance();
+    pub fn covariance(&self, filter: &Filter, time: f64) -> Reported {
+        let mut covariance = filter.covariance().fixed_view::<VEHICLE, VEHICLE>(0, 0).into_owned();
         covariance[(0, 0)] += self.horizontal;
         covariance[(1, 1)] += self.horizontal;
-        covariance[(2, 2)] += self.anchor.down_variance(self.walk, time);
+        if let Some((anchor, walk)) = self.barometers {
+            covariance[(2, 2)] += anchor.down_variance(walk, time);
+        }
         covariance
     }
 }
@@ -67,12 +68,7 @@ pub fn motion(filter: &Filter, imu: &Imu) -> Motion {
 /// The status that goes with the IMU reading of `time`, with the filter, and the covariance of its
 /// estimate against the truth, once it has found itself. Until then it is `located: false`, its
 /// gyroscope bias zero, and its variances infinite: it knows nothing of the state yet.
-pub fn status(
-    time: f64,
-    origin: &Origin,
-    refused: &Refused,
-    located: Option<(&Filter, &Covariance)>,
-) -> EstimatorStatus {
+pub fn status(time: f64, origin: &Origin, refused: &Refused, located: Option<(&Filter, &Reported)>) -> EstimatorStatus {
     let Origin { latitude, longitude, altitude } = *origin;
     let mut status = EstimatorStatus {
         time,

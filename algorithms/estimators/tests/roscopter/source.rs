@@ -312,6 +312,8 @@ pub struct Errors {
     pub gyroscope_bias_walk: f64,
     /// Metres north and east, each reading.
     pub gnss_position_noise: f64,
+    /// Metres of altitude, each reading: for an estimator that reads the altitude all the way.
+    pub gnss_altitude_noise: f64,
     /// The steady deviation of the receiver's wandering error on north and east each, and on
     /// down, in metres, and its time constant.
     pub gnss_horizontal_sigma: f64,
@@ -341,6 +343,7 @@ impl Errors {
         gyroscope_bias_range: 0.0,
         gyroscope_bias_walk: 0.0,
         gnss_position_noise: 0.0,
+        gnss_altitude_noise: 0.0,
         gnss_horizontal_sigma: 0.0,
         gnss_vertical_sigma: 0.0,
         gnss_error_time_constant: 1.0,
@@ -366,6 +369,7 @@ impl Errors {
             gyroscope_bias_range: 0.005,
             gyroscope_bias_walk: 2e-5,
             gnss_position_noise: 0.0,
+            gnss_altitude_noise: 0.0,
             gnss_horizontal_sigma: 1.5575,
             gnss_vertical_sigma: 2.9666,
             gnss_error_time_constant: 1100.0,
@@ -476,6 +480,9 @@ pub struct Sensors {
     gyroscope_walk: Walking,
     /// The streams of the IMU, the receiver, the barometer and the magnetometer.
     streams: [Normal; 4],
+    /// The stream of the altitude's own noise: its own, so that a receiver with none reads as it
+    /// did before there was any.
+    altitude: Normal,
 }
 
 impl Sensors {
@@ -505,6 +512,7 @@ impl Sensors {
             accelerometer_walk: Walking::new(errors.accelerometer_bias_walk),
             gyroscope_walk: Walking::new(errors.gyroscope_bias_walk),
             streams,
+            altitude: Normal::new(u64::MAX - seed),
         }
     }
 
@@ -534,7 +542,8 @@ impl Sensors {
     pub fn gnss(&mut self, truth: &Truth) -> Gnss {
         let gnss = &mut self.streams[1];
         let wandered = self.gnss_error.at(truth.time, gnss);
-        let white = self.errors.gnss_position_noise * DVec3::new(gnss.next(), gnss.next(), 0.0);
+        let mut white = self.errors.gnss_position_noise * DVec3::new(gnss.next(), gnss.next(), 0.0);
+        white.z = self.errors.gnss_altitude_noise * self.altitude.next();
         let place = self.origin.place(truth.position + self.gnss_offset + wandered + white).unwrap();
         let velocity = truth.velocity + self.errors.gnss_velocity_noise * gnss.three();
         Gnss {
@@ -787,7 +796,8 @@ impl Run {
     pub fn error(&self) -> SVector<f64, 12> {
         let filter = self.estimator.filter().expect("the estimator has found itself");
         let truth = self.flight.truth.state(self.sensors.gyroscope_bias_now());
-        wrapped(filter.state() - truth)
+        // Of the vehicle's twelve: the two slow errors after them are the sensors', not its.
+        wrapped(filter.state().fixed_rows::<12>(0) - truth)
     }
 
     /// The normalised estimation error squared, eᵀP⁻¹e, of its error against the truth with the
@@ -816,7 +826,7 @@ impl Run {
     /// from the sensors' own accounts.
     pub fn own_nees(&mut self) -> f64 {
         let error = self.own_error();
-        let covariance = self.estimator.filter().unwrap().covariance();
+        let covariance = self.estimator.filter().unwrap().covariance().fixed_view::<12, 12>(0, 0).into_owned();
         error.dot(&covariance.cholesky().unwrap().solve(&error))
     }
 }

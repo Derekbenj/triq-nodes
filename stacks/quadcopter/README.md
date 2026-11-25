@@ -54,17 +54,17 @@ triq connect quadcopter/world/bodies bevy/bodies/bodies           # Bevy draws e
 
 triq spawn quadcopter quadcopter alpha                            # alpha.imu, alpha.gnss, ... on the ground at the origin, on its estimate
 triq spawn quadcopter quadcopter_truth bravo                      # beside it, 1.07 m east, on its body's state
-triq change quadcopter/alpha.planner '{"waypoints": [{"position": [10, 0, -12], "hold_seconds": 5}, {"position": [10, 10, -12]}]}'
+triq change quadcopter/alpha.planner '{"waypoints": [{"position": [10, 0, -13], "hold_seconds": 5}, {"position": [10, 10, -13]}]}'
 triq change quadcopter/bravo.planner '{"waypoints": [{"position": [5, 0, -3], "hold_seconds": 5}, {"position": [5, 5, -3]}]}'
 ```
 
 Each stands with its rotors still until it is given a mission; alpha's estimator finds itself a
 second after it is made, and until then its stack has nothing to answer. Within a second each
 planner sends its mission. bravo takes off to 2 m up, holds a second, flies its waypoints and holds
-at its last for ever. alpha does the same on its estimate, no lower than 11.82 m up and taking off
-to 13.32 m (below, "The kind `quadcopter`"): it climbs for some 50 s, at the 0.5 m/s a takeoff
-keeps to. Places are metres north, east and down from the world's origin, so 12 m up is a down of
--12. Then:
+at its last for ever. alpha does the same on its estimate, no lower than 12.37 m up and taking off
+to 13.87 m (below, "The kind `quadcopter`"): it climbs for some 50 s, at the 0.5 m/s a takeoff
+keeps to. Places are metres north, east and down from the world's origin, so 13 m up is a down of
+-13. Then:
 
 ```sh
 triq change quadcopter/alpha.manager '{"action": "land"}'         # it comes down where it is, lands, and its rotors stop
@@ -93,13 +93,13 @@ triq connect quadcopter/alpha.estimator/estimate watch/watch/estimate
 ```
 
 ```
-alpha  100.6 s  north 11.12 east 10.44 up 12.10  holding, waypoint 1  thrust 34.9 N  | by its estimate north 9.96 east 10.02 up 11.82
-alpha  173.1 s  north  9.79 east 10.12 up  0.10  landed, waypoint -1  no wrench since 166.3 s: rotors stopped  | by its estimate north 10.23 east 10.22 up -0.38
+alpha   88.3 s  north 10.98 east 10.21 up 12.40  holding, waypoint 1  thrust 33.9 N  | by its estimate north 9.93 east 9.92 up 13.04
+alpha  173.0 s  north  9.84 east 10.08 up  0.10  landed, waypoint -1  no wrench since 169.8 s: rotors stopped  | by its estimate north 10.29 east 10.20 up 1.19
 ```
 
 Those two lines are from one of each kind flown so by hand: alpha, on its estimate, took off,
 flew both waypoints above, a metre from them by its receiver's error, was told to land at
-107.6 s, was on the ground 59 s later and had landed 2 s after that; bravo, on its body's state,
+108.5 s, was on the ground 58 s later and had landed 3 s after that; bravo, on its body's state,
 held each waypoint within 2 cm, and had landed 13 s after it was told to. Every node of both was
 running at the end with nothing to report, and none had lost a message from another.
 
@@ -108,7 +108,7 @@ leaves the rest, as every command here does. `triq set` gives a node all of its 
 what it leaves out is its default again: `triq set quadcopter/alpha.manager '{"action": "land"}'`
 would also put the heights the group gives a quadcopter on its estimate back to the manager's own,
 which are for a height known to a tenth of a metre, and it would hold as low as half a metre up by
-an estimate that may be 11 m off.
+an estimate that may be 12 m off.
 
 **Watching one through a camera that follows it.** The program offers two kinds that say where
 to look from (`algorithms/viewpoints`' README): `chase`, a camera's place behind or around
@@ -155,25 +155,26 @@ sinks some centimetres as its rotors come up to speed.
 ```sh
 triq change quadcopter/bravo.body '{"position": [0, 5, -20]}'     # bravo hangs 20 m up, 5 m east
 triq change quadcopter/bravo.planner '{"waypoints": [{"position": [5, 5, -20]}]}'   # and flies from there
-
-triq pause quadcopter/alpha.estimator                             # on its estimate: its estimator is paused,
-triq change quadcopter/alpha.body '{"position": [0, 0, -20]}'     # the body moved,
-triq resume quadcopter/alpha.estimator                            # and a second or more later the estimator resumed
 ```
 
-On its estimate the estimator must find itself again where the body now is. Paused for more than
-its longest gap, 0.2 s, and long enough to lose IMU readings, a second, it starts again when it
-is resumed, says so, and finds itself there a second later. Left running across the move, it
-refuses the fixes of the new place for 5 s and then takes one for where it is, north and east;
-but it has its height from its barometer alone, takes the fall in pressure for the weather, and
-goes on saying it is where it was: 0.5 m up, at 20 m (tried). So it is paused across the move, or
-the quadcopter is of a kind whose body starts there, registered when the program starts as "One
-description of the airframe" shows (`tests/aloft.rs` makes one). A new place while its stack is
-flying it lets it go there at once, and the stack flies it back.
+That is all there is to it for either kind. On its estimate the estimator must find itself where
+the body now is, and the group's does, left running: every fix and every pressure of the new
+place is refused for 5 s, its `lost_after`, and then it takes the pressures for what its barometer
+is off by and the fix for where it is and how high, and says so as its node's error. Tried by
+hand, on a quadcopter that stood on the ground with its estimate 0.7 m high: moved, its estimate
+stayed where it had been for 5 s and was then 5.04 m east and 20.39 m up, where the body hung at
+5.00 m and 20.00 m; given a mission 12 s after the move it flew 5 m north holding 20.0 m by its
+estimate, 19.1 to 19.9 m truly, and told to land was on the ground 83 s later and landed 4 s
+after that, its rotors stopped. A new place while its stack is flying it lets it go there at
+once, and the stack flies it back.
 
-Tried by hand as above: bravo hung at 20.00 m, flew its 5 m at 20.00 m, and landed; alpha's
-estimator started again 2 s after the move with its estimate at 21.08 m, flew 8 m north on its
-estimate, the truth 1.2 to 1.8 m under it, and landed; both stopped their rotors on the ground.
+ROScopter's own estimator, put in the group's place (below, "Either estimator"), has its height
+from its barometer alone: left running across such a move it takes the fix for where it is, north
+and east, takes the fall in pressure for the weather, and goes on saying it is as high as it was
+(tried, at 20 m: 0.5 m). It is paused across the move, `triq pause quadcopter/alpha.estimator`
+and `triq resume` a second or more after, so that it starts again and finds itself there; or the
+quadcopter is of a kind whose body starts there, registered when the program starts as "One
+description of the airframe" shows (`tests/aloft.rs` makes one).
 
 **Names.** A quadcopter called `alpha` is the nodes `alpha.body`, `alpha.planner`,
 `alpha.manager`, `alpha.follower` and `alpha.cascade`, and on its estimate `alpha.imu`,
@@ -275,20 +276,22 @@ hear; that is not here.
 ## The kind `quadcopter`: on its own estimate
 
 The same quadcopter, with four sensors in its group, each riding the body's one mount, at its
-centre (its settings give it none, and a body of the world has one there then), and ROScopter's
+centre (its settings give it none, and a body of the world has one there then), and an
 estimator, which hears them and which the manager, the follower and the cascade hear in place of
-the body's state. The sensors, the estimator and the stack run in the pool `stack`; the body is
+the body's state. The estimator is the one that reads the GPS's altitude all the way,
+`estimator_gps_height`; ROScopter's own, `estimator_roscopter`, is offered beside it and may be
+put in its place (below, "Either estimator"). The sensors, the estimator and the stack run in the pool `stack`; the body is
 the world's.
 
 | Node | Kind | Crate | Settings the group gives it that are not its crate's default |
 | --- | --- | --- | --- |
 | `body`, `planner`, `follower`, `cascade` | as `quadcopter_truth`'s | | as `quadcopter_truth`'s |
-| `manager` | `path_manager` | `triq-algorithm-path-managers` | `min_height` 11.82 m, `takeoff_height` 13.32 m and `landing_depth` 11.82 m: its own 0.5, 2 and 0.5 m, each raised by the margin of the estimate's height, 11.32 m (below) |
+| `manager` | `path_manager` | `triq-algorithm-path-managers` | `min_height` 12.37 m, `takeoff_height` 13.87 m and `landing_depth` 12.37 m: its own 0.5, 2 and 0.5 m, each raised by the margin of the estimate's height, 11.87 m (below) |
 | `imu` | `imu` | `triq-algorithm-sensors` | `hz` the world's rate, which is its own 400 in the program's world |
 | `gnss` | `gnss` | `triq-algorithm-sensors` | none |
 | `baro` | `barometer` | `triq-algorithm-sensors` | none |
 | `mag` | `magnetometer` | `triq-algorithm-sensors` | none |
-| `estimator` | `estimator_roscopter` | `triq-algorithm-estimators` | worked out from the four sensors' (below), which at their defaults is its own but for `gnss_velocity_noise`, 0.0100001 m/s where its own is 0.01: the receiver's default density is 0.01/√10 to five figures |
+| `estimator` | `estimator_gps_height` | `triq-algorithm-estimators` | worked out from the four sensors' (below), which at their defaults is its own but for `gnss_velocity_noise`, 0.0100001 m/s where its own is 0.01: the receiver's default density is 0.01/√10 to five figures |
 
 **The IMU reads at the world's rate.** The estimator answers every IMU reading with an estimate and
 the stack answers every estimate, so the IMU's rate is the rate the vehicle is flown at. `offer`
@@ -316,13 +319,13 @@ deviation of none.
 settings, and the estimator does not hear of it. Change the estimator's setting that goes with it
 as well, as above: `triq change quadcopter/alpha.baro '{"bias_walk": 2}'` and then
 `triq change quadcopter/alpha.estimator '{"barometer_bias_walk": 2}'`. A new origin starts the
-estimator again, and must be given to all four sensors and to it. A change that moves the margin
-(the receiver's `vertical_sigma`, the barometer's `bias_walk`) moves the manager's three heights
-by as much as it moves the margin.
+estimator again, and must be given to all four sensors and to it. A change of the receiver's
+`vertical_sigma` moves the margin, four times as far, and the manager's three heights should be
+moved by as much: a running manager is not told.
 
 **Every quadcopter of the kind has the same seeds**, 0, as a group gives every one the same
 settings. Two of them have the same errors at the same times: the same biases, the receiver off the
-same way and walking the same way, the barometer anchored as far off: two that stand side by side
+same way and wandering the same way, the barometer walking the same way: two that stand side by side
 are estimated off the same way, and fly the same mission off the same way. A person gives one its
 own by changing the seed of each of its four sensors, `triq change quadcopter/alpha.imu
 '{"seed": 1}'` and so on, at once after it is made, since each starts again with it: after the
@@ -330,44 +333,89 @@ estimator has found itself, a receiver that starts again moves its fixes by its 
 some 2 m, and the estimator refuses them until its way back takes them, 5 s later (the estimators'
 README). That was not tried.
 
+### Either estimator
+
+The estimators crate offers two kinds with the same ports and the same settings (its README has
+what each does and how far each is off). The group's is `estimator_gps_height`, which reads the
+GPS's altitude with every fix and weighs it against the barometer. `estimator_roscopter` is
+ROScopter's own, whose height is the barometer's from where it started. The program offers both,
+and either is put where the other stands with the `triq` tool, in a quadcopter that is flying,
+with nothing restarted:
+
+```sh
+triq json                                                         # alpha.estimator's "params": the settings to give the other
+triq spawn quadcopter estimator_roscopter alpha.other --pool stack --params '<those settings>'
+triq group quadcopter/alpha.other alpha
+triq connect quadcopter/alpha.imu/reading quadcopter/alpha.other/imu
+triq connect quadcopter/alpha.gnss/reading quadcopter/alpha.other/gnss
+triq connect quadcopter/alpha.baro/reading quadcopter/alpha.other/barometer
+triq connect quadcopter/alpha.mag/reading quadcopter/alpha.other/magnetometer
+# a second later it has found itself: the stack hears it, and then no longer the first
+for node in manager follower cascade; do triq connect quadcopter/alpha.other/estimate quadcopter/alpha.$node/estimate; done
+for node in manager follower cascade; do triq disconnect quadcopter/alpha.estimator/estimate quadcopter/alpha.$node/estimate; done
+triq remove quadcopter/alpha.estimator
+```
+
+Tried by hand so, on a quadcopter holding 13 m up by its estimate, 12.3 m truly: the estimate
+its stack heard stepped half a metre up, as the new estimator started at the GPS's altitude as it
+was then and the first had learned a part of what that is off by, and the vehicle came down
+0.5 m in two seconds to hold its 13 m by the new one. Given a second waypoint it flew there on
+ROScopter's own, and told to land it was on the ground 58 s later and had landed 4 s after that,
+its rotors stopped. In the half minute after the change its height moved 1.4 m against the
+truth: the barometer's walk on that seed, 1.35 m between 90 and 110 s when the same sensors are
+replayed standing still. No node reported anything, and none lost a message from another. Between
+the connecting and the disconnecting the stack hears both estimates and answers each.
+
+The margin of the next section is the group's estimator's. On ROScopter's own it holds for the
+first minutes of a flight and not for an hour, as the barometer's walk adds to what its height is
+off by for as long as it flies. `tests/flights.rs` flies the square and a landing on ROScopter's
+own in the group's place, on four seeds.
+
 ### Its heights
 
-The estimate's height is the barometer's account of it: the estimator anchors the barometer at the
-receiver's altitude as it starts, which is off by the receiver's slow vertical error there, of
-deviation 2.9666 m by default, and from then on the barometer's bias walks, at 1 Pa/√s, over the
-air's 10.493 Pa/m at the origin: 2.33 m in ten minutes. Nothing in the stack knows the true
-height of the ground better. So the margin, `Quadcopter::height_margin()`, is three deviations of
-that error over a flight of ten minutes, M = 3·√(2.9666² + 0.0953²·600) = 11.32 m at the
-defaults; at an origin higher up, where the air is thinner, it is a little more. (The mean of the
-100 pressures it is anchored at adds 3.8 cm of deviation, and is left out.) The manager is given its own heights raised by it: it holds and flies no lower than 11.82 m
-by its estimate, takes off to 13.32 m, and lands to 11.82 m below the ground. A mission lower
-than 11.82 m is refused, by the waypoint, as the path manager refuses one lower than its least
-height, and nothing flies (`tests/flights.rs`).
+The estimate's height is what the estimator makes of the barometer and the GPS's altitude
+together. It starts at the altitude, which is off by the receiver's slow vertical error, of
+deviation 2.9666 m by default; and it reads the altitude of every fix after, weighed against the
+barometer, so that its height is never less sure than the altitude is, however long it flies
+(the estimators' README, "`estimator_gps_height`"). Nothing in the stack knows the true height of
+the ground better. So the margin, `Quadcopter::height_margin()`, is four deviations of that
+error, M = 4 × 2.9666 = 11.87 m at the defaults. Four, since three is not enough for the
+vehicles flown here: one receiver in 370 is more than three deviations off, and of the sixteen
+seeds the flights are flown on, one draws an altitude 10.97 m low, 3.7 deviations, which a margin
+of 8.9 m would have taken for a vehicle already 1.7 m over its least height. The manager is given
+its own heights raised by the margin: it holds and flies no lower than 12.37 m by its estimate,
+takes off to 13.87 m, and lands to 12.37 m below the ground. A mission lower than 12.37 m is
+refused, by the waypoint, as the path manager refuses one lower than its least height, and
+nothing flies (`tests/flights.rs`).
 
-Each way the estimate can be off by M, standing on the ground, where it reads the vehicle 11.42 m
-up (M high) or 11.22 m below the ground (M low):
+Each way the estimate can be off by M, standing on the ground, where it reads the vehicle 11.97 m
+up (M high) or 11.77 m below the ground (M low):
 
 | Rule | Read M high | Read M low |
 | --- | --- | --- |
-| the takeoff, to 13.32 m by its estimate | climbs 1.9 m: truly 2.0 m up | climbs 24.5 m, for 92 s: truly 24.6 m up |
-| a waypoint at the least height, 11.82 m | truly 0.5 m up | truly 23.1 m up |
-| a hold, or a return from lower, climbs first to 11.82 m | truly 0.5 m up at least | truly 23.1 m up at least |
-| a hold told in the first metres of a takeoff | climbs to 11.82 m: truly 0.5 m | climbs to 11.82 m: truly 23.1 m |
-| setting off again from a hold at the least height | climbs 1.5 m to 13.32 m first, holds 1 s, and flies on, as from the ground | the same |
-| the landing, to 11.82 m under the ground by its estimate | touches 0.4 m into its leg; its reference comes down 23 m more | touches 0.6 m from its leg's end |
-| what says `LANDED`: its reference on or under the ground, and the vehicle slower than 0.1 m/s for a second | the reference half way down, 55.4 s into the leg, 41.9 s after it touched | a second after it touched |
-| the follower letting go, once the ground carries the vehicle | at `LANDED` | 0.65 s after `LANDED` |
+| the takeoff, to 13.87 m by its estimate | climbs 1.9 m: truly 2.0 m up | climbs 25.6 m, for 96 s: truly 25.7 m up |
+| a waypoint at the least height, 12.37 m | truly 0.5 m up | truly 24.2 m up |
+| a hold, or a return from lower, climbs first to 12.37 m | truly 0.5 m up at least | truly 24.2 m up at least |
+| a hold told in the first metres of a takeoff | climbs to 12.37 m: truly 0.5 m | climbs to 12.37 m: truly 24.2 m |
+| setting off again from a hold at the least height | climbs 1.5 m to 13.87 m first, holds 1 s, and flies on, as from the ground | the same |
+| the landing, to 12.37 m under the ground by its estimate | touches 0.4 m into its leg; its reference comes down 24 m more | touches 0.6 m from its leg's end |
+| what says `LANDED`: its reference on or under the ground, and the vehicle slower than 0.1 m/s for a second | the reference half way down, 58.0 s into the leg, 44.5 s after it touched | a second after it touched |
+| the follower letting go, once the ground carries the vehicle | at `LANDED` | 0.45 s after `LANDED` |
 
 None of these does the wrong thing with an estimate off by less than M; 0.5 m is the clearance the
 manager's own least height has over an estimate good to a tenth of a metre. The setting off again
 is the manager's rule for any hold lower than the height it takes off to, as on the truth between
 0.5 and 2 m. The landing is below, "Landing on its estimate".
 
+The margin does not grow with the flight. On ROScopter's own estimator, which has its height from
+the barometer alone once it has started, the barometer's walk, 0.0953 m/√s, added to it for as
+long as the flight lasted: 2.3 m of deviation after ten minutes, 5.7 m after an hour.
+
 Heights measured from where it took off, as an autopilot's are, would need the path manager to
-learn its ground from the estimate it stands at: the anchor's error, 2.97 m of the 3.77 m, would
-then be in the ground as in the vehicle, and cancel. What would be left is the barometer's walk
-since the takeoff, 3 × 2.33 = 7.0 m over ten minutes and 2.2 m over one, and no takeoff of 24.6 m
-when it reads low. That is not here.
+learn its ground from the estimate it stands at: the receiver's error where it stood would then be
+in the ground as in the vehicle, and cancel. What would be left is how far the estimate's height
+moves in a flight, 0.9 m of deviation in two minutes and 1.2 m in ten (the estimators' README),
+and no takeoff of 25.7 m when it reads low. That is not here.
 
 ### Finding itself
 
@@ -384,12 +432,12 @@ estimate: the plain flights are given theirs at 0 s.
 
 On sixteen seeds, standing still for 10 s, its estimate was never further from the truth than
 four deviations of what the sensors allow of each state (`tests/flights.rs`, `STANDING`): north
-and east the receiver's slow error, 4 × 1.5575 m; down, its vertical error and the barometer's walk,
-11.93 m; velocity, a fix's, 0.04 m/s; tilt, the accelerometer's bias, which the estimator has no
+and east the receiver's slow error, 4 × 1.5575 m; down, its vertical error, 4 × 2.9666 = 11.87 m,
+the margin; velocity, a fix's, 0.04 m/s; tilt, the accelerometer's bias, which the estimator has no
 state for and takes for tilt, 0.05/9.81, and four deviations of the start's own, 12.2 mrad; yaw,
 what that tilt makes of the compass, tan 65.23° of it, and four of the start's heading, 38.4 mrad.
-Measured, the most of each: 2.91 m north or east; 11.21 m down, on the seed whose receiver
-anchored the barometer 3.7 of its deviations off; 0.029 m/s; 9.7 mrad of tilt; 20.0 mrad of yaw.
+Measured, the most of each: 2.91 m north or east; 11.03 m down, on the seed whose receiver has
+its altitude 3.7 of its deviations off; 0.030 m/s; 9.7 mrad of tilt; 20.0 mrad of yaw.
 
 ### Flying on its estimate
 
@@ -399,40 +447,48 @@ forced to each end of ±M (`tests/flights.rs`):
 
 | What | Bound, and why | Flown |
 | --- | --- | --- |
-| the estimate from its reference, from the moment its takeoff begins | 0.55 m: the stack's own tracking along a leg of 10 m, 0.21 m or less by the linear system below, and three deviations of what the estimate's wander leaves, 3 × 0.112 m | 0.371 m; 0.402 m told to return, hold and go on |
+| the estimate from its reference, from the moment its takeoff begins | 0.55 m: the stack's own tracking along a leg of 10 m, 0.21 m or less by the linear system below, and three deviations of what the estimate's wander leaves, 3 × 0.103 m | 0.359 m; 0.425 m told to return, hold and go on |
 | the same on the truth, in the same loop, the stack hearing the body | | 0.147 m |
-| the estimate from where it stays, at the end of each stay | 0.4 m: three deviations of the wander, and 5 cm | 0.207 m; 0.246 m |
-| the truth from its reference, over the whole flight | 13.7 m: 0.55 m, and three deviations of the receiver's slow error north and east and M down, √(2·(3 × 1.5575)² + 11.32²) = 13.11 m | 11.44 m on the seeds, on the one anchored 3.7 deviations off; 11.54 m forced |
-| the truth above the ground, once it has taken off | 0.25 m at least: 11.82 m less M, less three deviations of the height's wander, 3 × 0.0726 m | 0.98 m on the seeds; 0.46 m read M high |
-| the truth below its estimate at the end of each stay, the error forced | the forced error, within 0.4 m | within 0.14 m: 11.20 to 11.29 m below it read M high, 11.31 to 11.47 m above it read M low |
+| the estimate from where it stays, at the end of each stay | 0.4 m: three deviations of the wander, and 5 cm | 0.198 m; 0.227 m |
+| the truth from its reference, over the whole flight | 14.2 m: 0.55 m, and three deviations of the receiver's slow error north and east and M down, √(2·(3 × 1.5575)² + 11.87²) = 13.59 m | 11.36 m on the seeds, on the one whose altitude is 3.7 deviations off; 11.98 m forced |
+| the truth above the ground, once it has taken off | 0.25 m at least: 12.37 m less M, less three deviations of the height's wander, 3 × 0.058 m | 1.54 m on the seeds; 0.47 m read M high |
+| the truth below its estimate at the end of each stay, the error forced | the forced error, within 0.4 m | within 0.03 m: 11.86 to 11.89 m below it read M high, 11.84 to 11.86 m above it read M low |
 
 **The estimate's wander.** The estimate's north and east are the receiver's account of where the
-vehicle is, its down the barometer's, and each wanders: the receiver's slow error, of deviation σ
-and time constant τ, at σ·√(2/τ) = 0.0664 m/√s on each axis, and the barometer's bias at
-1 Pa/√s over 10.493 Pa/m, 0.0953 m/√s. The follower holds the estimate on its reference with its
-position loop, kp and kd, through the estimate's velocity, which does not wander; so a wander n of
-density q leaves the estimate off by n·(s² + kd·s)/(s² + kd·s + kp), of variance
+vehicle is, and wander as the receiver's slow error does, of deviation σ and time constant τ, at
+σ·√(2/τ) = 0.0664 m/√s on each axis. Its down is what the estimator makes of the barometer and the
+GPS's altitude together, whose errors wander too: the barometer's bias at 1 Pa/√s over
+10.493 Pa/m, 0.0953 m/√s, and the receiver's vertical error at 2.9666·√(2/1100) = 0.1265 m/√s;
+weighed as their variances say, 0.0761 m/√s. The follower holds the estimate on its reference
+with its position loop, kp and kd, through the estimate's velocity, which does not wander; so a
+wander n of density q leaves the estimate off by n·(s² + kd·s)/(s² + kd·s + kp), of variance
 q²·(1/(2·kd) + kd/(2·kp)). Across, kp = 1.5 and kd = 1: 0.0606 m; down, kp = 4 and kd = 3.5:
-0.0726 m; together 0.112 m. Held at one place for 100 s, on thirty-two seeds, it was off 0.066,
-0.065 and 0.074 m: the cascade's lag adds a little across.
+0.058 m; together 0.103 m. On ROScopter's own estimator, whose down is the barometer's alone,
+that was 0.0726 m down and 0.112 m together, and held at one place for 100 s, on thirty-two
+seeds, it was off 0.066, 0.065 and 0.074 m: the cascade's lag adds a little across.
 
 **How hard its rotors work for it.** In its last hold, over 4 s, the thrust it asks for wanders
-with a deviation of 0.32 to 0.75 N, of the 34.3 N that hovers, and each torque 0.021 to
+with a deviation of 0.24 to 0.43 N, of the 34.3 N that hovers, and each torque 0.021 to
 0.025 N m; on the truth, in the same loop, 2e-8 N and 1e-15 N m: there nothing moves it. The rotors make every wrench as it
 is asked, with none clipped, and it tilts less than 25° (`within_limits`).
 
 **Taking off on an estimate.** The manager takes off from where the estimate is when it first hears
-one, and the reference climbs from there, slowly at first, as a quintic leg does. Meanwhile the
-estimate wanders, its height by the barometer's walk, 0.25 m in 5 s on sixty-four seeds, while the
-ground holds the body where it is. So while the vehicle has not moved, the path manager keeps its
-takeoff over where the estimate has it, and no lower (`algorithms/path-managers`' README): the
-vehicle is asked to rise as the leg rises, from wherever its estimate has wandered to. On sixteen
-seeds and at both ends of the height's error it stands 0.2 to 1.4 s after its takeoff begins, its
-estimate within 0.31 m of its reference as it takes off; `tests/flights.rs` holds it to 2 s, and
-to the flight's 0.55 m from the moment the takeoff begins. Measured from where the estimate had
-been when the takeoff began, it stood up to 13.3 s, its estimate 0.60 m from its reference, and
-on one seed of sixty-four its loops, having learned what the ground stopped them doing, lifted it
-off sideways at 0.5 m/s.
+one, and the reference climbs from there, slowly at first, as a quintic leg does: a leg of 13.8 m
+is 1 cm up after two seconds and 6 cm after four. Meanwhile the estimate wanders, its height by
+some 0.17 m in 5 s, while the ground holds the body where it is. So while the vehicle is still,
+the path manager keeps its takeoff no lower than where the estimate has it, and over it until it
+first moves (`algorithms/path-managers`' README): the vehicle is asked to rise as the leg rises,
+from wherever its estimate has wandered to. It leaves the ground once it is asked for some half a
+newton more than its weight, which is when the leg has risen a centimetre or two above it: on
+sixteen seeds it stands 0.2 to 2.0 s after its takeoff begins, and 3.5 s where its height reads M
+low, whose leg of 25.6 m starts the most gently, its estimate within 0.30 m of its reference as
+it takes off; `tests/flights.rs` holds it to 4 s, and to the flight's 0.55 m from the moment the
+takeoff begins. Measured from where the estimate had been when the takeoff began, it stood up to
+13.3 s, its estimate 0.60 m from its reference, and on one seed of sixty-four its loops, having
+learned what the ground stopped them doing, lifted it off sideways at 0.5 m/s. And while a
+takeoff was raised to a vehicle only until it first moved, one seed of the sixteen left the
+ground, was set down again as its estimate wandered up past the leg, and stood 7.9 of its first
+10.4 s.
 
 Told to return 1.5 s into the leg to the second corner, to hold 3.5 s into its return, and to go on
 8 s into that hold, it does so within the same bounds, each place nearer home than the last, and from
@@ -442,10 +498,10 @@ the hold, which is at the least height, it climbs to the height it takes off to 
 ### Landing on its estimate
 
 Told to land, `triq change quadcopter/alpha.manager '{"action": "land"}'`, it comes down from where
-it is to 11.82 m under the ground by its estimate, at no more than 0.4 m/s: from its least height a
-quintic leg of 23.64 m, 110.8 s. It takes two to end a flight. The manager says `LANDED` once its
+it is to 12.37 m under the ground by its estimate, at no more than 0.4 m/s: from its least height a
+quintic leg of 24.73 m, 115.9 s. It takes two to end a flight. The manager says `LANDED` once its
 reference is on or under the ground and the vehicle has been slower than 0.1 m/s for a second, and
-from then on says so for every estimate, at rest 11.82 m under the ground. The follower, told so,
+from then on says so for every estimate, at rest 12.37 m under the ground. The follower, told so,
 lets go once it sees for itself that the ground carries the vehicle: it has asked no more than
 0.95 g of a vehicle slower than 0.1 m/s for a second. Then the cascade sends nothing, and the body
 stops its rotors 0.25 s after the last wrench. Flown as plain structs, on sixteen seeds and with the
@@ -453,11 +509,11 @@ height's error forced to each end of ±M (`tests/flights.rs`):
 
 | What | Bound, and why | Read M high | Read M low | On the seeds |
 | --- | --- | --- | --- | --- |
-| how fast it touches down | 0.62 m/s: the leg's 0.4 m/s at most, and three deviations of how fast the truth moves up and down as it holds its wandering estimate, 0.075 m/s measured in a hold | 0.13 m/s | 0.14 m/s | 0.28 to 0.54 m/s |
-| on the ground with its rotors turning, before `LANDED` | from a second to half its leg and a second, 56.4 s | 41.9 s | 1.0 s | 1.0 to 33.1 s |
-| what it asks of its rotors there | less than its weight, 34.3 N | 23.2 N on the whole, and no less than the cascade's least, 21.13 N | 30.5 N on the whole | 21.1 to 31.4 N |
+| how fast it touches down | 0.62 m/s: the leg's 0.4 m/s at most, and three deviations of how fast the truth moves up and down as it holds its wandering estimate, 0.075 m/s measured in a hold on ROScopter's own estimator, which wanders the more | 0.09 m/s | 0.11 m/s | 0.14 to 0.51 m/s |
+| on the ground with its rotors turning, before `LANDED` | from a second to half its leg and a second, 59.0 s | 44.5 s | 1.0 s | 1.0 to 34.6 s |
+| what it asks of its rotors there | less than its weight, 34.3 N | 23.2 N on the whole, and no less than the cascade's least, 21.13 N | 30.9 N on the whole | 22.7 to 27.3 N on the whole, 33.0 N at the most |
 | `LANDED` | only with the body still on the ground | so | so | so |
-| the follower letting go | within a second of `LANDED` | at `LANDED` | 0.65 s after | at `LANDED`, or within a step |
+| the follower letting go | within a second of `LANDED` | at `LANDED` | 0.45 s after | at `LANDED`, or within a step |
 
 Then every trajectory says it has landed, the follower's every command is not valid, the cascade
 sends nothing, and its rotors are under 0.01 rad/s 0.75 s after its last wrench, as on the truth.
@@ -465,13 +521,15 @@ Standing on the ground, its estimate's velocity is 12.5 mm/s rms on sixteen seed
 than the 0.04 m/s that would keep the manager from ever saying `LANDED`.
 
 **How deep it lands to.** Its estimate reading low by e, the vehicle on the ground is 0.1 m − e up
-by its estimate, and its landed reference 11.82 m under the ground. Its follower's down loop, of
+by its estimate, and its landed reference 12.37 m under the ground. Its follower's down loop, of
 4 m/s² per m, asks no more than 0.95 g with its reference 0.12 m under the vehicle or more; so it
-sees the ground carry the vehicle for e up to 0.1 + 11.82 − 0.12 = 11.80 m, 0.48 m more than M.
+sees the ground carry the vehicle for e up to 0.1 + 12.37 − 0.12 = 12.35 m, 0.48 m more than M.
+What follows was flown when the margin was 11.32 m, and is of how far past the margin the error
+is, which the landing's last half metre and the follower's rule make, not the margin's size.
 Flown with the error forced past M: by 0.1 m, it lands as at M; by 0.2 to 0.4 m, the manager says
 `LANDED` while the vehicle still comes down slowly, 0.11 to 0.27 m up, and the follower, which has
 not seen the ground, brings it down, at 0.42 to 0.27 m/s, and lets go once it has stood a second,
-12 s after at 0.4 m; by 0.45 m (11.77 m) it is never let go, and its rotors push at about its
+12 s after at 0.4 m; by 0.45 m it is never let go, and its rotors push at about its
 weight on the ground for as long as it is flown; by 0.7 m its reference is above where it rests,
 and it hovers. So the depth is deep enough by some 0.4 m, and `LANDED` is said on the ground only
 to M + 0.1 m.
@@ -554,7 +612,7 @@ takes about (34.3 − 21.1) N times 0.37 m, 4.9 N m, and no flight here asks for
 | `body/mounts` → `imu/mounts`, `gnss/mounts`, `baro/mounts`, `mag/mounts` | a `Mounts` every step, of the world's time; each sensor rides mount 0, the body's one, at its centre, facing its way. Its rates and specific force are the world's means over the step, as the IMU takes them: it reads at the world's rate, so each reading is the mean of one step, as the estimator takes a reading. The body's `mounts` has room for 32 hearers. |
 | `imu/reading` → `estimator/imu` | an `Imu` every step, along the body's axes; 256 wait for the estimator, 0.64 s at 400 Hz, so none is lost to a busy machine for less. |
 | `gnss/reading` → `estimator/gnss` | a `Gnss` ten times a second, of the moment it was read, fix `FULL`, from the same origin as the estimator's: the group gives both the receiver's. With a latency the estimator would refuse every fix as late, so the group refuses a receiver with one. |
-| `baro/reading` → `estimator/barometer` | a `Barometer` a hundred times a second; the estimator anchors it where it starts, so its constant bias, up to 500 Pa, some 48 m, does not matter; its noise and its walk are the estimator's. |
+| `baro/reading` → `estimator/barometer` | a `Barometer` a hundred times a second; the estimator anchors it where it starts and keeps what it is off by since as a state, so its constant bias, up to 500 Pa, some 48 m, does not matter; its noise and its walk are the estimator's. |
 | `mag/reading` → `estimator/magnetometer` | a `Magnetometer` fifty times a second, in tesla along the body's axes, of the field at the same origin on the same `date` as the estimator's. |
 | `estimator/estimate` → `manager/estimate`, `follower/estimate`, `cascade/estimate` | a `Motion` for each IMU reading, of its time, the world's step's, once it has found itself: position from the world's origin, velocity along the world's axes, attitude, rates the gyroscope's less its bias, specific force the accelerometer's, as the body's own `state` is. The estimate has room for 32 hearers. |
 
@@ -580,12 +638,17 @@ What was found on its estimate, and how it stands:
 - The estimate's height is off by metres, which a manager that trusts it would fly into the
   ground at its own least height of half a metre. Resolved, as far as heights above where the
   world's origin is go: the group raises the manager's heights by the margin (above, "Its
-  heights"). A mission lower than 11.82 m is refused. It flies a mission up to 11.32 m higher or
+  heights"). A mission lower than 12.37 m is refused. It flies a mission up to 11.87 m higher or
   lower than asked, as its estimate is off.
 - Taking off on an estimate, the vehicle stood on the ground for up to 13 s after its takeoff
   began while its estimate wandered, and once lifted off sideways (above, "Taking off on an
   estimate"). Resolved in the path manager: while the vehicle has not moved, its takeoff is over
-  where the estimate has it, and no lower.
+  where the estimate has it, and whenever it is still, no lower.
+- The estimator had its height from the barometer alone once it had started: off by what the
+  GPS's altitude was off by then, and by the barometer's walk since, without end; a vehicle moved
+  by hand to another height took the change of pressure for the weather. Resolved: the group's
+  estimator is `estimator_gps_height`, which reads the altitude of every fix (above, "Its
+  heights"; below, "Either estimator").
 - A `date` wrong by the magnetic model's whole five years turns the estimator's heading by 7.6 mrad
   at the default origin (3.8 mrad for two and a half years at the place the elsewhere flight
   flies), less than its own error of yaw, 20 mrad at most standing: no flight here catches it, and
@@ -636,7 +699,8 @@ body's state of that step. (The cascade answers at once with the command it alre
 wrench alone, which the first version of this table timed, says nothing of the manager and the
 follower, whose answers it takes at the next step.) At 400 Hz each answer must come within the
 step, 2.5 ms, to be heard at the next. On an Apple M5 with other work at a load of 8 to 14, three
-runs, the middle one:
+runs, the middle one (measured with ROScopter's own estimator in the group, when its filter kept
+twelve numbers and not fourteen; not measured again since):
 
 | Quadcopters | Pool's threads | Threads | Standing: a step | Flying: a step | Flying: until every stack has answered | Answered later than 2.5 ms |
 | ---: | ---: | ---: | --- | --- | --- | ---: |
@@ -742,17 +806,18 @@ means over the step, as the world's are; the body's own state, which the plain f
 hear, has its rates of the step's end. Every node has the settings the group gives it, the
 estimator's from `Quadcopter::estimator()` and the manager's from `manager_on_estimate()`. Each
 flight is flown on sixteen seeds, every sensor of a flight the same one as a group gives them: each
-seed draws the receiver's slow error and the barometer's anchor once, so sixteen draws of what puts
-the truth off its reference, and tens of thousands of each noise, which the bounds on the estimate's
-own tracking are of; and, where it flies, with the height's error forced to each end of ±M, the
-receiver reading its altitude 11.32 m high or low with no slow error of its own and the barometer's
-bias not walking, so that its estimate's height is off by M and stays so.
+seed draws the receiver's slow error once, so sixteen draws of what puts the truth off its
+reference, and tens of thousands of each noise, which the bounds on the estimate's own tracking are
+of; and, where it flies, with the height's error forced to each end of ±M, the receiver reading its
+altitude 11.87 m high or low with no slow error of its own and the barometer's bias not walking, so
+that its estimate's height is off by M and stays so.
 
 | Flight | Promised | Flown |
 | --- | --- | --- |
 | standing, 10 s | it finds itself at 1 s; until then no estimate and the status says so; nothing sent, rotors still, the body unmoved; its estimate within four deviations of what its sensors allow of each state | at 1.0 s on every seed; the most above, "Finding itself" |
 | the square of 10 m at the least height, given before it found itself | its phases; nothing refused; no limit reached; the bounds of the table above, "Flying on its estimate" | as there |
-| told to return in mid-leg, to hold on the way home and to go on | the same, by way of the height it takes off to from the hold; each place nearer home | the estimate 0.402 m from its reference at most, 0.246 m from each stay at its end |
+| told to return in mid-leg, to hold on the way home and to go on | the same, by way of the height it takes off to from the hold; each place nearer home | the estimate 0.425 m from its reference at most, 0.227 m from each stay at its end |
+| ROScopter's own estimator in the group's place, on four seeds: the square, and then told to land | its phases; nothing refused; the estimate within 0.55 m of its reference until it is told to land; a touchdown no faster than 0.62 m/s; on the ground at the end with its rotors still; and its height not the group's estimator's, by a millimetre and more | so |
 | a mission 2 m up | refused, as lower than its least height; nothing flies | refused, on each forced flight |
 | its sensors 1.1 km away and 100 m higher, two and a half years on, on four seeds | the square, as at home | as at home |
 | told to land 5 s into a hold at its least height | the bounds of "Landing on its estimate"; in the air, no limit reached | as there |
@@ -766,7 +831,8 @@ loop and running these and `tests/settings.rs` and `tests/offer.rs`:
 | the estimator given its own origin, not its sensors' | the flight elsewhere, its estimate 1.1 km and 100 m off: it asks its rotors for less than none; `tests/settings.rs` |
 | the estimator given its own date, not its magnetometer's | `tests/settings.rs` alone: no flight here can tell (above, "What was checked") |
 | the manager left with its own heights | the mission 2 m up, taken and flown; the square, the return and the flight elsewhere, flown at its own least height of 0.5 m, where a vehicle whose estimate reads it high is driven into the ground and the cascade asks for its most torque; `tests/settings.rs`, `tests/offer.rs` |
-| the margin without the barometer's walk, 8.9 m | the square and the return, on the seed whose estimate reads it 11 m high: higher than it takes off to, it sets off at once for a waypoint lower, and pushes into the ground; `tests/settings.rs` |
+| the margin three deviations, 8.9 m, and not four | the square, the return and the landing, on the seed whose estimate reads it 11 m high: higher than its least height, it sets off at once for a waypoint lower with no takeoff, and pushes into the ground; `tests/settings.rs` |
+| the group's estimator ROScopter's own again | `tests/offer.rs`, by its kind; no flight here can tell in the minutes it flies |
 | the receiver's velocity noise given as its density, not a reading's deviation | standing, its estimate past what its sensors allow; `tests/settings.rs` |
 | no check that the sensors agree on the origin | `tests/settings.rs` |
 | the IMU at its own rate, not the world's | `tests/offer.rs` |
@@ -808,7 +874,7 @@ takes off for some 50 s; five minutes of the wall clock for any flight.
   seeds, 0.17 to 0.19 m and 0.79 to 0.80 m five seconds into its hold. What its estimator refused
   is said, not promised, as it is the machine's.
 - One on its estimate, flying its mission and told to land with `change_params`, touches down
-  before `LANDED`, within two minutes of world time, as its landing leg takes 110.8 s; its last
+  before `LANDED`, within 130 s of world time, as its landing leg takes 115.9 s; its last
   wrench is within a second of `LANDED` and a step or two, and three seconds later it rests on the
   ground, its centre within 2 mm of where it rests and still, with nothing sent.
 - One of each kind in one world: the one on its estimate given a mission takes off and holds while

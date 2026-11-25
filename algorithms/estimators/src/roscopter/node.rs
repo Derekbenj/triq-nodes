@@ -10,6 +10,7 @@
 //! it crosses as a gap: its input keeps as many as the IMU's output does, and a node the machine
 //! did not run in time loses the oldest.
 use super::{Answer, Roscopter, RoscopterSettings};
+use crate::model::Down;
 use triq::prelude::*;
 use triq_message_types::{Barometer, EstimatorStatus, Gnss, Imu, Magnetometer, Motion};
 
@@ -89,5 +90,27 @@ impl Node for RoscopterNode {
     /// New settings take effect from the next reading; a new origin starts the estimator again.
     fn set_params(&mut self, settings: RoscopterSettings) -> triq::Result {
         self.estimator.set_settings(settings).map_err(Error::Mismatch)
+    }
+}
+
+/// The estimator that reads the GPS's altitude too, as a node: the same ports and settings, and
+/// the same work on them.
+pub struct GpsHeightNode(RoscopterNode);
+
+impl Node for GpsHeightNode {
+    type Ports = RoscopterPorts;
+    type Params = RoscopterSettings;
+
+    fn new(settings: RoscopterSettings) -> triq::Result<Self> {
+        let estimator = Roscopter::with_down(Down::Both, settings).map_err(Error::Mismatch)?;
+        Ok(Self(RoscopterNode { estimator, lost: 0 }))
+    }
+
+    fn run(&mut self, ports: &mut RoscopterPorts) -> triq::Result {
+        self.0.run(ports)
+    }
+
+    fn set_params(&mut self, settings: RoscopterSettings) -> triq::Result {
+        self.0.set_params(settings)
     }
 }

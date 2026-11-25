@@ -17,6 +17,7 @@
 #![allow(dead_code)]
 use glam::{DMat3, DQuat, DVec3, EulerRot};
 use triq_algorithm_controllers::{Cascade, Follower, Following, Follows};
+use triq_algorithm_estimators::model::Down;
 use triq_algorithm_estimators::{Answer, Roscopter, RoscopterSettings};
 use triq_algorithm_path_managers::{Action, Route, RouteSettings};
 use triq_algorithm_path_planners::{Plan, PlannerSettings, WaypointSettings};
@@ -71,10 +72,14 @@ pub struct Sensing {
     pub seed: u64,
     /// Metres the estimate's height is forced to be off, up: the receiver reads its altitude this
     /// much high and has no slow error of its own in it, and the barometer's bias does not walk.
-    /// The estimator anchors its barometer at the receiver's altitude, so its height is off by
-    /// this, and stays so. None leaves the errors as the seed has them.
+    /// The estimator starts at the receiver's altitude and takes the receiver's slow error for
+    /// nothing, and nothing it reads after says otherwise, so its height is off by this, and
+    /// stays so. None leaves the errors as the seed has them.
     pub height_error: Option<f64>,
     pub mutation: Option<Mutation>,
+    /// Its estimator is the other kind, `estimator_roscopter`, with the settings the group gives
+    /// the one it has: as a person who changes one for the other with the triq tool makes it.
+    pub roscopters: bool,
 }
 
 /// A way of putting a quadcopter on its estimate together wrongly that the flights must catch.
@@ -203,7 +208,7 @@ pub fn fly_on_estimate(
     // The IMU reads at the world's rate, as `offer` has it.
     let mut flown = Quadcopter { imu: ImuSettings { hz: rate_hz, ..quadcopter.imu }, ..quadcopter.clone() };
     let mut estimator = flown.estimator().expect("the quadcopter's sensors make an estimator");
-    flown.manager = flown.manager_on_estimate().expect("the quadcopter's sensors give a margin");
+    flown.manager = flown.manager_on_estimate();
     let defaults = RoscopterSettings::default();
     match sensing.mutation {
         Some(Mutation::EstimatorsOrigin) => estimator.origin = defaults.origin,
@@ -533,12 +538,13 @@ impl Sensed {
             (gnss.vertical_sigma, barometer.bias_walk) = (0.0, 0.0);
         }
         let magnetometer = MagnetometerSettings { seed, ..quadcopter.magnetometer };
+        let down = if sensing.roscopters { Down::Barometer } else { Down::Both };
         Self {
             imu: Imu::new(ImuSettings { seed, ..quadcopter.imu }).expect("the IMU's settings are an IMU"),
             gnss: Gnss::new(gnss).expect("the receiver's settings are a receiver"),
             barometer: Barometer::new(barometer).expect("the barometer's settings are a barometer"),
             magnetometer: Magnetometer::new(magnetometer).expect("the magnetometer's settings are a magnetometer"),
-            estimator: Roscopter::new(estimator).expect("the estimator's settings are an estimator"),
+            estimator: Roscopter::with_down(down, estimator).expect("the estimator's settings are an estimator"),
             altitude_error: sensing.height_error,
         }
     }

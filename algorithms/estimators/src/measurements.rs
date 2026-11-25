@@ -3,7 +3,10 @@
 //! The filter corrects its state by how far a reading is from what it expects, through the
 //! Jacobian of the expectation in the state. These are the expectations of a satellite fix, a
 //! barometer and a magnetometer.
-use crate::model::{ANGLES, PITCH, POSITION, ROLL, State, VELOCITY, YAW, rotation, rotation_derivatives, wrapped};
+use crate::model::{
+    ANGLES, BAROMETER_ERROR, PITCH, POSITION, RECEIVER_ERROR, ROLL, STATES, State, VELOCITY, YAW, rotation,
+    rotation_derivatives, wrapped,
+};
 use nalgebra::{SMatrix, SVector, Vector3};
 use triq_models::earth;
 
@@ -11,7 +14,7 @@ use triq_models::earth;
 #[derive(Debug, Clone, PartialEq)]
 pub struct Expected<const M: usize> {
     pub reading: SVector<f64, M>,
-    pub jacobian: SMatrix<f64, M, 12>,
+    pub jacobian: SMatrix<f64, M, STATES>,
 }
 
 /// A satellite fix: north and east from the world's origin in metres, and velocity north, east
@@ -25,7 +28,7 @@ pub fn gnss(state: &State) -> Expected<5> {
     let angles = state.fixed_rows::<3>(ANGLES).into_owned();
     let turn = rotation(&angles);
     let world = turn * velocity;
-    let mut jacobian = SMatrix::<f64, 5, 12>::zeros();
+    let mut jacobian = SMatrix::<f64, 5, STATES>::zeros();
     jacobian[(0, POSITION)] = 1.0;
     jacobian[(1, POSITION + 1)] = 1.0;
     jacobian.fixed_view_mut::<3, 3>(2, VELOCITY).copy_from(&turn);
@@ -88,10 +91,29 @@ impl PressureAnchor {
 pub fn pressure(state: &State, anchor: &PressureAnchor, altitude: f64) -> Result<Expected<1>, String> {
     let anchored = earth::air(altitude - anchor.down)?;
     let here = earth::air(altitude - state[POSITION + 2])?;
-    let mut jacobian = SMatrix::<f64, 1, 12>::zeros();
+    let mut jacobian = SMatrix::<f64, 1, STATES>::zeros();
     jacobian[(0, POSITION + 2)] = -anchor.pressure * here.pressure_slope / anchored.pressure;
     let reading = anchor.pressure * (here.pressure / anchored.pressure);
     Ok(Expected { reading: SVector::<f64, 1>::new(reading), jacobian })
+}
+
+/// The barometer where its slow error is a state ([`Down::Both`](crate::model::Down)): the same
+/// curve, read at the barometer's account of down, which is the state's down and the barometer's
+/// error. It changes with each alike.
+pub fn pressure_with_error(state: &State, anchor: &PressureAnchor, altitude: f64) -> Result<Expected<1>, String> {
+    let mut seen = *state;
+    seen[POSITION + 2] += state[BAROMETER_ERROR];
+    let mut expected = pressure(&seen, anchor, altitude)?;
+    expected.jacobian[(0, BAROMETER_ERROR)] = expected.jacobian[(0, POSITION + 2)];
+    Ok(expected)
+}
+
+/// The receiver's altitude, as a down from the world's origin, where its slow error is a state:
+/// the state's down and the receiver's error.
+pub fn altitude(state: &State) -> Expected<1> {
+    let mut jacobian = SMatrix::<f64, 1, STATES>::zeros();
+    (jacobian[(0, POSITION + 2)], jacobian[(0, RECEIVER_ERROR)]) = (1.0, 1.0);
+    Expected { reading: SVector::<f64, 1>::new(state[POSITION + 2] + state[RECEIVER_ERROR]), jacobian }
 }
 
 /// The magnetometer, put in as a heading.
@@ -107,7 +129,7 @@ pub struct Heading {
     /// The compass's heading, in radians from −π to π.
     pub heading: f64,
     /// J, for the heading less the state's yaw.
-    pub jacobian: SMatrix<f64, 1, 12>,
+    pub jacobian: SMatrix<f64, 1, STATES>,
     /// |G_b|: how far the heading moves for each tesla of error in the field, across the field.
     /// It is 1/B_level, for B_level the length of the field's level part: an error of the same
     /// size along each of the body's axes moves the heading the same, tilted or level, since
@@ -144,7 +166,7 @@ pub fn heading(
     let squared = level.x * level.x + level.y * level.y;
     let slope = Vector3::new(level.y, -level.x, 0.0) / squared;
     let [roll_slope, pitch_slope, _] = rotation_derivatives(&tilt);
-    let mut jacobian = SMatrix::<f64, 1, 12>::zeros();
+    let mut jacobian = SMatrix::<f64, 1, STATES>::zeros();
     jacobian[(0, ROLL)] = -slope.dot(&(roll_slope * field));
     jacobian[(0, PITCH)] = -slope.dot(&(pitch_slope * field));
     jacobian[(0, YAW)] = 1.0;
