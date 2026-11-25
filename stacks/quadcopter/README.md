@@ -110,6 +110,40 @@ would also put the heights the group gives a quadcopter on its estimate back to 
 which are for a height known to a tenth of a metre, and it would hold as low as half a metre up by
 an estimate that may be 11 m off.
 
+**Watching one through a camera that follows it.** The program offers two kinds that say where
+to look from (`algorithms/viewpoints`' README): `chase`, a camera's place behind or around
+whatever motion it is wired to, and `shown`, a body drawn where a motion says. Neither draws
+anything: a camera of the Bevy simulator rides the chase's one mount as it rides a body's, and
+the simulator draws a shown body as it draws a world's.
+
+```sh
+cargo run --release -p triq-simulator-bevy                          # runtime "bevy": the scene
+cargo run --release -p triq-simulator-bevy --bin triq-simulator-bevy-views   # runtime "bevy-views": shows pictures
+triq connect quadcopter/world/bodies bevy/bodies/bodies             # the world's bodies are drawn
+
+triq spawn quadcopter chase eye                                     # 4 m behind and 20° above what it follows
+triq connect quadcopter/alpha.body/state quadcopter/eye/motion      # which is alpha's body
+triq spawn bevy camera view --params '{"mount": 0}'
+triq connect quadcopter/eye/mounts bevy/view/mounts                 # a camera rides it
+triq spawn bevy-views frame_view picture
+triq connect bevy/view/image bevy-views/picture/image               # and its pictures are shown
+
+triq change quadcopter/eye '{"follows_heading": false, "distance": 8}'   # on one side of it, further off
+triq connect controller/pad/state quadcopter/eye/controller         # a controller's right stick takes it round
+
+triq spawn quadcopter shown ghost --params '{"name": "alpha by its estimate", "shape": "ball", "size": 0.5}'
+triq connect quadcopter/alpha.estimator/estimate quadcopter/ghost/motion
+triq connect quadcopter/ghost/bodies bevy/bodies/bodies             # where alpha takes itself to be, beside where it is
+```
+
+The chase follows whatever `Motion` it is wired to: the body's `state`, which is the truth, or
+the estimator's `estimate`, which is all there is of a real vehicle. Tried by hand against the
+program and a simulator with no window: the chase heard every state of a flying quadcopter and
+the simulator's camera every mount of the chase, 8852 of them with none lost; a shown body was
+drawn from a second list beside the world's; and the chase's settings were changed as it flew.
+Whether the picture is as it should be was not seen: where the camera is and which way it
+looks is what `algorithms/viewpoints`' tests hold.
+
 **Starting one in the air.** A quadcopter's body hangs where it starts until its stack first
 drives it (`hangs`, a setting of every body of `triq-physics-rapier`, which the group gives as
 true): gravity does not pull it until it hears its first wrench. On the ground that changes

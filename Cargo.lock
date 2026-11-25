@@ -7420,6 +7420,7 @@ dependencies = [
  "triq-algorithm-path-managers",
  "triq-algorithm-path-planners",
  "triq-algorithm-sensors",
+ "triq-algorithm-viewpoints",
  "triq-message-types",
  "triq-models",
  "triq-physics-rapier",

@@ -52,8 +52,9 @@ pub fn runtime(name: &str) -> triq::Result<Runtime> {
 }
 
 /// Offer, on `runtime`, a world of `world`'s settings with a body of every kind, every kind of
-/// node of the sensors, estimators, planners, managers, followers and controllers, and the
-/// quadcopters. The runtime is the program's, and must have [`POOL`], as [`runtime`] makes it.
+/// node of the sensors, estimators, planners, managers, followers and controllers, the
+/// quadcopters, and the two kinds that say where to look from: a camera that follows a body, and
+/// a body drawn where an estimate is. The runtime is the program's, and must have [`POOL`], as [`runtime`] makes it.
 /// What comes back is the world: step it from the program's own loop, or with [`Physics::run`].
 ///
 /// A quadcopter's IMU reads at the world's rate, so that its stack, which answers every estimate,
@@ -73,6 +74,7 @@ pub fn offer(runtime: &Runtime, world: WorldSettings) -> triq::Result<Physics<'_
     triq_algorithm_path_planners::offer(runtime)?;
     triq_algorithm_path_managers::offer(runtime)?;
     triq_algorithm_controllers::offer(runtime)?;
+    triq_algorithm_viewpoints::offer(runtime)?;
     let quadcopter = Quadcopter::default();
     runtime.register_group(QUADCOPTER_TRUTH, quadcopter.on_truth()?)?;
     let imu = ImuSettings { hz: rate_hz, ..quadcopter.imu };
