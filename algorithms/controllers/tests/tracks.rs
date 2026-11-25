@@ -923,3 +923,28 @@ fn while_its_follower_is_paused_for_2_s_or_30_s_each_controller_holds_the_vehicl
         }
     }
 }
+
+#[test]
+fn each_track_knocked_into_a_spin_about_down_stops_it_without_climbing() {
+    // Hovering 10 m up, and knocked into a spin about down of 5 rad/s, or 2. No torque about down
+    // either asks for is more than the reference quad's rotors make by their reaction at the least
+    // thrust it sends, 0.395 N m, so the allocation never raises their thrust to make it, and the
+    // height is held to a centimetre. Asked for 10 N m about down, as the cascade's default once
+    // was, the allocation raised the thrust to 50.7 N at 5 rad/s, and the vehicle climbed 3.43 m,
+    // and 0.37 m at 2 rad/s. At 0.39 N m on 0.12 kg m² the spin stops in 1.5 s from 5 rad/s, and
+    // each turns back to the heading it was told, the cascade at its 60°/s.
+    let here = [0.0, 0.0, -10.0];
+    for spin in [5.0, 2.0] {
+        for (name, mut track) in tracks() {
+            let mut vehicle = Vehicle::at(here, [0.0; 3], DQuat::IDENTITY, [0.0, 0.0, spin]);
+            let flight = fly(track.as_mut(), &mut vehicle, &hold(here), 15.0);
+            let climbed = farthest(flight.iter().map(|moment| -10.0 - moment.body.position.z));
+            assert!(climbed < 0.01, "{name}, spun at {spin} rad/s, climbed {climbed} m");
+            let off = farthest(flight.iter().map(Moment::off));
+            assert!(off < 0.01, "{name}, spun at {spin} rad/s, went {off} m");
+            for moment in after(&flight, 12.0) {
+                assert!(moment.heading_off().abs() < 0.01, "{name} at {} s: {} rad", moment.time, moment.heading_off());
+            }
+        }
+    }
+}
