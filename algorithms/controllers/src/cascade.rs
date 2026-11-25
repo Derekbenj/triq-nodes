@@ -46,7 +46,9 @@ pub struct CascadeSettings {
     pub max_angle: [f64; 2],
     /// Radians per second: the most roll, pitch and yaw rate asked for.
     pub max_rate: [f64; 3],
-    /// Newton metres: the most torque about the body's front, right and down.
+    /// Newton metres: the most torque about the body's front, right and down. Asked for more
+    /// about down than its rotors' reaction makes at the thrust they have, a multirotor's
+    /// allocation raises their thrust to make it.
     pub max_torque: [f64; 3],
     /// The least and the most throttle. Every mode's thrust is kept between what these make.
     pub min_throttle: f64,
@@ -59,7 +61,12 @@ pub struct CascadeSettings {
 }
 
 impl Default for CascadeSettings {
-    /// ROScopter's gains and limits as flightstack has them, for its 3.5 kg quadcopter.
+    /// ROScopter's gains and limits as flightstack has them, for its 3.5 kg quadcopter, but for
+    /// the torque about down. The reference quad's rotors make at most κ·T about down without
+    /// raising their thrust T, with κ = k_Q/k_T = 0.0187 m: at the least thrust this sends, 0.4
+    /// over the 0.65 that hovers of the weight, 21.1 N, 0.395 N m. So 0.39 N m, and the two loops
+    /// that make torque about down are held to it, as the quaternion controller's is: no torque
+    /// about down raises the rotors' thrust at any thrust this sends. The reference has 10.
     fn default() -> Self {
         let pid = |kp, ki, kd, min, max| PidGains { kp, ki, kd, tau: 0.05, min, max };
         let free = None;
@@ -80,13 +87,17 @@ impl Default for CascadeSettings {
             attitude: [
                 pid(5.0, 0.0, 0.8, Some(-10.0), Some(10.0)),
                 pid(5.0, 0.0, 0.8, Some(-10.0), Some(10.0)),
-                pid(2.0, 0.002, 1.0, Some(-10.0), Some(10.0)),
+                pid(2.0, 0.002, 1.0, Some(-0.39), Some(0.39)),
             ],
-            rates: [pid(0.5, 0.0, 0.0, Some(-10.0), Some(10.0)); 3],
+            rates: [
+                pid(0.5, 0.0, 0.0, Some(-10.0), Some(10.0)),
+                pid(0.5, 0.0, 0.0, Some(-10.0), Some(10.0)),
+                pid(0.5, 0.0, 0.0, Some(-0.39), Some(0.39)),
+            ],
             yaw: pid(4.0, 0.0, 2.0, Some(-1.0), Some(1.0)),
             max_angle: [25f64.to_radians(); 2],
             max_rate: [60f64.to_radians(); 3],
-            max_torque: [10.0; 3],
+            max_torque: [10.0, 10.0, 0.39],
             min_throttle: 0.4,
             max_throttle: 0.85,
             equilibrium_throttle: 0.65,
