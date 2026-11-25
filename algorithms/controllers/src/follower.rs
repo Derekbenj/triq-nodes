@@ -84,7 +84,8 @@ impl Default for FollowerSettings {
             // centre by default, 0.76 g, and 0.94 g with the estimate reading the vehicle 0.45 m low,
             // nearly the most a landing comes down to the ground with.
             grounded_lift: 0.95,
-            // The path manager's: it lets go as the path manager says the vehicle has landed.
+            // The path manager's: pressing the vehicle onto the ground through a landing, it has seen
+            // the ground for as long as the path manager has watched the vehicle stand.
             settle_speed: 0.1,
             settle_seconds: 1.0,
         }

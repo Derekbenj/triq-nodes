@@ -93,8 +93,8 @@ pub trait Follows {
     /// does.
     fn hold(&self, motion: &Motion, last: &Self::Told) -> Self::Told;
 
-    /// What it sends, with the estimate's `time`, for each estimate while it is told goodbye: a
-    /// goodbye of its own for whoever follows it, or nothing.
+    /// What it sends, with the estimate's `time`, for each estimate while it has let go: a goodbye
+    /// of its own for whoever follows it, or nothing.
     fn farewell(time: f64) -> Option<Self::Answer>;
 }
 
