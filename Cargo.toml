@@ -65,6 +65,14 @@ egui_kittest = { version = "=0.37.0", features = ["wgpu", "snapshot"] }
 [profile.dev.package.triq-algorithm-stereo-depth]
 opt-level = 2
 
+# A filter's arithmetic is nalgebra's matrices of any size, which unoptimised are a hundred times
+# slower: the estimators' tests fly ten minutes at a time, and take 13 s so and 6 minutes not.
+[profile.dev.package.triq-algorithm-estimators]
+opt-level = 3
+
+[profile.dev.package.nalgebra]
+opt-level = 3
+
 # A world steps hundreds of times a second. Unoptimised, the engine cannot keep that up.
 [profile.dev.package.rapier3d-f64]
 opt-level = 3

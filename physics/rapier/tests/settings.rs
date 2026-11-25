@@ -219,6 +219,34 @@ fn sending_back_the_settings_the_runtime_shows_changes_nothing() -> triq::Result
 }
 
 #[test]
+fn a_change_of_one_setting_leaves_the_body_where_it_is() -> triq::Result {
+    // Two worlds alike in every way, but that one's multirotor has its timeout changed, alone,
+    // in flight. A change leaves the settings it does not name as they were given, its start
+    // among them, so it is no new start: the two fly on as one.
+    let (one, two) = (Runtime::new(&unique("changed"))?, Runtime::new(&unique("left"))?);
+    let (mut first, mut second) = (offer(&one, WorldSettings::default())?, offer(&two, WorldSettings::default())?);
+    let (heard, twin) = (hovering(&one)?, hovering(&two)?);
+    for _ in 0..200 {
+        assert_eq!(hover(&mut first, &heard)?, hover(&mut second, &twin)?);
+    }
+    one.change_params("quad", json!({ "timeout": 0.5 }))?;
+    assert_eq!(settings(&one, "quad").expect("its settings")["position"], json!([0.0, 0.0, -50.0]));
+    for _ in 0..50 {
+        assert_eq!(hover(&mut first, &heard)?, hover(&mut second, &twin)?);
+    }
+    // And the change is made. With no wrench heard, the twin's rotors spin down after its
+    // quarter second, 100 steps, and it falls; the other's turn for half a second.
+    let mut apart = None;
+    for step in 1..=150 {
+        if next_state(&mut first, &heard) != next_state(&mut second, &twin) {
+            apart.get_or_insert(step);
+        }
+    }
+    assert!(apart.is_some_and(|step| (100..=110).contains(&step)), "they part at step {apart:?}");
+    Ok(())
+}
+
+#[test]
 fn a_multirotor_made_heavier_keeps_its_rotors_turning() -> triq::Result {
     let runtime = Runtime::new(&unique("heavier"))?;
     let mut physics = offer(&runtime, WorldSettings::default())?;

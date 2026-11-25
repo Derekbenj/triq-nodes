@@ -10,7 +10,10 @@ use triq_message_types::{self as wire, Mounts};
 #[derive(Ports)]
 pub struct ImuPorts {
     pub mounts: Input<Mounts>,
-    /// One for each reading, with the time of the mounts it was read from.
+    /// One for each reading, with the time of the mounts it was read from. Whoever integrates
+    /// them needs every one, so 256 wait for each input where an output's usual is 32: at 400 Hz
+    /// that is 0.64 s for a node the machine kept from running, where it was 0.08 s.
+    #[port(queue = 256)]
     pub reading: Output<wire::Imu>,
 }
 

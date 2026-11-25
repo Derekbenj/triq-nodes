@@ -25,10 +25,11 @@ fn by_default_it_has_no_waypoints_and_sends_no_mission() {
 #[test]
 fn a_short_mission_is_typed_as_its_places_alone() {
     // A waypoint's speed is flightstack's 3 m/s unless it says otherwise; it does not hold, and
-    // faces north.
+    // faces north. Its place is over the origin, 2 m up: the ground is no place to fly to, and a
+    // path manager refuses a waypoint there.
     assert_eq!(
         WaypointSettings::default(),
-        WaypointSettings { position: [0.0; 3], yaw: 0.0, speed: 3.0, hold_seconds: 0.0, hold_forever: false }
+        WaypointSettings { position: [0.0, 0.0, -2.0], yaw: 0.0, speed: 3.0, hold_seconds: 0.0, hold_forever: false }
     );
     let typed: PlannerSettings = serde_json::from_str(
         r#"{"waypoints": [{"position": [1, 2, -3]}, {"position": [4, 5, -6], "yaw": 1.5, "hold_forever": true}],

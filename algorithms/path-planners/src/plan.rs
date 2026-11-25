@@ -40,9 +40,10 @@ pub struct WaypointSettings {
 
 impl Default for WaypointSettings {
     /// Facing north, at flightstack's 3 m/s for the waypoints it loads (`RouteConfig`), not
-    /// holding: so that a short mission is typed as its places alone.
+    /// holding: so that a short mission is typed as its places alone. A place not typed is 2 m
+    /// over the origin, a path manager's own takeoff height: the ground is no place to fly to.
     fn default() -> Self {
-        Self { position: [0.0; 3], yaw: 0.0, speed: 3.0, hold_seconds: 0.0, hold_forever: false }
+        Self { position: [0.0, 0.0, -2.0], yaw: 0.0, speed: 3.0, hold_seconds: 0.0, hold_forever: false }
     }
 }
 

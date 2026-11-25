@@ -282,15 +282,10 @@ fn wiring(remote: &Remote, group: &str) -> triq::Result<Vec<Wired>> {
     Ok(nodes.iter().map(|node| (node.name.clone(), node.kind.clone(), inputs(node))).collect())
 }
 
-/// Give `node` its settings with `changes` made to them and the rest as they are: triq gives a
-/// node its settings whole.
+/// Change the settings of `node` that `changes` names, and leave the rest as they are, as
+/// `triq change` does.
 fn change(remote: &Remote, node: &str, changes: Value) -> triq::Result {
-    let nodes = remote.inventory()?.nodes;
-    let mut settings = nodes.into_iter().find(|info| info.name == node).expect("the node").params;
-    for (name, value) in changes.as_object().expect("settings by name") {
-        settings[name] = value.clone();
-    }
-    remote.set_params(node, settings)
+    remote.change_params(node, changes)
 }
 
 /// Close enough for a baseline worked out in `f32`, as the rig places its mounts.
