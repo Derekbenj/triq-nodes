@@ -10,7 +10,7 @@
 //! next step. On its estimate, its estimator has answered a step when it has sent its status for
 //! the IMU's reading of it, as it does from the first. First standing on the ground, and then
 //! flying, each to its own waypoint 3 m north and 3 m up, or on its estimate at its least height,
-//! 11.82 m, which it climbs to the height it takes off to on the way to. The world is stepped as
+//! 12.37 m, which it climbs to the height it takes off to on the way to. The world is stepped as
 //! fast as the stacks answer, not on the wall clock: at 400 Hz every answer must come within the
 //! step, 2.5 ms, to be heard at the next.
 use serde_json::json;

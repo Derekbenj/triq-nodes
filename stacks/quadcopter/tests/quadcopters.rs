@@ -120,8 +120,8 @@ fn one_removed_is_gone_from_the_world_and_its_nodes_are_gone() -> triq::Result {
     Ok(())
 }
 
-/// On its estimate a quadcopter takes off to 13.32 m, from its estimate of where it stands, at
-/// 0.5 m/s: some 50 s, and up to 92 s when its height reads 11.32 m low. It holds 1 s, flies to
+/// On its estimate a quadcopter takes off to 13.87 m, from its estimate of where it stands, at
+/// 0.5 m/s: some 50 s, and up to 96 s when its height reads 11.87 m low. It holds 1 s, flies to
 /// its waypoint, and is still at it some 10 s later. Two minutes of world time is more than that.
 const ON_ESTIMATE_SECONDS: f64 = 120.0;
 
@@ -130,11 +130,11 @@ const ON_ESTIMATE_SECONDS: f64 = 120.0;
 const STAYED: f64 = 0.4;
 
 /// How far the truth may be from where it holds: three deviations of the receiver's slow error
-/// north and east, and the margin of its height, √(2·(3 × 1.5575)² + 11.32²) = 13.11 m, and
+/// north and east, and the margin of its height, √(2·(3 × 1.5575)² + 11.87²) = 13.59 m, and
 /// `STAYED`.
-const SENSED: f64 = 13.6;
+const SENSED: f64 = 14.0;
 
-/// A place at the least height a quadcopter on its estimate flies at, 11.82 m.
+/// A place at the least height a quadcopter on its estimate flies at, 12.37 m.
 fn at_the_least_height(north: f64, east: f64) -> [f64; 3] {
     let least = Quadcopter::default().manager_on_estimate().min_height;
     [north, east, -least]
@@ -221,11 +221,11 @@ fn one_of_each_kind_in_one_world_do_not_hear_each_other() -> triq::Result {
     Ok(())
 }
 
-/// On its estimate a landing comes down from 11.82 m up by its estimate to 11.82 m under the
-/// ground, at no more than 0.4 m/s: a quintic leg of 23.64 m, 110.8 s. It has landed a second
+/// On its estimate a landing comes down from 12.37 m up by its estimate to 12.37 m under the
+/// ground, at no more than 0.4 m/s: a quintic leg of 24.73 m, 115.9 s. It has landed a second
 /// after its reference is under the ground and it has stood still: half way if its estimate reads
-/// it 11.32 m high, at the leg's end if 11.32 m low. Two minutes of world time is more than that.
-const LANDING_SECONDS: f64 = 120.0;
+/// it 11.87 m high, at the leg's end if 11.87 m low. 130 s of world time is more than that.
+const LANDING_SECONDS: f64 = 130.0;
 
 #[test]
 fn on_its_estimate_one_told_to_land_lands_and_its_rotors_stop() -> triq::Result {
