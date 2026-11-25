@@ -128,15 +128,12 @@ fn a_command_is_followed_with_dt_from_the_estimates_and_once_stale_the_vehicle_i
     }
     let (count, said) = errors(&rt, 1);
     assert!(count == 1 && said.as_deref().is_some_and(|said| said.contains("stopped coming")), "{said:?}");
-    // A new command is followed again. Holding did not clear the loops: the roll rate loop keeps
-    // the 7/16 it learned, as a change of mode keeps it.
+    // A new command is followed again. The hold uses no roll rate loop, so that loop started again,
+    // and remembers nothing of the 7/16 it learned: its first step is not integrated.
     wait_until_taken(&rt, 17);
     vehicle.command.send(roll_at(1.0, 15.0))?;
     vehicle.estimate.send(at(17))?;
-    assert_eq!(
-        next_wrench(&listener)?,
-        Wrench { time: at(17).time, force: [0.0, 0.0, -15.0], torque: [7.0 / 16.0, 0.0, 0.0] }
-    );
+    assert_eq!(next_wrench(&listener)?, Wrench { time: at(17).time, force: [0.0, 0.0, -15.0], torque: [0.0; 3] });
 
     // A command that is not valid is a goodbye: it lets go at once, sends nothing, and clears the
     // loops.
@@ -340,9 +337,6 @@ fn new_settings_change_the_timeout() -> triq::Result {
     wait_until_taken(&rt, 9);
     vehicle.command.send(roll_at(1.0, 15.0))?;
     vehicle.estimate.send(at(9))?;
-    assert_eq!(
-        next_wrench(&listener)?,
-        Wrench { time: at(9).time, force: [0.0, 0.0, -15.0], torque: [3.0 / 16.0, 0.0, 0.0] }
-    );
+    assert_eq!(next_wrench(&listener)?, Wrench { time: at(9).time, force: [0.0, 0.0, -15.0], torque: [0.0; 3] });
     Ok(())
 }

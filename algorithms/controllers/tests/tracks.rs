@@ -804,15 +804,16 @@ fn stacks() -> [(&'static str, Box<dyn Stack>); 2] {
 }
 
 /// Fly `vehicle` on `stack` for `seconds`, following `path`, with the path manager paused, sending
-/// nothing, through `manager_paused`, and the follower through `follower_paused`, in seconds of the
-/// flight. The nodes were running before it starts: they have answered the estimate before.
+/// nothing, through `manager_paused`, and the follower through each of `follower_paused`, in
+/// seconds of the flight. The nodes were running before it starts: they have answered the
+/// estimate before.
 fn fly_paused(
     stack: &mut dyn Stack,
     vehicle: &mut Vehicle,
     path: &dyn Fn(f64) -> Trajectory,
     seconds: f64,
     manager_paused: Range<f64>,
-    follower_paused: Range<f64>,
+    follower_paused: &[Range<f64>],
 ) -> Vec<Moment> {
     stack.answer(&vehicle.motion(-DT), Some(Trajectory { time: -DT, ..path(-DT) }), false);
     let mut heard: Option<(f64, Wrench)> = None;
@@ -821,7 +822,8 @@ fn fly_paused(
     for n in 0..steps {
         let time = n as f64 * DT;
         let trajectory = (!manager_paused.contains(&time)).then(|| Trajectory { time, ..path(time) });
-        let answered = stack.answer(&vehicle.motion(time), trajectory, follower_paused.contains(&time));
+        let paused = follower_paused.iter().any(|paused| paused.contains(&time));
+        let answered = stack.answer(&vehicle.motion(time), trajectory, paused);
         if let Some(wrench) = answered {
             heard = Some((time, wrench));
         }
@@ -855,14 +857,14 @@ fn a_hover_whose_trajectory_stops_for_2_s_or_30_s_is_flown_exactly_as_one_whose_
     for pause in [2.0, 30.0] {
         for ((name, mut stack), (_, mut on_time)) in stacks().into_iter().zip(stacks()) {
             let (mut vehicle, mut other) = (Vehicle::at([0.0, 0.0, -3.0], [0.0; 3], DQuat::IDENTITY, [0.0; 3]), None);
-            let paused = fly_paused(stack.as_mut(), &mut vehicle, &hover, 40.0, 5.0..5.0 + pause, 0.0..0.0);
+            let paused = fly_paused(stack.as_mut(), &mut vehicle, &hover, 40.0, 5.0..5.0 + pause, &[]);
             let flown = fly_paused(
                 on_time.as_mut(),
                 other.insert(Vehicle::at([0.0, 0.0, -3.0], [0.0; 3], DQuat::IDENTITY, [0.0; 3])),
                 &hover,
                 40.0,
                 0.0..0.0,
-                0.0..0.0,
+                &[],
             );
             for (paused, flown) in paused.iter().zip(&flown) {
                 assert_eq!(paused.body, flown.body, "{name}, paused {pause} s, at {} s", paused.time);
@@ -887,7 +889,7 @@ fn in_a_3_m_s_leg_whose_trajectory_stops_for_2_s_or_30_s_each_track_stops_and_ho
     for pause in [2.0, 30.0] {
         for (name, mut stack) in stacks() {
             let mut vehicle = Vehicle::on(&leg(0.0), Settings::default());
-            let flight = fly_paused(stack.as_mut(), &mut vehicle, &leg, 12.0 + pause, 10.0..10.0 + pause, 0.0..0.0);
+            let flight = fly_paused(stack.as_mut(), &mut vehicle, &leg, 12.0 + pause, 10.0..10.0 + pause, &[]);
             let paused: Vec<&Moment> = during(&flight, 10.0..10.0 + pause).collect();
             let past = farthest(paused.iter().map(|moment| moment.body.position.x - stopped[0]));
             assert!(past < 2.0, "{name}, paused {pause} s, went {past} m past where it stopped");
@@ -935,8 +937,14 @@ fn while_its_follower_is_paused_for_2_s_or_30_s_each_controller_keeps_the_vehicl
         for pause in [2.0, 30.0] {
             for (name, mut stack) in stacks() {
                 let mut vehicle = Vehicle::on(&path(0.0), Settings::default());
-                let flight =
-                    fly_paused(stack.as_mut(), &mut vehicle, path, start + pause + 1.0, 0.0..0.0, start..start + pause);
+                let flight = fly_paused(
+                    stack.as_mut(),
+                    &mut vehicle,
+                    path,
+                    start + pause + 1.0,
+                    0.0..0.0,
+                    &[start..start + pause],
+                );
                 let at_pause = flight.iter().find(|moment| moment.time >= start).unwrap().body;
                 // From v the cascade goes v/(0.67 − 0.074)·(e^(−0.074t) − e^(−0.67t)), at most 1.137·v.
                 let drift = if name == "the cascade track" {
@@ -986,7 +994,7 @@ fn a_climb_whose_follower_stops_is_stopped_and_held_there() {
     // Level with the weight's thrust, both climbed on at nearly 3 m/s for ever.
     for (name, mut stack) in stacks() {
         let mut vehicle = Vehicle::on(&climb(0.0), Settings::default());
-        let flight = fly_paused(stack.as_mut(), &mut vehicle, &climb, 40.0, 0.0..0.0, 5.0..40.0);
+        let flight = fly_paused(stack.as_mut(), &mut vehicle, &climb, 40.0, 0.0..0.0, &[5.0..40.0]);
         let at_pause = flight.iter().find(|moment| moment.time >= 5.0).unwrap().body;
         let cascade = name == "the cascade track";
         let most = if cascade { 3.3 } else { 4.6 };
@@ -1133,7 +1141,7 @@ fn told_it_has_landed_while_it_hovers_each_track_brings_the_vehicle_down_and_let
             let mut vehicle =
                 Vehicle::at([0.0, 0.0, -up], [0.0; 3], DQuat::IDENTITY, [0.0; 3]).over_the_ground(reads_high);
             let landed = |_| Trajectory { position: [0.0, 0.0, depth], landed: true, ..Trajectory::default() };
-            let flight = fly_paused(stack.as_mut(), &mut vehicle, &landed, seconds, 0.0..0.0, 0.0..0.0);
+            let flight = fly_paused(stack.as_mut(), &mut vehicle, &landed, seconds, 0.0..0.0, &[]);
             let down = farthest(flight.iter().map(|moment| moment.body.velocity.z));
             assert!(down < fastest, "{said}: down at {down} m/s");
             let rested = touchdown(&flight).unwrap_or_else(|| panic!("{said}: it never came to rest"));
@@ -1170,7 +1178,7 @@ fn a_follower_kept_from_running_across_landed_on_the_ground_lets_go_a_settle_sec
                 Vehicle::at([0.0, 0.0, -RESTING], [0.0; 3], DQuat::IDENTITY, [0.0; 3]).over_the_ground(0.0);
             let resumed = 1.5 + pause;
             let flight =
-                fly_paused(stack.as_mut(), &mut vehicle, &landing_ended(1.8), resumed + 3.0, 0.0..0.0, 1.5..resumed);
+                fly_paused(stack.as_mut(), &mut vehicle, &landing_ended(1.8), resumed + 3.0, 0.0..0.0, &[1.5..resumed]);
             for moment in &flight {
                 let height = -moment.body.position.z;
                 assert!(height < RESTING + 1e-3, "{name}, paused {pause} s, at {} s: {height} m up", moment.time);
@@ -1198,7 +1206,7 @@ fn on_the_ground_with_its_estimate_reading_it_up_to_045_m_low_each_track_lets_go
         for (name, mut stack) in stacks() {
             let mut vehicle =
                 Vehicle::at([0.0, 0.0, -RESTING], [0.0; 3], DQuat::IDENTITY, [0.0; 3]).over_the_ground(reads_high);
-            let flight = fly_paused(stack.as_mut(), &mut vehicle, &landing_ended(0.0), 3.0, 0.0..0.0, 0.0..0.0);
+            let flight = fly_paused(stack.as_mut(), &mut vehicle, &landing_ended(0.0), 3.0, 0.0..0.0, &[]);
             let last = last_answered(&flight).expect("it was answered");
             assert!(
                 (1.0 - 1e-9..=1.0 + 2.0 * DT).contains(&last),
@@ -1206,5 +1214,29 @@ fn on_the_ground_with_its_estimate_reading_it_up_to_045_m_low_each_track_lets_go
             );
             assert!(flight.iter().all(|moment| moment.body.position.z == -RESTING), "{name}, read {reads_high} m high");
         }
+    }
+}
+
+/// North at 3 m/s, 3 m up, for 20 s, and then still where that leaves it, 60 m north.
+fn leg_then_still(t: f64) -> Trajectory {
+    if t < 20.0 { leg(t) } else { Trajectory { position: [60.0, 0.0, -3.0], ..Trajectory::default() } }
+}
+
+#[test]
+fn a_hold_begins_with_nothing_learned_in_an_earlier_one() {
+    // The follower is paused for 2 s in the 3 m/s leg, and its cascade holds the vehicle still,
+    // its velocity loops learning the distance the hold runs on; resumed, it follows again, in a
+    // mode that uses no velocity loop. At 20 s the trajectory stops, and the vehicle comes to rest;
+    // from 40 s the follower is paused again, the vehicle still. Its controller's hold, a velocity
+    // of nothing, asks for nothing of a still vehicle with nothing learned: the vehicle stays where
+    // it was. Its velocity loops keeping what they learned in the first hold, it flew 2.0 m back
+    // here, and 2.72 m in the review's loop, which feeds the drag forward.
+    for (name, mut stack) in stacks() {
+        let mut vehicle = Vehicle::on(&leg(0.0), Settings::default());
+        let flight =
+            fly_paused(stack.as_mut(), &mut vehicle, &leg_then_still, 60.0, 0.0..0.0, &[10.0..12.0, 40.0..60.0]);
+        let at_pause = flight.iter().find(|moment| moment.time >= 40.0).unwrap().body.position;
+        let moved = farthest(during(&flight, 40.0..60.0).map(|moment| (moment.body.position - at_pause).length()));
+        assert!(moved < 0.05, "{name} moved {moved} m from where its second hold began");
     }
 }
