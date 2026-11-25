@@ -7,7 +7,11 @@ license.workspace = true
 
 [dependencies]
 triq.workspace = true
-triq-message-types.workspace = true
 triq-simulator-bevy = { workspace = true, features = ["engine"] }
 triq-algorithm-stereo-depth.workspace = true
 serde_json.workspace = true
+# Only for the name of what the program is built as, Bevy's `App`: the scene brings all of Bevy.
+bevy = { version = "=0.20.1", default-features = false }
+
+[dev-dependencies]
+triq-message-types.workspace = true

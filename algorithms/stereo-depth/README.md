@@ -2,8 +2,8 @@
 
 Depth from two cameras side by side, as a [triq](https://github.com/Derekbenj/triq)
 node. It takes `u8[] + Frame` from a camera on the left and one on the right,
-and sends metres as `f32[] + Depth`. The matching is census and semi-global
-matching (SGM), on every CPU core.
+and the `Mounts` the two ride, and sends metres as `f32[] + Depth`. The
+matching is census and semi-global matching (SGM), on every CPU core.
 
 ```sh
 cargo run --release -p triq-algorithm-stereo-depth              # runtime "depth-cpu": offers `stereo_depth_cpu` nodes
@@ -28,9 +28,13 @@ triq connect bevy/rig1/mounts bevy/right/mounts
 triq spawn depth-cpu stereo_depth_cpu depth
 triq connect bevy/left/image  depth-cpu/depth/left
 triq connect bevy/right/image depth-cpu/depth/right
+triq connect bevy/rig1/mounts depth-cpu/depth/mounts
 triq spawn depth-views depth_view depth --params '{"near_m": 2, "far_m": 15}'
 triq connect depth-cpu/depth/depth depth-views/depth/depth
 ```
+
+[`triq-stack-stereo-rig`](../../stacks/stereo-rig) is one program that makes the rig, its two
+cameras and this node as one kind, wired as above.
 
 **`hz` matters.** A camera sends at most one picture a frame, so it never sends faster than its
 program runs: 120 frames a second at most here. Asked for at least as many pictures as its program
@@ -45,8 +49,9 @@ The view is `depth_view`: depth coloured warm near and cool far, unknown grey, w
 says about itself (its size, time in the node, how far apart its pictures were sent, how much is
 known, what was skipped) and the scale.
 
-The depth node's `fov_degrees` and `baseline_m` must match the cameras' `fov_degrees` and the rig's
-`spacing`: 60 and 0.24 unless they were changed. `depth_view`'s `near_m` and `far_m` set its colours:
+The depth node's `fov_degrees` must match the cameras' `fov_degrees`: 60 unless it was changed. How
+far apart the cameras are it hears from the rig's `mounts` (below), so the rig's `spacing` is the
+one number to change. `depth_view`'s `near_m` and `far_m` set its colours:
 everything triq-simulator-bevy shows from where the rig starts is between 2.6 and 14 m. Its `spacing` says how
 the colours are spread between them, and the legend's middle label says what the middle colour is:
 
@@ -54,6 +59,66 @@ the colours are spread between them, and the legend's middle label says what the
 | --- | --- | --- |
 | `"log"` (the default) | the same ratio of distance: 1 to 2 m as much as 8 to 16 m | 46% of the colours |
 | `"nearness"` | the same step of disparity, so near is spread out and far crowded together | 16% of the colours |
+
+## How far apart the cameras are
+
+Every depth is the focal length times the baseline, over the disparity: a baseline that is wrong
+makes every depth wrong by the same ratio, and nothing in the pictures says so. So the node hears
+the mounts its cameras ride, the same `mounts` the cameras hear, and the distance between the left
+camera's mount and the right one's is its baseline. Which two they are is `left_mount` and
+`right_mount`, 0 and 1: the cameras' own `mount` settings, typed once more. The baseline is taken
+from the newest mounts heard when a pair is matched, and `Depth::baseline_m` says what it was.
+
+Until it hears mounts it uses `baseline_m`, as it always has: everything wired as before works as
+before, and two real cameras that ride nothing that sends mounts have their baseline typed. Mounts
+that stop coming are kept, when their rig is paused, removed or unwired: cameras that ride nothing
+stay where they were, so the mounts they last heard still say how far apart they are. New settings
+forget them, and the node goes by `baseline_m` until it hears mounts again. So a node whose mounts
+are unwired on purpose is given its settings again.
+
+This is not quite what was asked of it, which was to use `baseline_m` whenever nothing is wired to
+`mounts`. triq does not tell a node that an input is no longer wired, and a node cannot tell a rig
+that is gone from one that is paused or sends less often, so the node keeps what it last heard
+until it is told otherwise, by new settings.
+
+| The mounts heard | The node |
+| --- | --- |
+| side by side, any distance apart, the rig turned, pitched or rolled however | that distance is the baseline |
+| one of the two mounts not there, a number that is not finite, or the two in one place | says so on its card, and matches the pair with the last baseline mounts gave, or `baseline_m` if none have |
+| not side by side, or not facing the same way | says so on its card, and makes no map of the pair |
+
+The matching takes the right camera to be beside the left one, along the left one's own right, and
+facing the same way: it searches along rows, and only to the left. Cameras one above the other, one
+ahead of the other, the wrong way round or turned apart see pictures whose depths mean nothing, so
+the node checks the mounts, which say where each is and which way it faces, and sends nothing for
+them rather than depths that are wrong. It allows what moves a point of the picture half a pixel at
+the default camera, 320 x 240 and sixty degrees, whose focal length is 207.8 pixels:
+
+| Off side by side | Allowed | Half a pixel, because |
+| --- | --- | --- |
+| below, above or ahead of the row | 8e-3 of the distance between the mounts | a point moves off its row by that share of its disparity, at most 63 pixels: 8e-3 x 63 = 0.50 |
+| turned, pitched or rolled apart | 2.4e-3 rad | a point moves by about the focal length times the turn: 2.4e-3 x 207.8 = 0.50 |
+
+A millimetre off the row at 0.24 m is 0.26 pixels, and a tenth of a degree 0.36: both are matched.
+Larger pictures have a longer focal length, and what is allowed moves their points further.
+
+Of these, one moves depths all one way: two cameras turned inward or outward, about their own
+down. Every disparity is then off by the same amount, the focal length times the turn, and every
+depth by what that is worth: at the limit, half a pixel, about 6% at 6.3 m with the cameras 0.24 m
+apart, where a point is 7.9 pixels apart; a fifth of a pixel, about 2.6%. It is more the further
+off a point is. The others move points off their rows, or some nearer and some further, which
+makes a pair harder to match but does not push its depths all one way.
+
+A rig far from the world's origin places its mounts in `f32`, which takes steps of a millimetre at
+10 km and of a centimetre at 100 km: its mounts are off their row, and off their spacing, by what
+those numbers cannot say. Four such steps at the mounts' distance from the origin are allowed off
+the row as well, and the baseline is only as exact as the mounts' numbers.
+
+Mounts arrive sooner than pictures, which a renderer hands back a frame or more after it drew them.
+So when the cameras are moved apart, the few pairs in flight, drawn with the old spacing, are
+matched with the new baseline, and their depths are off by the ratio of the two for those few
+frames. The maps after them are right. A rig keeps its baseline as it moves and turns, so only a
+change of spacing does this, and that is made by hand.
 
 ## Cameras that change while they run
 
@@ -130,12 +195,14 @@ cargo test -p triq-algorithm-stereo-depth
 | File | What is held to what |
 | --- | --- |
 | `geometry.rs`, `grey.rs`, `params.rs` | lens and disparity arithmetic; grey; settings |
+| `baseline.rs` | the baseline of mounts in a row, of a rig turned, pitched and rolled, and each kind of mounts that gives none; which mounts, as settings |
 | `pairing.rs` | pairing by stamp: in phase, out of phase, bunched, at 120 frames a second, overloaded |
 | `synthetic.rs`, `metrics.rs` | the spoofed rig against f·B/Z, and how an answer is scored |
 | `census.rs`, `cost.rs`, `sgm.rs`, `select.rs` | each stage on its own: census bits, costs, every path against a slow, obvious version of the recurrence, the choice of disparity |
 | `post.rs` | the clean-ups |
 | `scenes.rs` | whole scenes scored against the truth |
 | `node.rs` | the node in a runtime, with a matcher that is told its answers |
+| `mounts.rs` | the same, hearing mounts: the baseline they say, `baseline_m` without them, mounts that stop coming and new settings, mounts it cannot use, and runs that bring only mounts |
 | `offer.rs` | the node as the crate offers it, on a runtime that offers other kinds too, fed rendered pictures |
 | `views.rs` | both kinds of view as the crate adds them to a window, each drawing what it is wired to |
 
@@ -143,8 +210,8 @@ cargo test -p triq-algorithm-stereo-depth
 
 | File | Lines | What it holds |
 | --- | ---: | --- |
-| `lib.rs` | 145 | `offer` and `views`; `MatchParams`, `StereoParams` |
-| `node.rs` | 195 | the node, written over a `Matcher` |
+| `lib.rs` | 244 | `offer` and `views`; `MatchParams`, `StereoParams`; `baseline_m`, the baseline from the mounts |
+| `node.rs` | 243 | the node, written over a `Matcher` |
 | `pairing.rs` | 88 | which left picture goes with which right one |
 | `matcher.rs`, `matcher/{census,cost,sgm,select}.rs` | 400 | the CPU matcher and its four stages |
 | `post.rs` | 132 | median, open flat regions, small islands |
@@ -159,7 +226,9 @@ All of them can change while the node runs:
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
-| `fov_degrees`, `baseline_m` | 60, 0.24 | the cameras' vertical field of view and how far apart they are |
+| `fov_degrees` | 60 | the cameras' vertical field of view |
+| `baseline_m` | 0.24 | how far apart the cameras are until mounts are heard, and after new settings, which forget them |
+| `left_mount`, `right_mount` | 0, 1 | the mounts the cameras ride, two different ones of the eight a body may have |
 | `pair_within_ms` | 4 | two pictures pair when sent at most this far apart |
 | `disparities` | 64 | searched from 0 to one less; a multiple of 4 up to 256. 64 sees as near as 0.8 m at 320 x 240 |
 | `p1`, `p2` | 10, 120 | the penalties for a step of one pixel in disparity, and for a bigger jump |
