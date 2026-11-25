@@ -20,9 +20,10 @@
 //! fails (checked by turning each round in `Vehicle::step`).
 use glam::{DMat3, DQuat, DVec3};
 use std::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2, PI, TAU};
+use std::ops::Range;
 use triq_algorithm_controllers::{
-    Cascade, CascadeSettings, FlatnessFollower, FlatnessSettings, Follower, FollowerSettings, QuaternionController,
-    QuaternionSettings, attitude_reference,
+    Cascade, CascadeSettings, FlatnessFollower, FlatnessSettings, Follower, FollowerSettings, Following, Follows,
+    QuaternionController, QuaternionSettings, attitude_reference,
 };
 use triq_message_types::{AttitudeCommand, AttitudeReference, ControlCommand, Motion, Trajectory, Wrench, modes};
 use triq_models::multirotor::{self, Command, Settings, State};
@@ -91,9 +92,16 @@ impl Vehicle {
 
     /// `DT` on, the rotors asked for `wrench`.
     fn step(&mut self, wrench: &Wrench) {
-        let asked =
-            triq_models::Wrench { force: DVec3::from_array(wrench.force), torque: DVec3::from_array(wrench.torque) };
-        let command = Command { wrench: Some(asked), rotors: None };
+        self.step_heard(Some(wrench));
+    }
+
+    /// `DT` on, the rotors asked for `wrench`, or for nothing, which stops them.
+    fn step_heard(&mut self, wrench: Option<&Wrench>) {
+        let asked = wrench.map(|wrench| triq_models::Wrench {
+            force: DVec3::from_array(wrench.force),
+            torque: DVec3::from_array(wrench.torque),
+        });
+        let command = Command { wrench: asked, rotors: None };
         let Actuation::Wrench(made) = multirotor::step(&self.settings, &mut self.state, &self.body, &command, DT)
         else {
             unreachable!("a multirotor is pushed")
@@ -716,4 +724,202 @@ fn at_90_degrees_of_pitch_the_cascade_track_refuses_and_the_quaternion_track_car
     assert!(wrench.force.iter().chain(&wrench.torque).all(|value| value.is_finite()), "{wrench:?}");
     let mut follower = FlatnessFollower::new(FlatnessSettings::default()).unwrap();
     assert!(follower.step(&motion, &Trajectory::default(), DT).is_ok());
+}
+
+/// How long a body of the world goes on with the last wrench it heard: after that its rotors are
+/// asked for nothing, and stop. It is the physics crate's `timeout`.
+const BODY_TIMEOUT: f64 = 0.25;
+
+/// A follower and the controller after it, each as its node keeps it: what each was told, and
+/// what each does when that stops coming.
+struct Nodes<F: Follows, C: Follows> {
+    follower: Following<F>,
+    controller: Following<C>,
+}
+
+/// A stack's nodes at one estimate: the follower, unless it is paused, hears the trajectory, if one
+/// comes, and answers; then the controller answers.
+trait Stack {
+    fn answer(&mut self, motion: &Motion, trajectory: Option<Trajectory>, follower_paused: bool) -> Option<Wrench>;
+}
+
+impl<F, C> Stack for Nodes<F, C>
+where
+    F: Follows<Told = Trajectory>,
+    C: Follows<Told = F::Answer, Answer = Wrench>,
+{
+    fn answer(&mut self, motion: &Motion, trajectory: Option<Trajectory>, follower_paused: bool) -> Option<Wrench> {
+        if !follower_paused {
+            if let Some(trajectory) = trajectory {
+                self.follower.hear(trajectory);
+            }
+            if let Some(told) = self.follower.answer(motion).unwrap() {
+                self.controller.hear(told);
+            }
+        }
+        self.controller.answer(motion).unwrap()
+    }
+}
+
+/// Both tracks on their defaults, as nodes.
+fn stacks() -> [(&'static str, Box<dyn Stack>); 2] {
+    let (follower, flatness) = (FollowerSettings::default(), FlatnessSettings::default());
+    let (cascade, quaternion) = (CascadeSettings::default(), QuaternionSettings::default());
+    let cascaded = Nodes {
+        follower: Following::new(Follower::new(follower.clone()).unwrap(), follower.timeout),
+        controller: Following::new(Cascade::new(cascade.clone()).unwrap(), cascade.timeout),
+    };
+    let flat = Nodes {
+        follower: Following::new(FlatnessFollower::new(flatness.clone()).unwrap(), flatness.timeout),
+        controller: Following::new(QuaternionController::new(quaternion.clone()).unwrap(), quaternion.timeout),
+    };
+    [("the cascade track", Box::new(cascaded)), ("the quaternion track", Box::new(flat))]
+}
+
+/// Fly `vehicle` on `stack` for `seconds`, following `path`, with the path manager paused, sending
+/// nothing, through `manager_paused`, and the follower through `follower_paused`, in seconds of the
+/// flight. The nodes were running before it starts: they have answered the estimate before.
+fn fly_paused(
+    stack: &mut dyn Stack,
+    vehicle: &mut Vehicle,
+    path: &dyn Fn(f64) -> Trajectory,
+    seconds: f64,
+    manager_paused: Range<f64>,
+    follower_paused: Range<f64>,
+) -> Vec<Moment> {
+    stack.answer(&vehicle.motion(-DT), Some(Trajectory { time: -DT, ..path(-DT) }), false);
+    let mut heard: Option<(f64, Wrench)> = None;
+    let steps = (seconds / DT).round() as usize;
+    let mut flight = Vec::with_capacity(steps);
+    for n in 0..steps {
+        let time = n as f64 * DT;
+        let trajectory = (!manager_paused.contains(&time)).then(|| Trajectory { time, ..path(time) });
+        if let Some(wrench) = stack.answer(&vehicle.motion(time), trajectory, follower_paused.contains(&time)) {
+            heard = Some((time, wrench));
+        }
+        flight.push(Moment { time, body: vehicle.body, trajectory: path(time) });
+        let wrench = heard.as_ref().filter(|(at, _)| time - at <= BODY_TIMEOUT).map(|(_, wrench)| wrench);
+        vehicle.step_heard(wrench);
+    }
+    flight
+}
+
+/// 3 m up, still.
+fn hover(_: f64) -> Trajectory {
+    Trajectory { position: [0.0, 0.0, -3.0], ..Trajectory::default() }
+}
+
+/// North at 3 m/s, 3 m up.
+fn leg(t: f64) -> Trajectory {
+    Trajectory { position: [3.0 * t, 0.0, -3.0], velocity: [3.0, 0.0, 0.0], ..Trajectory::default() }
+}
+
+fn during(flight: &[Moment], times: Range<f64>) -> impl Iterator<Item = &Moment> {
+    flight.iter().filter(move |moment| times.contains(&moment.time))
+}
+
+#[test]
+fn a_hover_whose_trajectory_stops_for_2_s_or_30_s_is_flown_exactly_as_one_whose_trajectory_goes_on() {
+    // Holding still, the trajectory is at rest already: held at rest where it was, it is what the
+    // path manager would have sent. So nothing changes, to the last bit. Gone quiet as the stack
+    // did before, the follower let go after half a second, the controller half a second later, and
+    // the body stopped its rotors a quarter second after that: from 3 m up it hit the ground.
+    for pause in [2.0, 30.0] {
+        for ((name, mut stack), (_, mut on_time)) in stacks().into_iter().zip(stacks()) {
+            let (mut vehicle, mut other) = (Vehicle::at([0.0, 0.0, -3.0], [0.0; 3], DQuat::IDENTITY, [0.0; 3]), None);
+            let paused = fly_paused(stack.as_mut(), &mut vehicle, &hover, 40.0, 5.0..5.0 + pause, 0.0..0.0);
+            let flown = fly_paused(
+                on_time.as_mut(),
+                other.insert(Vehicle::at([0.0, 0.0, -3.0], [0.0; 3], DQuat::IDENTITY, [0.0; 3])),
+                &hover,
+                40.0,
+                0.0..0.0,
+                0.0..0.0,
+            );
+            for (paused, flown) in paused.iter().zip(&flown) {
+                assert_eq!(paused.body, flown.body, "{name}, paused {pause} s, at {} s", paused.time);
+            }
+            let far = farthest(paused.iter().map(Moment::off));
+            assert!(far < 0.01, "{name}, paused {pause} s: {far} m off");
+        }
+    }
+}
+
+#[test]
+fn in_a_3_m_s_leg_whose_trajectory_stops_for_2_s_or_30_s_each_track_stops_and_holds_where_it_stopped() {
+    // The trajectory stops coming at 10 s, 30 m north. For half a second the follower follows the
+    // last one as it was, going 3 m/s from where it was, and then holds it there at rest. Neither
+    // follower feeds the air forward, so at 3 m/s the vehicle is a metre behind. As a linear system
+    // with the attitude instant (tests/tracks.rs's), it goes on 1.32 m past the place, 1.66 m with
+    // the cascade's 0.18 s lag, never faster than it was, and is within 0.1 m of it 3.5 s after the
+    // stop, 4.8 s with the lag, as near as its loops' integrals leave it, 0.04 m. So: no more than
+    // 2 m past, no faster than 3.2 m/s, within 0.1 m from 6 s after the stop, and its height kept.
+    // Gone quiet as the stack did before, it fell.
+    let stopped = [30.0, 0.0, -3.0];
+    for pause in [2.0, 30.0] {
+        for (name, mut stack) in stacks() {
+            let mut vehicle = Vehicle::on(&leg(0.0), Settings::default());
+            let flight = fly_paused(stack.as_mut(), &mut vehicle, &leg, 12.0 + pause, 10.0..10.0 + pause, 0.0..0.0);
+            let paused: Vec<&Moment> = during(&flight, 10.0..10.0 + pause).collect();
+            let past = farthest(paused.iter().map(|moment| moment.body.position.x - stopped[0]));
+            assert!(past < 2.0, "{name}, paused {pause} s, went {past} m past where it stopped");
+            for moment in &paused {
+                let (time, body) = (moment.time, moment.body);
+                assert!(body.velocity.length() < 3.2, "{name}, paused {pause} s, at {time} s: {}", body.velocity);
+                assert!(
+                    (body.position.z + 3.0).abs() < 0.1,
+                    "{name}, paused {pause} s, at {time} s: {}",
+                    body.position
+                );
+                if time >= 16.0 {
+                    let off = (body.position - DVec3::from_array(stopped)).length();
+                    assert!(off < 0.1, "{name}, paused {pause} s, at {time} s: {off} m from where it stopped");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn while_its_follower_is_paused_for_2_s_or_30_s_each_controller_holds_the_vehicle_level_and_aloft() {
+    // The commands stop at 5 s in a hover, and at 10 s in the 3 m/s leg. For half a second the
+    // controller follows the last command, which keeps the vehicle as it was; then it holds it
+    // level with its weight. Level, nothing holds a place, and the rotors' drag across their discs,
+    // c = 0.05·g = 0.49 per second at hover's thrust, slows it: from v it coasts v/c, 6.1 m from
+    // 3 m/s, 1.5 m on in the half second before. So in the leg it goes no more than
+    // v(0.5 + (1 − e^(−c(T − 0.5)))/c): 4.7 m in 2 s and 7.6 m in 30 s, with 0.3 m more while it
+    // levels, which takes it a few tenths of a second at its speed. In a hover it does not move.
+    // Level, the thrust is the weight, and its vertical speed does not change: nothing holds a
+    // height either. While it levels out of the 9° it leaned into the air at 3 m/s, its thrust is
+    // short of the weight by up to W(1 − cos² 9°), 0.9 N, and the drag across its tilted discs
+    // lifts it by up to Tkv sin 9°, 0.8 N, for half a second: on 3.5 kg, no more than 0.05 m/s
+    // either way, which over 30 s is 1.5 m. Gone quiet as the stack did before, it fell.
+    let c = 0.05 * 9.81;
+    for (path, start, speed) in [(&hover as &dyn Fn(f64) -> Trajectory, 5.0, 0.0), (&leg, 10.0, 3.0)] {
+        for pause in [2.0, 30.0] {
+            for (name, mut stack) in stacks() {
+                let mut vehicle = Vehicle::on(&path(0.0), Settings::default());
+                let flight =
+                    fly_paused(stack.as_mut(), &mut vehicle, path, start + pause + 1.0, 0.0..0.0, start..start + pause);
+                let at_pause = flight.iter().find(|moment| moment.time >= start).unwrap().body;
+                let level = flight.iter().find(|moment| moment.time >= start + 1.5).unwrap().body;
+                let drift = speed * (0.5 + (1.0 - (-c * (pause - 0.5)).exp()) / c) + 0.3;
+                for moment in during(&flight, start..start + pause) {
+                    let (time, body) = (moment.time, moment.body);
+                    let said = format!("{name}, {speed} m/s, paused {pause} s, at {time} s");
+                    let moved = (body.position - at_pause.position).truncate().length();
+                    assert!(moved < drift.max(0.01), "{said}: {moved} m");
+                    assert!(body.velocity.z.abs() < 0.05, "{said}: {}", body.velocity);
+                    let height = (body.position.z - at_pause.position.z).abs();
+                    assert!(height < 0.05 * (time - start + 1.0), "{said}: {height} m");
+                    if time >= start + 1.5 {
+                        let tilt = moment.tilt().to_degrees();
+                        assert!(tilt < 1.0, "{said}: {tilt}°");
+                        assert!(body.rates.z.abs() < 0.01, "{said}: {}", body.rates);
+                        assert!((body.velocity.z - level.velocity.z).abs() < 0.001, "{said}: {}", body.velocity);
+                    }
+                }
+            }
+        }
+    }
 }

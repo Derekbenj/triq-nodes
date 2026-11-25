@@ -78,8 +78,28 @@ fn wait_until_taken(rt: &Runtime, count: u64) {
     }
 }
 
+/// Level, carrying the 20 N vehicle's weight: what it holds when its commands stop coming. Its roll
+/// and pitch loops are the defaults', which ask nothing of a body that is level and still; its yaw
+/// rate loop is inert.
+fn held(n: u32) -> Wrench {
+    Wrench { time: at(n).time, force: [0.0, 0.0, -20.0], torque: [0.0; 3] }
+}
+
+/// The node's errors so far, and the last, once it has `count` of them.
+fn errors(rt: &Runtime, count: u64) -> (u64, Option<String>) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let node = rt.inventory().nodes.into_iter().find(|node| node.name == "cascade").expect("the node is there");
+        if node.errors >= count {
+            return (node.errors, node.last_error);
+        }
+        assert!(Instant::now() < deadline, "{} errors of {count} within five seconds", node.errors);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
 #[test]
-fn a_command_is_followed_with_dt_from_the_estimates_until_it_is_stale_or_not_valid() -> triq::Result {
+fn a_command_is_followed_with_dt_from_the_estimates_and_once_stale_the_vehicle_is_held_level() -> triq::Result {
     let rt = Runtime::builder(&format!("cascade{}", std::process::id())).start()?;
     triq_algorithm_controllers::offer(&rt)?;
     assert!(rt.inventory().factories.iter().any(|factory| factory.kind == CASCADE));
@@ -101,14 +121,25 @@ fn a_command_is_followed_with_dt_from_the_estimates_until_it_is_stale_or_not_val
             Wrench { time: at(n).time, force: [0.0, 0.0, -20.0], torque: [f64::from(n - 1) / 16.0, 0.0, 0.0] }
         );
     }
-    // Past that the command is stale. Once the node has taken every estimate, a new command and
-    // an estimate: its answer is the next wrench, and starts from nothing, the loops cleared.
+    // Past that the command is stale, and said no goodbye: every estimate is answered, the vehicle
+    // held level with its weight, and the node says so once.
+    for n in 9..=16 {
+        assert_eq!(next_wrench(&listener)?, held(n));
+    }
+    let (count, said) = errors(&rt, 1);
+    assert!(count == 1 && said.as_deref().is_some_and(|said| said.contains("stopped coming")), "{said:?}");
+    // A new command is followed again. Holding did not clear the loops: the roll rate loop keeps
+    // the 7/16 it learned, as a change of mode keeps it.
     wait_until_taken(&rt, 17);
     vehicle.command.send(roll_at(1.0, 15.0))?;
     vehicle.estimate.send(at(17))?;
-    assert_eq!(next_wrench(&listener)?, Wrench { time: at(17).time, force: [0.0, 0.0, -15.0], torque: [0.0; 3] });
+    assert_eq!(
+        next_wrench(&listener)?,
+        Wrench { time: at(17).time, force: [0.0, 0.0, -15.0], torque: [7.0 / 16.0, 0.0, 0.0] }
+    );
 
-    // A command that is not valid is not followed either, and clears the loops.
+    // A command that is not valid is a goodbye: it lets go at once, sends nothing, and clears the
+    // loops.
     vehicle.command.send(ControlCommand { valid: false, ..roll_at(1.0, 15.0) })?;
     vehicle.estimate.send(at(18))?;
     wait_until_taken(&rt, 19);
@@ -120,6 +151,7 @@ fn a_command_is_followed_with_dt_from_the_estimates_until_it_is_stale_or_not_val
         next_wrench(&listener)?,
         Wrench { time: at(20).time, force: [0.0, 0.0, -15.0], torque: [1.0 / 16.0, 0.0, 0.0] }
     );
+    assert_eq!(errors(&rt, 1).0, 1, "it said only once that it held");
     Ok(())
 }
 
@@ -212,8 +244,10 @@ fn a_stale_command_is_not_followed_again_when_the_world_starts_again() -> triq::
     for n in 1..=8 {
         assert_eq!(next_wrench(&listener)?.time, at(n).time);
     }
+    assert_eq!(next_wrench(&listener)?, held(9));
     // The world starts again at 0, and its clock runs on past 1 s, when the command came. Were
-    // its age counted from then again, it would be followed from 1 s to 1.5 s of the new world.
+    // its age counted from then again, it would be followed from 1 s to 1.5 s of the new world,
+    // and held after. It is let go of, and nothing is sent until a new command comes.
     let again = |n: u32| Motion { time: f64::from(n) / 16.0, ..Motion::ORIGIN };
     for n in 0..=24 {
         vehicle.estimate.send(again(n))?;
@@ -300,9 +334,15 @@ fn new_settings_change_the_timeout() -> triq::Result {
     for n in 1..=4 {
         assert_eq!(next_wrench(&listener)?.time, at(n).time);
     }
+    for n in 5..=8 {
+        assert_eq!(next_wrench(&listener)?, held(n));
+    }
     wait_until_taken(&rt, 9);
     vehicle.command.send(roll_at(1.0, 15.0))?;
     vehicle.estimate.send(at(9))?;
-    assert_eq!(next_wrench(&listener)?, Wrench { time: at(9).time, force: [0.0, 0.0, -15.0], torque: [0.0; 3] });
+    assert_eq!(
+        next_wrench(&listener)?,
+        Wrench { time: at(9).time, force: [0.0, 0.0, -15.0], torque: [3.0 / 16.0, 0.0, 0.0] }
+    );
     Ok(())
 }

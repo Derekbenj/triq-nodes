@@ -23,6 +23,8 @@ fn kp(kp: f64) -> PidGains {
 
 fn settings() -> QuaternionSettings {
     QuaternionSettings {
+        mass: 2.0,
+        gravity: 10.0,
         inertia: [[0.1, 0.0, 0.0], [0.0, 0.2, 0.0], [0.0, 0.0, 0.3]],
         attitude: [OFF; 3],
         max_torque: [100.0; 3],
@@ -505,6 +507,7 @@ fn the_defaults_are_for_the_reference_vehicle() {
     // 0.39 N m, a little under what the reference quad makes without raising its thrust at the
     // least thrust this sends, κ·T = (k_Q/k_T)·min_thrust = 0.0187 m · 21.1 N = 0.395 N m.
     let defaults = QuaternionSettings::default();
+    assert_eq!((defaults.mass, defaults.gravity), (3.5, 9.81));
     assert_eq!(defaults.inertia, [[0.08, 0.0, 0.0], [0.0, 0.08, 0.0], [0.0, 0.0, 0.12]]);
     let loop_ = |kp, ki, kd, most: f64| PidGains { kp, ki, kd, tau: 0.05, min: Some(-most), max: Some(most) };
     assert_eq!(
@@ -540,6 +543,8 @@ fn settings_arrive_as_json_and_what_is_left_out_keeps_its_default() {
     assert_eq!((settings.inertia, settings.attitude), (defaults.inertia, defaults.attitude));
     let settings: QuaternionSettings = serde_json::from_value(json!({ "max_tilt": 0.5 })).unwrap();
     assert_eq!(settings.max_tilt, Some(0.5));
+    let settings: QuaternionSettings = serde_json::from_value(json!({ "mass": 2.0 })).unwrap();
+    assert_eq!((settings.mass, settings.gravity), (2.0, defaults.gravity));
     assert!(serde_json::from_value::<QuaternionSettings>(json!({ "max_tlit": 0.5 })).is_err());
 }
 
@@ -547,6 +552,9 @@ fn settings_arrive_as_json_and_what_is_left_out_keeps_its_default() {
 fn settings_that_make_no_controller_are_refused_by_name() {
     let fine = QuaternionSettings::default;
     let mut bad = vec![
+        (QuaternionSettings { mass: 0.0, ..fine() }, "mass"),
+        (QuaternionSettings { gravity: -9.81, ..fine() }, "gravity"),
+        (QuaternionSettings { mass: f64::INFINITY, ..fine() }, "mass"),
         (QuaternionSettings { inertia: [[0.08, 0.01, 0.0], [0.0, 0.08, 0.0], [0.0, 0.0, 0.12]], ..fine() }, "inertia"),
         (QuaternionSettings { inertia: [[0.08, 0.0, 0.0], [0.0, -0.08, 0.0], [0.0, 0.0, 0.12]], ..fine() }, "inertia"),
         (
