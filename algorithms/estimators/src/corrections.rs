@@ -3,7 +3,8 @@
 use crate::filter::{Filter, Refusal};
 use crate::measurements::{self, PressureAnchor};
 use crate::model::{
-    ANGLES, Covariance, GYRO_BIAS, PITCH, POSITION, ROLL, VELOCITY, YAW, rotation, rotation_derivatives, wrapped,
+    ANGLES, Covariance, GYRO_BIAS, PITCH, POSITION, ROLL, STATES, VELOCITY, YAW, rotation, rotation_derivatives,
+    wrapped,
 };
 use crate::readings::Reading;
 use nalgebra::{Matrix2, Matrix3, SMatrix, SVector, Vector3};
@@ -111,7 +112,7 @@ pub fn heading(
     let innovation = SVector::<f64, 1>::new(wrapped(heading.heading - filter.state()[YAW]));
     let field = noise.magnetometer * heading.field_sensitivity;
     let covariance = SMatrix::<f64, 1, 1>::new(field * field + noise.heading.powi(2));
-    let mut corrected = [false; 12];
+    let mut corrected = [false; STATES];
     (corrected[YAW], corrected[GYRO_BIAS + 2]) = (true, true);
     filter.correct_only(&innovation, &heading.jacobian, &covariance, noise.gate, &corrected)
 }

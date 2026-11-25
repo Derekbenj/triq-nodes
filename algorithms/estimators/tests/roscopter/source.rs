@@ -787,7 +787,8 @@ impl Run {
     pub fn error(&self) -> SVector<f64, 12> {
         let filter = self.estimator.filter().expect("the estimator has found itself");
         let truth = self.flight.truth.state(self.sensors.gyroscope_bias_now());
-        wrapped(filter.state() - truth)
+        // Of the vehicle's twelve: the two slow errors after them are the sensors', not its.
+        wrapped(filter.state().fixed_rows::<12>(0) - truth)
     }
 
     /// The normalised estimation error squared, eᵀP⁻¹e, of its error against the truth with the
@@ -816,7 +817,7 @@ impl Run {
     /// from the sensors' own accounts.
     pub fn own_nees(&mut self) -> f64 {
         let error = self.own_error();
-        let covariance = self.estimator.filter().unwrap().covariance();
+        let covariance = self.estimator.filter().unwrap().covariance().fixed_view::<12, 12>(0, 0).into_owned();
         error.dot(&covariance.cholesky().unwrap().solve(&error))
     }
 }

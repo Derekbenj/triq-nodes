@@ -17,7 +17,8 @@ use crate::filter::{Considered, Filter};
 use crate::gap::Usual;
 use crate::measurements::PressureAnchor;
 use crate::model::{
-    ANGLES, Covariance, GYRO_BIAS, ImuReading, PITCH_LIMIT, POSITION, State, VELOCITY, angles, euler_rates,
+    ANGLES, BAROMETER_ERROR, Covariance, GYRO_BIAS, ImuReading, PITCH_LIMIT, POSITION, RECEIVER_ERROR, STATES, State,
+    VELOCITY, angles, euler_rates,
 };
 use crate::readings::Reading;
 use nalgebra::{Matrix2, Matrix3, Rotation3, SMatrix, SVector, Vector3};
@@ -266,10 +267,15 @@ impl Window {
                 .into_iter()
                 .chain(along.iter().copied())
                 .chain(angles.iter().copied())
-                .chain([0.0; 3]),
+                .chain([0.0; 3])
+                .chain([0.0; 2]),
         );
         let errors = Errors { span, imu_span, late, down: down_variance, fields: self.fields.len() };
-        let (covariance, by_force) = errors.covariance(&attitude, &along, &body_force, &field, settings);
+        let (mut covariance, by_force) = errors.covariance(&attitude, &along, &body_force, &field, settings);
+        // The two slow errors are not yet used: each starts at nothing, as sure as a filter may be.
+        for slow in [BAROMETER_ERROR, RECEIVER_ERROR] {
+            covariance[(slow, slow)] = 1e-12;
+        }
         // The accelerometer's bias is in the mean specific force it started from.
         let bias = Considered::new(Matrix3::identity() * settings.accelerometer_bias.powi(2), by_force);
         Ok(Start { filter: Filter::considering(state, covariance, bias)?, anchor })
@@ -417,7 +423,7 @@ impl Errors {
         force: &Vector3<f64>,
         field: &Vector3<f64>,
         settings: &StartSettings,
-    ) -> (Covariance, SMatrix<f64, 12, 3>) {
+    ) -> (Covariance, SMatrix<f64, STATES, 3>) {
         let [north, east, vertical] = settings.gnss_velocity.map(|deviation| deviation * deviation);
         let fix_velocity = Vector3::new(north, east, vertical);
         let imu = settings.accelerometer.powi(2) / self.imu_span;
@@ -441,7 +447,7 @@ impl Errors {
         turn.fixed_view_mut::<3, 3>(0, MEAN_FIELD).copy_from(&by_field);
         turn.fixed_view_mut::<3, 3>(0, BIAS).copy_from(&(-Matrix3::identity() * self.imu_span / 2.0));
         turn.fixed_view_mut::<3, 3>(0, TURNING).copy_from(&Matrix3::identity());
-        let mut follows = SMatrix::<f64, 12, SOURCES>::zeros();
+        let mut follows = SMatrix::<f64, STATES, SOURCES>::zeros();
         follows.fixed_view_mut::<2, 2>(POSITION, FIX_POSITION).copy_from(&Matrix2::identity());
         follows.fixed_view_mut::<2, 2>(POSITION, NEWEST_VELOCITY).copy_from(&(Matrix2::identity() * self.late));
         follows[(POSITION + 2, DOWN)] = 1.0;

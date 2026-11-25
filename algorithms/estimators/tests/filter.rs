@@ -3,7 +3,7 @@
 use nalgebra::{SMatrix, SVector, Vector3};
 use std::f64::consts::PI;
 use triq_algorithm_estimators::filter::{Considered, Filter, ProcessNoise, Refusal};
-use triq_algorithm_estimators::model::{Covariance, ImuReading, PITCH, PITCH_LIMIT, ROLL, State, YAW};
+use triq_algorithm_estimators::model::{Covariance, ImuReading, PITCH, PITCH_LIMIT, ROLL, STATES, State, YAW};
 
 const G: f64 = 9.81;
 
@@ -20,7 +20,8 @@ fn quiet() -> ProcessNoise {
 fn roscopters() -> ProcessNoise {
     let per_step = [9e-7, 9e-7, 1e-3, 1e-3, 1e-3, 1e-3, 1e-4, 1e-4, 1e-4, 1e-12, 1e-12, 1e-12];
     ProcessNoise {
-        states: State::from_iterator(per_step.map(|variance| variance / 400.0)),
+        // Of the vehicle's twelve: the two slow errors after them are given none.
+        states: State::from_iterator(per_step.map(|variance| variance / 400.0).into_iter().chain([0.0; 2])),
         accelerometer: 0.24525f64.powi(2) / 400.0,
         gyroscope: 0.13f64.to_radians().powi(2) / 400.0,
         ..quiet()
@@ -39,8 +40,8 @@ fn correlated() -> Covariance {
 }
 
 /// A reading of north alone.
-fn north() -> SMatrix<f64, 1, 12> {
-    let mut jacobian = SMatrix::<f64, 1, 12>::zeros();
+fn north() -> SMatrix<f64, 1, STATES> {
+    let mut jacobian = SMatrix::<f64, 1, STATES>::zeros();
     jacobian[(0, 0)] = 1.0;
     jacobian
 }
@@ -80,7 +81,7 @@ fn a_correction_kept_to_some_states_moves_only_them_and_its_covariance_is_joseph
     // which is the identity but 1 − 0.8 = 0.2 for north, A·P·Aᵀ + K·R·Kᵀ is north's
     // 0.2²·4 + 0.8²·1 = 0.8, both's 0.2·2 = 0.4, and the velocity's 3, as before.
     let mut filter = Filter::new(State::zeros(), correlated()).unwrap();
-    let mut only_north = [false; 12];
+    let mut only_north = [false; STATES];
     only_north[0] = true;
     filter.correct_only(&one(5.0), &north(), &variance(1.0), 10.0, &only_north).unwrap();
     assert!((filter.state()[0] - 4.0).abs() < 1e-14 && filter.state()[3] == 0.0, "{}", filter.state());
@@ -112,7 +113,7 @@ fn a_reading_far_more_precise_than_the_state_leaves_its_own_variance_and_nothing
     covariance[(YAW, 0)] = 9.9e7;
     covariance[(0, YAW)] = 9.9e7;
     let mut filter = Filter::new(State::zeros(), covariance).unwrap();
-    let mut yaw = SMatrix::<f64, 1, 12>::zeros();
+    let mut yaw = SMatrix::<f64, 1, STATES>::zeros();
     yaw[(0, YAW)] = 1.0;
     filter.correct(&one(0.1), &yaw, &variance(1e-10), 10.0).unwrap();
     let after = filter.covariance();
@@ -124,7 +125,7 @@ fn a_reading_far_more_precise_than_the_state_leaves_its_own_variance_and_nothing
 #[test]
 fn a_correction_whose_innovation_has_no_variance_is_refused() {
     let mut filter = Filter::new(State::zeros(), correlated()).unwrap();
-    let nothing = SMatrix::<f64, 1, 12>::zeros();
+    let nothing = SMatrix::<f64, 1, STATES>::zeros();
     assert!(matches!(filter.correct(&one(1.0), &nothing, &variance(0.0), 10.0), Err(Refusal::Unusable(_))));
     // A noise less than nothing, more than the state's variance: S = 4 − 5 < 0.
     assert!(matches!(filter.correct(&one(1.0), &north(), &variance(-5.0), 10.0), Err(Refusal::Unusable(_))));
@@ -146,7 +147,7 @@ fn a_correction_that_would_pitch_the_state_past_its_limit_is_refused() {
     let mut state = State::zeros();
     state[PITCH] = PITCH_LIMIT - 0.05;
     let mut filter = Filter::new(state, Covariance::identity()).unwrap();
-    let mut pitch = SMatrix::<f64, 1, 12>::zeros();
+    let mut pitch = SMatrix::<f64, 1, STATES>::zeros();
     pitch[(0, PITCH)] = 1.0;
     // Read 0.2 rad further up with a tiny variance: the state would move almost all of it.
     assert!(matches!(filter.correct(&one(0.2), &pitch, &variance(1e-6), 1e6), Err(Refusal::Unusable(_))));
@@ -159,7 +160,7 @@ fn a_correction_wraps_roll_and_yaw_the_short_way() {
         let mut state = State::zeros();
         state[angle] = 3.0;
         let mut filter = Filter::new(state, Covariance::identity()).unwrap();
-        let mut reading = SMatrix::<f64, 1, 12>::zeros();
+        let mut reading = SMatrix::<f64, 1, STATES>::zeros();
         reading[(0, angle)] = 1.0;
         // Read 0.4 rad further on, exactly: 3.4 is −2π + 3.4.
         filter.correct(&one(0.4), &reading, &variance(1e-12), 10.0).unwrap();
@@ -335,7 +336,7 @@ fn a_correction_within_a_gap_takes_what_it_reads_out_of_what_the_held_reading_do
     // e·0.1 s and m·dt²·(81·80 − 41·40)/2 = m·0.015125 s² more, of the same e and m, which a
     // filter that knew nothing of the first half's would count again: 0.1547 m²/s², not 0.0919.
     let mut filter = held_for(40);
-    let mut front = SMatrix::<f64, 1, 12>::zeros();
+    let mut front = SMatrix::<f64, 1, STATES>::zeros();
     front[(0, 3)] = 1.0;
     filter.correct(&one(0.0), &front, &variance(1e-12), 10.0).unwrap();
     for _ in 0..40 {
@@ -410,7 +411,7 @@ fn a_correction_or_a_take_takes_out_of_the_bias_what_it_reads() {
     // that kept the slope it had would count the bias's first second again: (2² − 1²)·0.03².
     let mut read = biased();
     a_second_on(&mut read);
-    let mut front = SMatrix::<f64, 1, 12>::zeros();
+    let mut front = SMatrix::<f64, 1, STATES>::zeros();
     front[(0, 3)] = 1.0;
     read.correct(&one(0.0), &front, &variance(1e-12), 10.0).unwrap();
     assert!(read.bias().slope()[(3, 0)].abs() < 1e-6, "{}", read.bias().slope());

@@ -3,11 +3,11 @@
 use nalgebra::{SMatrix, SVector, Vector3};
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 use triq_algorithm_estimators::measurements::{self, PressureAnchor};
-use triq_algorithm_estimators::model::{State, rotation};
+use triq_algorithm_estimators::model::{STATES, State, rotation};
 use triq_models::earth::{self, Origin, Place};
 
 fn state(position: [f64; 3], velocity: [f64; 3], angles: [f64; 3]) -> State {
-    State::from_iterator(position.into_iter().chain(velocity).chain(angles).chain([0.01, -0.02, 0.03]))
+    State::from_iterator(position.into_iter().chain(velocity).chain(angles).chain([0.01, -0.02, 0.03]).chain([0.0; 2]))
 }
 
 /// SplitMix64, spread over a range.
@@ -36,7 +36,7 @@ impl Uniform {
     }
 }
 
-fn numerical<const M: usize>(at: State, function: impl Fn(State) -> SVector<f64, M>) -> SMatrix<f64, M, 12> {
+fn numerical<const M: usize>(at: State, function: impl Fn(State) -> SVector<f64, M>) -> SMatrix<f64, M, STATES> {
     let step = 1e-6;
     SMatrix::from_fn(|row, column| {
         let mut ahead = at;

@@ -19,7 +19,7 @@ use crate::filter::Filter;
 use crate::gap::{self, Crossing, Usual};
 use crate::lockout::LockOut;
 use crate::measurements::PressureAnchor;
-use crate::model::{ANGLES, Covariance, ImuReading, POSITION, State, VELOCITY, YAW, rotation, wrapped};
+use crate::model::{ANGLES, ImuReading, POSITION, Reported, State, VELOCITY, YAW, rotation, wrapped};
 use crate::readings::{Held, Reading};
 use crate::report;
 use crate::settings::Settings;
@@ -135,7 +135,7 @@ impl Roscopter {
     /// The covariance of its estimate's error against the truth, once it has found itself: the
     /// filter's own, and what the receiver's and the barometer's accounts are themselves off by
     /// at the time it has reached.
-    pub fn covariance(&self) -> Option<Covariance> {
+    pub fn covariance(&self) -> Option<Reported> {
         let (start, time) = (self.located()?, self.clock?);
         Some(self.settings.accounts(&start.anchor).covariance(&start.filter, time))
     }

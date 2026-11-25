@@ -199,7 +199,7 @@ impl Settings {
         let receivers = 2.0 * self.gnss_horizontal_sigma.powi(2) / self.gnss_error_time_constant;
         let barometers = (self.barometer_bias_walk / slope).powi(2);
         let bias = self.gyroscope_bias_walk.powi(2);
-        let states = [receivers, receivers, barometers].into_iter().chain([0.0; 6]).chain([bias; 3]);
+        let states = [receivers, receivers, barometers].into_iter().chain([0.0; 6]).chain([bias; 3]).chain([0.0; 2]);
         ProcessNoise {
             states: State::from_iterator(states),
             accelerometer: self.accelerometer_noise * self.accelerometer_noise,

@@ -16,10 +16,17 @@ use nalgebra::{Matrix3, SMatrix, SVector, Vector3};
 use std::f64::consts::{PI, TAU};
 use triq_models::earth::GRAVITY;
 
-pub type State = SVector<f64, 12>;
-pub type Covariance = SMatrix<f64, 12, 12>;
+/// How many numbers the filter keeps: the twelve of how the vehicle moves, and two more.
+pub const STATES: usize = 14;
+/// How many of them are how the vehicle moves, and its gyroscope's bias: the first twelve.
+pub const VEHICLE: usize = 12;
+
+pub type State = SVector<f64, STATES>;
+pub type Covariance = SMatrix<f64, STATES, STATES>;
 /// How the state's rate of change follows the six numbers of an IMU reading.
-pub type InputJacobian = SMatrix<f64, 12, 6>;
+pub type InputJacobian = SMatrix<f64, STATES, 6>;
+/// The covariance of how the vehicle moves, and its gyroscope's bias: of the first twelve.
+pub type Reported = SMatrix<f64, VEHICLE, VEHICLE>;
 
 /// Where each part of the state starts.
 pub const POSITION: usize = 0;
@@ -29,6 +36,10 @@ pub const GYRO_BIAS: usize = 9;
 pub const ROLL: usize = 6;
 pub const PITCH: usize = 7;
 pub const YAW: usize = 8;
+/// How far the barometer's account of down is from the truth, in metres.
+pub const BAROMETER_ERROR: usize = 12;
+/// How far the receiver's account of down is from the truth, in metres.
+pub const RECEIVER_ERROR: usize = 13;
 
 /// The most pitch, either way, at which the filter works: ROScopter's `max_estimated_theta`,
 /// 80°. Roll, pitch and yaw are not defined at ±90°, and short of it their rates grow as

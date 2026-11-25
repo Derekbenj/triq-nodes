@@ -9,7 +9,7 @@ use triq_algorithm_estimators::model::{
 const G: f64 = 9.81;
 
 fn state(position: [f64; 3], velocity: [f64; 3], angles: [f64; 3], bias: [f64; 3]) -> State {
-    State::from_iterator(position.into_iter().chain(velocity).chain(angles).chain(bias))
+    State::from_iterator(position.into_iter().chain(velocity).chain(angles).chain(bias).chain([0.0; 2]))
 }
 
 fn reading(specific_force: [f64; 3], rates: [f64; 3]) -> ImuReading {
