@@ -594,6 +594,30 @@ pressure may move the height (`baro_measurement_gate`, 1.35 m a reading).
   bias's deviation, and the consistency tests run with it.
 - **The IMU is at the body's origin, along its axes**, and the receiver's antenna there too. The
   estimate is of whatever the IMU rides.
+- **A magnetometer with an offset, or a wrong declination.** The magnetometer is taken to read the
+  earth's field alone. This workspace's has no offset; every real one has, and the third review
+  measured what one does: a hard-iron offset of 5 µT starts it 0.1 rad off in yaw while it claims 2
+  to 5 mrad, and it stays so, a mean NEES of 1,185 to 2,835; in an aggressive flight the fixes are
+  then refused, and the fix's way back is taken 4.2 times a minute, with jumps of 2 to 4 m and
+  1 m/s. A declination 0.3 rad wrong: jumps of 5 to 12 m every 5 s.
+- **Settings that disagree with the sensors.** Nothing checks the settings against what the sensors
+  do. The review measured, in a hover: a receiver ten times worse than its settings, a mean NEES of
+  500 to 700, a way back every 8 to 10 s, the roll 59 mrad and the yaw 0.14 rad off; its velocity's
+  noise alone ten times worse, the attitude 4° off; a barometer that walks ten times faster, down's
+  NEES 4.7 rising to 9.3.
+- **A start in a sharp turn** is at the edge of what its linearisation holds: turning at 2 rad/s
+  banked 45°, the review measured the mean NEES of a thousand starts at 13.04, just outside its band;
+  here, with the accelerometer's bias counted and the heading's slopes at the field expected, it is
+  12.24, inside the band of 11.50 to 12.52, and at 1 rad/s banked 45° 12.10.
+- **A take is a jump nobody is told of but by the node's error.** `Motion` has no count of them: a
+  controller following the estimate sees it move by the take, metres and metres a second, at once.
+- **What the estimate is off by**, on this workspace's sensors at their defaults with every error
+  on: the review measured, over 200 seeds and ten minutes, north 1.55 m rms (5.1 at worst), east
+  1.65 (5.8) and down 3.35 (11.3), the receiver's and the barometer's own, and the velocity 6.5 mm/s
+  hovering. The tilt and the yaw, measured here for this round over sixteen runs from 10 s to ten
+  minutes with the bias counted: hovering, roll 3.0 mrad rms, pitch 2.5 and yaw 6.3; swaying 2.9,
+  2.4 and 4.8; turning at 1 rad/s 1.9, 1.9 and 3.0; at 2 rad/s 1.5, 1.5 and 2.3 (see The
+  accelerometer's bias).
 
 ## Files
 
