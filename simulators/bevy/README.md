@@ -74,11 +74,11 @@ The workbench creates and wires them like any other node.
 
 | File | Lines | What to read it for |
 | --- | ---: | --- |
-| `lib.rs` | 242 | `views`; the ports of the nodes; the settings of a rig and a camera; when a camera sends, and which mounts it is placed by, as plain functions |
+| `lib.rs` | 243 | `views`; the ports of the nodes; the settings of a rig and a camera; when a camera sends, and which mounts it is placed by, as plain functions |
 | `rig.rs` | 104 | how a rig moves, and where its mounts are |
 | `bodies.rs` | 290 | what each shape is drawn as, and which bodies are drawn and where, as plain data |
 | `frames.rs` | 21 | north, east and down, as Bevy has them |
-| `scene.rs` | 598 | `app`: nodes inside an engine's own loop, and the bodies drawn |
+| `scene.rs` | 604 | `app`: nodes inside an engine's own loop, and the bodies drawn; `runtime`, the runtime it keeps, on which a program offers a group of its kinds |
 
 The messages (`XboxState`, `Pose`, `Mounts`, `Frame`, `Body`, `World`) are in
 `triq-message-types`.
@@ -120,6 +120,6 @@ cargo test -p triq-simulator-bevy
 
 `tests/pipeline.rs` runs the real program without a window, and
 `tests/shared.rs` builds it on a runtime that offers another kind of node as
-well. `tests/bodies.rs` builds it without a window in the test itself, wires
+well, and offers a group of its kinds on the runtime it keeps. `tests/bodies.rs` builds it without a window in the test itself, wires
 pretend worlds to its `bodies` node, and steps it there, a tenth of a second
 of its time at each step. All three need a GPU.

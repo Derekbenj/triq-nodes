@@ -42,15 +42,15 @@ pub struct Mission {
 /// snap; yaw rate and yaw acceleration are the same for yaw. A path that is not smooth enough
 /// to have a jerk or a snap leaves them zero.
 ///
-/// A path manager sends one for every motion it hears, while there is something to hold: on
-/// its way, or staying where a mission left it. It sends none before its first mission, and
-/// none once it has landed.
+/// A path manager sends one for every motion it hears, from its first mission on: on its way,
+/// staying where a mission left it, or landed. It sends none before its first mission.
 ///
-/// Whoever follows it must tell an end from a failure. The last one a manager sends, once it has
-/// landed, says so (`landed`), and whoever follows it lets go at once: nothing is left to fly.
-/// A manager that goes quiet without saying so has not landed: it has failed, or been paused,
-/// with the vehicle in the air. Whoever follows it then holds the place it was last told,
-/// at rest, for as long as it takes.
+/// Whoever follows it must tell an end from a failure. A manager that has landed says so
+/// (`landed`), and goes on saying so for every motion it hears until it flies again, so that
+/// whoever follows it hears it however late it comes to listen; and whoever follows it lets go:
+/// nothing is left to fly. A manager that goes quiet has not landed: it has failed, or been
+/// paused, with the vehicle in the air. Whoever follows it then holds the place it was last
+/// told, at rest, for as long as it takes.
 #[derive(Debug, Clone, Copy, Default, PartialEq, ZeroCopySend, Fields)]
 #[repr(C)]
 #[type_name("Trajectory")]
@@ -66,7 +66,7 @@ pub struct Trajectory {
     pub yaw: f64,
     pub yaw_rate: f64,
     pub yaw_acceleration: f64,
-    /// The vehicle has landed, and this is the last: there is nothing more to follow.
+    /// The vehicle has landed: there is nothing to follow, until one comes that does not say so.
     pub landed: bool,
 }
 

@@ -107,7 +107,8 @@ fn the_node_is_offered_by_kind_with_a_cameras_message_on_its_inputs() -> triq::R
     let factory = inventory.factories.iter().find(|factory| factory.kind == "stereo_depth").expect("offered");
     let ports: Vec<(String, String)> =
         factory.ports.iter().map(|port| (port.name.clone(), port.message.to_string())).collect();
-    let wanted = [("left", "u8[] + Frame"), ("right", "u8[] + Frame"), ("depth", "f32[] + Depth")];
+    let wanted =
+        [("left", "u8[] + Frame"), ("right", "u8[] + Frame"), ("mounts", "Mounts"), ("depth", "f32[] + Depth")];
     assert_eq!(ports, wanted.map(|(name, message)| (name.to_owned(), message.to_owned())));
     Ok(())
 }

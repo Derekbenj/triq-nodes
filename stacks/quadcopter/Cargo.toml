@@ -10,12 +10,12 @@ triq.workspace = true
 triq-message-types.workspace = true
 triq-models.workspace = true
 triq-physics-rapier.workspace = true
-triq-algorithm-sensors.workspace = true
-triq-algorithm-estimators.workspace = true
 triq-algorithm-controllers.workspace = true
 triq-algorithm-path-managers.workspace = true
 triq-algorithm-path-planners.workspace = true
+# A group gives each of its nodes its settings as JSON.
 serde_json.workspace = true
 
 [dev-dependencies]
+# The flights step the body's motion with glam, as its model does.
 glam.workspace = true
