@@ -215,10 +215,11 @@ planner sends the mission again (`tests/actions.rs`).
 
 ## Settings
 
-**Settings are replaced whole.** Until triq can change one setting, a message of settings carries
-all of them, and what it leaves out is its default: `triq set <runtime>/manager '{"action":
-"land"}'` also puts `ground`, the takeoff and landing settings, the profile and the limits back to
-their defaults. A change says every setting that is not its default. Each is checked when it
+**Change one setting with `triq change`.** `triq change <runtime>/manager '{"action": "land"}'`
+changes the settings it names and leaves the rest as they are (`Runtime::change_params`).
+`triq set` gives the node all of its settings, and what it leaves out is its default again: the
+same message sent with `set` also puts `ground`, the takeoff and landing settings, the profile and
+the limits back to their defaults. Each is checked when it
 arrives, and refused settings change nothing, an action beside them included. A name it does not
 know is an error.
 

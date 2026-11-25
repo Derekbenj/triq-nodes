@@ -447,9 +447,10 @@ right (`tests/signal.rs`).
 
 ## Settings
 
-Anything left out keeps its default, and a name that is no setting is refused. New settings, as
-`set_params` gives them, replace all the settings: what they leave out goes back to its default,
-not to what it was. A loop, of `kp`, `ki`, `kd`, `tau` (seconds) and `min` and `max`, is given
+Anything left out keeps its default, and a name that is no setting is refused. `triq change
+<runtime>/<node> '<json>'` (`change_params`) changes the settings it names and leaves the rest as
+they are. New settings as `triq set` (`set_params`) gives them replace all the settings: what they
+leave out goes back to its default, not to what it was. A loop, of `kp`, `ki`, `kd`, `tau` (seconds) and `min` and `max`, is given
 whole, but for its limits: a limit left out, or `null`, is no limit. Every default is for the
 reference vehicle, 3.5 kg with J = diag(0.08, 0.08, 0.12) kg m², and every `tau` is 0.05 s.
 

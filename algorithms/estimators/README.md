@@ -472,7 +472,9 @@ G·dt + (Ã·G + G̃)·dt²/2. At 400 Hz the difference is 3.6e-5 of what a step
 
 ### Settings
 
-Anything left out keeps its default, and a name that is no setting is refused. New settings take
+Anything left out keeps its default, and a name that is no setting is refused. `triq change
+<runtime>/<node> '<json>'` changes the settings it names and leaves the rest; `triq set` gives
+all of them, and what it leaves out is its default again. New settings take
 effect from the next reading, but for `accelerometer_bias_deviation`, which the filter takes when it
 starts and keeps until it starts again; a new origin starts the estimator again. Every white noise is a
 deviation a reading in the unit of what it is the noise of, but for the IMU's, which are densities;
