@@ -34,11 +34,7 @@ wrench:   Output<Wrench>         force [0, 0, −thrust] and torque, body axes, 
 ```
 
 It runs when either input has something. It takes the newest command, then answers every estimate
-waiting, in order, with `dt` from the estimates' own times. The first estimate, time that goes back
-(the world started again) and a gap of more than 0.1 s start the loops again, and are not
-answered. An estimate of the same moment as the last, as two sources of one body would send, is
-passed over and changes nothing; one whose time is not a number is refused, reported, and changes
-nothing.
+waiting, in order, with `dt` from the estimates' own times, as "What the nodes share" says.
 
 A command is followed until a newer one comes or it is `timeout` seconds old, counted in the
 estimates' time from the first estimate after it. **A command that is not valid is a goodbye**: the
@@ -92,11 +88,14 @@ controller has no such place; this one is ROScopter's.
 
 Every kind here runs when either of its inputs has something. It takes the newest of what it
 follows, then answers every estimate waiting, in order, with `dt` from the estimates' own times,
-and what it sends has the estimate's time. The first estimate, time that goes back (the world
-started again) and a gap of more than 0.1 s start its loops again, and are not answered. An
-estimate of the same moment as the last is passed over; one whose time is not a number is
-refused and reported. A step the arithmetic refuses sends nothing and is reported as the node's
-error. New settings rebuild the arithmetic; what it follows and the time stay.
+and what it sends has the estimate's time. **Time is the path manager's**: an estimate of the same
+moment as the last, as two sources of one body would send, or less than a second older, is passed
+over, and nothing is sent or changes; one a second or more older is of another world, which
+started again (`src/following.rs`, `ANOTHER_WORLD`, and the path manager's `src/route.rs`, which
+has the same rule). The first estimate, one of another world, and a gap of more than 0.1 s start
+its loops again, and are not answered. One whose time is not a number is refused and reported. A
+step the arithmetic refuses sends nothing and is reported as the node's error. New settings
+rebuild the arithmetic; what it follows and the time stay.
 
 **An end is said, and a failure is a silence.** That is how the two followers and the two
 controllers keep the contract of `Trajectory::landed` and of `valid` (`src/following.rs`, once for
@@ -123,9 +122,10 @@ all four, through `Following` and the trait `Follows`):
   vehicle still, at a velocity of nothing; the quaternion controller, which has no velocity loop,
   holds it level and stops its rise or fall. The node says so, once, as its error. What comes
   again is followed again, and nothing more is said; a second failure is said again.
-- **Before the first**, and after time goes back, it sends nothing: what it was told before the
-  world started again is let go of, neither followed nor held. A `timeout` of 0 follows what it is
-  told until something newer comes.
+- **Before the first** it sends nothing. What it was told before the world started again is let go
+  of, and nothing is sent until something new comes, unless it is followed until something newer
+  comes: a goodbye it has let go on is said on, and under a `timeout` of 0 what it was told is
+  followed on. A `timeout` of 0 follows what it is told until something newer comes.
 
 A node resumed after a pause answers the estimates that waited for it, oldest first, with the
 newest it was told, whose age it counts from the oldest of them: past `timeout` of them it holds
@@ -1309,3 +1309,10 @@ that: the last wrench answers the estimate before `LANDED`, or `LANDED`'s own or
 follower or the controller runs before the node ahead of it. At 400 Hz that is 2.5 ms either way;
 it was a second, the follower's half second and then the cascade's (`tests/offer_chain.rs`). A
 follower that has not yet seen the ground for a second lets go once it has.
+
+**A step back of less than a second.** The nodes here took any step back in the estimates' time for
+a world that started again, and let go of what they were told; the path manager passes over a step
+back of less than a second and waits. The second review found that, together, a step back of half a
+second in a hover stopped the rotors for a quarter second at 3 m. Now they do as the path manager
+does (`tests/following.rs`, `tests/offer.rs`), and another world is told by the step back itself,
+not by what was told being younger than the new clock.
