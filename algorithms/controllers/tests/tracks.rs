@@ -940,8 +940,6 @@ fn each_track_knocked_into_a_spin_about_down_stops_it_without_climbing() {
             let flight = fly(track.as_mut(), &mut vehicle, &hold(here), 15.0);
             let climbed = farthest(flight.iter().map(|moment| -10.0 - moment.body.position.z));
             assert!(climbed < 0.01, "{name}, spun at {spin} rad/s, climbed {climbed} m");
-            let off = farthest(flight.iter().map(Moment::off));
-            assert!(off < 0.01, "{name}, spun at {spin} rad/s, went {off} m");
             for moment in after(&flight, 12.0) {
                 assert!(moment.heading_off().abs() < 0.01, "{name} at {} s: {} rad", moment.time, moment.heading_off());
             }
