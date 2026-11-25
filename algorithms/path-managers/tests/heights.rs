@@ -6,7 +6,7 @@
 //! is halfway along. The ground's down is 0, and the least height is the default, half a metre: a
 //! down of -0.5. Estimates are of a vehicle on the ground at the origin, which the reference goes
 //! on without, by time.
-use triq_algorithm_path_managers::{Action, Limits, Refusal, Route, RouteSettings};
+use triq_algorithm_path_managers::{Action, Limits, Profile, Refusal, Route, RouteSettings, SplineLimits};
 use triq_message_types::{Mission, Motion, Navigation, Trajectory, Waypoint, phases};
 
 fn settings() -> RouteSettings {
@@ -327,5 +327,77 @@ fn it_says_it_has_landed_of_a_slow_vehicle_however_high_once_its_reference_is_on
             }
         }
         assert_eq!(landed, Some(9.1875), "{up} m up");
+    }
+}
+
+/// What a descent to the least height is told.
+#[derive(Debug, Clone, Copy)]
+enum Told {
+    Hold,
+    Return,
+    Mission,
+}
+
+/// What a route at the defaults but for `profile` sends, an estimate every sixteenth of a second
+/// for 100 s, its vehicle following exactly what it is sent: it takes off, flies to `from` metres up
+/// 5 m north, holds a second, and comes straight down to the least height there, and holds. At
+/// `told`, if any, it is told to hold, to return, or a new mission, 3 m up there.
+fn down_to_the_least_height(profile: Profile, from: f64, told: Option<(f64, Told)>) -> Vec<(Trajectory, Navigation)> {
+    let settings = RouteSettings { profile, ..RouteSettings::default() };
+    let mut route = Route::new(settings).unwrap();
+    let at =
+        |down| Waypoint { position: [5.0, 0.0, down], yaw: 0.0, speed: 3.0, hold_seconds: 1.0, hold_forever: false };
+    route.hear(&[at(-from), Waypoint { hold_forever: true, ..at(-0.5) }], mission(0)).unwrap();
+    let mut estimate = Motion::ORIGIN;
+    let mut sent = Vec::new();
+    for n in 0..1600 {
+        estimate.time = f64::from(n) / 16.0;
+        match told {
+            Some((time, Told::Hold)) if time == estimate.time => {
+                route.set(RouteSettings { action: Action::Hold, ..settings }).unwrap();
+            }
+            Some((time, Told::Return)) if time == estimate.time => {
+                route.set(RouteSettings { action: Action::Return, ..settings }).unwrap();
+            }
+            Some((time, Told::Mission)) if time == estimate.time => route.hear(&[at(-3.0)], mission(1)).unwrap(),
+            _ => {}
+        }
+        let (trajectory, navigation) = route.step(&estimate).unwrap().unwrap();
+        (estimate.position, estimate.velocity) = (trajectory.position, trajectory.velocity);
+        sent.push((trajectory, navigation));
+    }
+    sent
+}
+
+#[test]
+fn told_anything_in_a_descent_to_the_least_height_its_reference_goes_no_lower() {
+    // A leg ends no lower than the least height, and stops there by itself. A brake from the leg
+    // goes on further than the leg's own stop: a cubic brake 0.75·v·|v|/a, where a trapezoidal leg
+    // stops in v²/2a. Coming down 9.5 m at 3 m/s, a trapezoid stops in 1.8 m at 2.5 m/s², and its
+    // brake from the end of its cruise goes on 2.7 m, 0.9 m lower than the least height; coming down
+    // 2.5 m, a quintic leg held to 2.5 m/s² peaks at 1.95 m/s, and braked 0.7 of its time in, at
+    // 1.38 m/s with 0.41 m left, its brake goes on 0.57 m. So where the brake would come down lower
+    // than the least height, there is no brake: the leg is let finish, and what it is told is done
+    // from its end, at rest. Told to hold, to return home, or given a new mission at any moment of
+    // the descent, its fastest among them, at any profile, from 10 m or 3 m, its reference is never
+    // lower than half a metre.
+    for profile in [Profile::Quintic, Profile::Trapezoidal, Profile::Spline(SplineLimits::default())] {
+        for from in [10.0, 3.0] {
+            let descent: Vec<f64> = down_to_the_least_height(profile, from, None)
+                .iter()
+                .filter(|(_, navigation)| (navigation.phase, navigation.waypoint) == (phases::FLYING, 1))
+                .map(|(_, navigation)| navigation.time)
+                .collect();
+            assert!(descent.len() > 10, "{profile:?} from {from} m: {descent:?}");
+            for told_at in descent {
+                for told in [Told::Hold, Told::Return, Told::Mission] {
+                    for (trajectory, navigation) in down_to_the_least_height(profile, from, Some((told_at, told))) {
+                        let said = format!("{profile:?} from {from} m, told {told:?} at {told_at} s");
+                        let low = navigation.time >= told_at && trajectory.position[2] > -0.5 + 1e-9;
+                        assert!(!low, "{said}: {navigation:?} {trajectory:?}");
+                    }
+                }
+            }
+        }
     }
 }
