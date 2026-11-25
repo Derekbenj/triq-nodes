@@ -317,7 +317,8 @@ and through each rule above; `tests/actions.rs` tells each action from each phas
 `tests/handovers.rs` flies a mission told a new mission and every action, in mid-leg and in
 mid-brake, with every profile, and checks that nothing it sends moves further between two
 estimates a millisecond apart than its limits allow; `tests/ground.rs` takes off and lands a
-vehicle whose estimate of its height is biased or noisy; `tests/settings_in_flight.rs` tells it new
+vehicle whose estimate of its height is biased or noisy; `tests/heights.rs` holds it no lower than
+`min_height`; `tests/settings_in_flight.rs` tells it new
 settings in mid-leg and mid-brake, and a random walk of settings, actions and missions in which
 nothing passes the larger of two sets of limits; `tests/offer.rs` does it over triq.
 
