@@ -246,6 +246,29 @@ fn standing_on_a_slope_it_starts_with_the_tilt_its_accelerometer_reads() {
 }
 
 #[test]
+fn the_slope_it_starts_with_in_the_accelerometers_bias_is_how_its_start_follows_one() {
+    // Standing on a slope, started on exact sensors, and again with an accelerometer that reads
+    // 1e-4 m/s² too much on one axis: the start moves by that much times the slope the filter says
+    // it has in the accelerometer's bias, sign and all. A bias reads as a tilt of b/g, 0.102 rad
+    // for each m/s², and through the field's dip as a yaw.
+    let started = |bias: DVec3| {
+        let mut run = exact(Truth::still(DVec3::new(3.0, 4.0, 0.0), attitude(0.1, -0.15, -2.5)), 400);
+        run.sensors.accelerometer_bias = bias;
+        run.find(2.0);
+        let filter = run.estimator.filter().expect("it has found itself");
+        (*filter.state(), *filter.bias().slope())
+    };
+    let (state, slope) = started(DVec3::ZERO);
+    assert!(slope.amax() > 0.1, "{slope}");
+    for (axis, bias) in [DVec3::X, DVec3::Y, DVec3::Z].into_iter().enumerate() {
+        let (moved, _) = started(bias * 1e-4);
+        let follows = (moved - state) / 1e-4;
+        let said = slope.column(axis);
+        assert!((follows - said).amax() < 1e-4, "about axis {axis} it moves by {follows} and says {said}");
+    }
+}
+
+#[test]
 fn it_starts_from_the_mean_of_the_fields_it_has_read() {
     // The field it reads while it starts is turned 0.1 rad about down one way and the other in
     // turn, as near a motor whose current comes and goes: their mean is along the earth's, and
