@@ -32,7 +32,8 @@ use serde::{Deserialize, Serialize};
 use triq_message_types::{Mission, Motion, Navigation, Trajectory, Waypoint, phases};
 
 /// Seconds: an estimate older than the last by this or more is of another world, which started
-/// again; one older by less, or of the same time, is passed over.
+/// again; one older by less, or of the same time, is passed over. The followers and controllers
+/// keep the same rule (`triq-algorithm-controllers`, `src/following.rs`, `ANOTHER_WORLD`).
 const ANOTHER_WORLD: f64 = 1.0;
 
 /// The most hand-overs from one step to the next for one estimate. A route behind its timetable

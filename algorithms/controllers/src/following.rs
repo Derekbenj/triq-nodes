@@ -18,16 +18,22 @@
 //! ([`Following::answer`]), sending what each answer has; and last it says what there is to say,
 //! [`Following::take_news`] before any refusal of the answers, as its error.
 //!
-//! An estimate of the same moment as the last, as two sources of one body would send, is passed
-//! over. One whose time is not a number is refused. Time that goes back, as when the world starts
-//! again, a gap of more than [`LONGEST_STEP`], or nothing to follow, starts the node's arithmetic
-//! again: its loops, and what it has seen, begin from nothing. What it was told before the world
-//! started again is let go of for good, neither followed nor held, though the new clock runs on past
-//! when it came.
+//! An estimate of the same moment as the last, as two sources of one body would send, or less than
+//! [`ANOTHER_WORLD`] older, is passed over: nothing is sent, and nothing changes. One whose time is
+//! not a number is refused. One that much older or more is of another world, which started again:
+//! what the node was told before is let go of for good, though the new clock runs on past when it
+//! came, unless it is followed until something newer comes, a goodbye it has let go on or anything
+//! under a `timeout` of 0. Another world, a gap of more than [`LONGEST_STEP`], or nothing to follow
+//! starts the node's arithmetic again: its loops, and what it has seen, begin from nothing.
 use triq_message_types::{AttitudeCommand, ControlCommand, Motion, Trajectory};
 
 /// The longest step the loops take, in seconds of the estimates' time.
 pub(crate) const LONGEST_STEP: f64 = 0.1;
+
+/// Seconds: an estimate older than the last by this or more is of another world, which started
+/// again; one older by less, or of the same time, is passed over. The path manager's rule is the
+/// same (`triq-algorithm-path-managers`, `src/route.rs`, `ANOTHER_WORLD`).
+pub(crate) const ANOTHER_WORLD: f64 = 1.0;
 
 /// What a node is told to follow: a trajectory, or a command.
 pub trait Told: Copy {
@@ -149,8 +155,14 @@ impl<A: Follows> Following<A> {
         if !time.is_finite() {
             return Err(format!("an estimate's time is {time}: it must be a number"));
         }
-        if self.last == Some(time) {
-            return Ok(None);
+        if let Some(last) = self.last {
+            if last - time >= ANOTHER_WORLD {
+                if !(self.let_go || self.timeout == 0.0) {
+                    self.told = None;
+                }
+            } else if time <= last {
+                return Ok(None);
+            }
         }
         let dt = self.last.map(|last| time - last).filter(|dt| *dt > 0.0 && *dt <= LONGEST_STEP);
         if dt.is_none() {
@@ -190,8 +202,7 @@ impl<A: Follows> Following<A> {
     }
 
     /// What to do at `time`. A goodbye lets it go once it sees for itself that the flying is over,
-    /// and then stays true, whatever its age, until something newer comes. What came before the
-    /// world started again is let go of, unless it is followed until something newer comes.
+    /// and then stays true, whatever its age, until something newer comes.
     fn doing(&mut self, time: f64) -> Doing<A::Told> {
         let Some(newest) = &mut self.told else { return Doing::Nothing };
         let told = newest.told;
@@ -200,12 +211,8 @@ impl<A: Follows> Following<A> {
             return Doing::Goodbye;
         }
         let age = time - *newest.since.get_or_insert(time);
-        if self.timeout == 0.0 || (0.0..=self.timeout).contains(&age) {
+        if self.timeout == 0.0 || age <= self.timeout {
             return Doing::Follow(told);
-        }
-        if age < 0.0 {
-            self.told = None;
-            return Doing::Nothing;
         }
         if !newest.held {
             newest.held = true;
