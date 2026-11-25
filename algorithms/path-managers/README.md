@@ -105,9 +105,17 @@ landed, and silent, that much less 0.48 m up (see Landing below).
   is flown from its first waypoint: at once, braking from the last trajectory sent, while it is
   told to fly; once it has taken off, while it is taking off or holding there; and when it is told
   to fly, while it holds, returns or lands, or is silent.
+- **The ground is not a place to hold.** It holds and flies no lower than `min_height` above the
+  ground, half a metre by default; only a landing goes lower. A waypoint lower is refused, by its
+  number, saying to land instead; so are settings that would put one of the mission's waypoints
+  lower, and a `takeoff_height` lower. Told to hold lower, as in a landing's last half metre or a
+  takeoff's first, it brakes and climbs straight up to that height at no more than
+  `takeoff_speed`, and holds there: a hold told in a landing stops the landing and climbs there,
+  if it is lower. Told to return lower, it returns at that height.
 - **A mission it cannot fly** is refused by name, as a `Refusal`, reported on the node, and what
-  it was doing goes on: one with no waypoints (`the mission has no waypoints`); a waypoint with a
-  number that is not finite, a speed of zero or less, or a hold of less than no time; a leg from one
+  it was doing goes on: one with no waypoints (`the mission has no waypoints`); a waypoint lower
+  than `min_height`; a waypoint with a number that is not finite, a speed of zero or less, or a hold
+  of less than no time; a leg from one
   waypoint to the next, or round to the first if it repeats, that cannot be made under the
   settings of the moment, by the waypoint it goes to, as 10 km at 1e-305 m/s, which would take
   longer than any time there is; and a repeating mission that would go round in no time, its
@@ -144,7 +152,7 @@ is kept, and flown when it is told to fly.
 | Phase | `fly` | `hold` | `go_on` | `return` | `land` |
 | --- | --- | --- | --- | --- | --- |
 | silent, before it flew | sets off at the next estimate | nothing | as `fly` | nothing | nothing |
-| `TAKING_OFF` | nothing | brakes, holds there | nothing | brakes, returns above where it started at that height | brakes, lands |
+| `TAKING_OFF` | nothing | brakes, holds there, or at `min_height` if lower | nothing | brakes, returns above where it started at that height, or at `min_height` if lower | brakes, lands |
 | `TAKEOFF_HOLDING` | nothing | holds there until told to fly | flies to the first waypoint now | holds there, if it started at rest | lands |
 | `FLYING` | nothing | brakes, holds there | nothing | brakes, returns | brakes, lands |
 | `HOLDING` at a waypoint, for its time | nothing | holds there until told to fly | flies to the next waypoint now | returns | lands |
@@ -153,14 +161,16 @@ is kept, and flown when it is told to fly.
 | `HOLDING`, stuck | tries again the way on that could not be made | holds there | as `fly` | returns | lands |
 | `RETURNING` | brakes, flies to its waypoint | brakes, holds there | as `fly` | — | brakes, lands |
 | `HOLDING`, returned | flies to its waypoint | holds there: nothing changes | as `fly` | — | lands |
-| `LANDING` | brakes, flies to its waypoint | brakes, holds there | as `fly` | brakes, returns | — |
+| `LANDING` | brakes, flies to its waypoint | brakes, holds there, or at `min_height` if lower | as `fly` | brakes, returns, no lower than `min_height` | — |
 | `LANDED`, silent | sets off at the next estimate, from where it is | nothing | as `fly` | nothing | — |
 
 "—" is the action it is doing already. "Its waypoint" is the one it was flying to or holding at
 when it was told to hold, return or land. Whenever it sets off again, it climbs first to the height
 it takes off to if it is lower, as it does at the start: from a landing, and from a hold low in a
 takeoff, it takes off again. Returning is to the north and east where it started, at the height it
-is at once braked, facing the way it started; from low in a takeoff or a landing, that is low. In a
+is at once braked, facing the way it started; from low in a takeoff or a landing, that is
+`min_height`. A hold from lower climbs to `min_height` first, straight up, and is `HOLDING` all the
+while (`tests/heights.rs`). In a
 `TAKEOFF_HOLDING`, it is above where it started only if it started at rest: where it started is
 where the estimate was, and the climb starts where the brake from there stopped.
 `tests/actions.rs` tries every cell but the dashes and the stuck row, whose `fly` `tests/route.rs`
@@ -188,6 +198,13 @@ know is an error.
 | `landing_depth` | 0.5, flightstack's | metres below the ground | 0 or more |
 | `settle_speed` | 0.1, flightstack's | metres per second | more than zero |
 | `settle_seconds` | 1, flightstack's | seconds | 0 or more |
+| `min_height` | 0.5 | metres above the ground | more than zero, and no more than `takeoff_height` |
+
+**`min_height`** is chosen here, as neither reference has one. The reference quad's centre rests
+0.1 m up, and its rotors, 0.19 m in radius, gain less than 1% of their thrust from the ground at
+half a metre (by Cheeseman and Bennett's 1/(1 − (R/4z)²)): a hold there is a hold in free air, 0.4 m
+clear of resting, four times the 0.1 m of noise in a height `tests/ground.rs` flies with. A vehicle
+of another size gives its own.
 
 A new profile or new limits apply to what is planned after them, and a brake out of what is being
 flown brakes as that was planned. Every leg keeps its limits, the takeoff and the landing their
@@ -479,6 +496,17 @@ The route is ported from flightstack's `crates/navigation/src/mission.rs` and RO
   (`triq-algorithm-controllers`' README says what a vehicle then does). A manager paused in the
   last half metre of a landing leaves the vehicle hovering a few decimetres up, or on the ground
   with its rotors turning, until it is resumed: from the ground it cannot be told apart.
+
+- **The ground is not a place to hold.** The manager landed by coming down below the ground until
+  the vehicle stopped, and nothing else it did knew where the vehicle rests. So when the whole
+  stack was flown together, a waypoint at a down of 0, which is the path planner's default
+  `position`, took off to 2 m, came back down to the ground, and sat there at rest with its rotors
+  at 375 rad/s (about 32 N), `HOLDING` for ever and never `LANDED`; and `hold` told in the last
+  centimetres of a landing did the same, at 386 rad/s. Nothing was refused or reported. Now it
+  holds and flies no lower than `min_height` (above): that waypoint is refused, saying to land
+  instead, and that hold stops the landing and climbs to half a metre. The path planner's default
+  waypoint is now one the manager refuses: a default of the takeoff height, a down of -2, would
+  take off and hold there.
 
 ### Left out of the route
 
