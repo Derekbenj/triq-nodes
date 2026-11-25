@@ -172,7 +172,7 @@ is kept, and flown when it is told to fly.
 
 | Phase | `fly` | `hold` | `go_on` | `return` | `land` |
 | --- | --- | --- | --- | --- | --- |
-| silent, before it flew | sets off at the next estimate | nothing | as `fly` | nothing | nothing |
+| silent, before it flew | sets off at the next estimate | nothing | as `fly` | nothing | lands from where the estimate is, at the next estimate, if the action changes to `land` |
 | `TAKING_OFF` | nothing | brakes, holds there, or at `min_height` if lower | nothing | brakes, returns above where it started at that height, or at `min_height` if lower | brakes, lands |
 | `TAKEOFF_HOLDING` | nothing | holds there until told to fly | flies to the first waypoint now | holds there, if it started at rest | lands |
 | `FLYING` | nothing | brakes, holds there; or, coming down to `min_height`, lets its leg finish and holds there | nothing | brakes, returns; or, coming down to `min_height`, from its leg's end | brakes, lands; or, coming down to `min_height`, from its leg's end |
@@ -196,6 +196,17 @@ straight up to `min_height` first, and then goes home at that height. A hold fro
 where the estimate was, and the climb starts where the brake from there stopped.
 `tests/actions.rs` tries every cell but the dashes and the stuck row, whose `fly` `tests/route.rs`
 tries.
+
+**A path manager made again** while its vehicle flies is silent, as before its first mission, and
+its follower holds the place it was told last. Told to land, a change of its action, it lands at
+the next estimate from where the estimate has the vehicle, braking from the estimate's velocity
+first; on the ground that is a landing that ends at once, and harms nothing. Told to hold or to
+return, it does nothing: the follower already holds, and a standing vehicle told to hold must not
+hop. Settings given at the start, or again unchanged, do nothing: so a vehicle whose manager was
+made again with `land` in its settings is landed by telling it `hold`, and then `land`. A manager
+made again that hears a mission flies it from its first waypoint, on the ground or in the air,
+whatever the vehicle was doing: made again with `fly` in its settings, it does so as soon as its
+planner sends the mission again (`tests/actions.rs`).
 
 ## Settings
 
@@ -553,6 +564,12 @@ The route is ported from flightstack's `crates/navigation/src/mission.rs` and RO
   down, as a descent's does. A brake from a climb, as in a takeoff told to hold 0.2 m up, ends
   lower than the least height too, but above where it began, and is taken: the hold then climbs to
   the least height, as before, where letting the takeoff finish would have climbed on to 2 m.
+- **A manager made again in the air** was silent, as before its first mission, and from silence
+  `land`, `hold` and `return` did nothing: with `land` or `hold` in its settings the vehicle hovered
+  for ever where its follower held it, and telling it to land changed nothing. Now from silence an
+  action that changes to `land` lands from where the next estimate has the vehicle. Flown, made
+  again 6.6 m up in a leg with `hold` in its settings and then told to land, it comes down and
+  lands; with `land` in its settings it hovers until told `hold` and then `land`.
 - **Resuming makes the vehicle lunge.** The timetable runs on while the manager, or its follower,
   is paused, and when it is resumed the vehicle chases its reference: the review measured up to
   7.6 m/s after a leg and 9.5 m/s after a climb, past the tilt limit (27.8° against 25°), with a
