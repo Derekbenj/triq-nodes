@@ -44,7 +44,7 @@ pub struct Frame<'a> {
 pub fn put_in(filter: &mut Filter, reading: &Reading, frame: &Frame, noise: &SensorNoise) -> Result<(), Refusal> {
     match reading {
         Reading::Gnss(fix) => gnss(filter, fix, frame.origin, noise),
-        Reading::Barometer(barometer) => pressure(filter, barometer, frame.anchor, noise),
+        Reading::Barometer(barometer) => pressure(filter, barometer, frame.anchor, frame.origin.altitude, noise),
         Reading::Magnetometer(magnetometer) => heading(filter, magnetometer, frame.field, frame.declination, noise),
     }
 }
@@ -64,15 +64,16 @@ pub fn gnss(filter: &mut Filter, fix: &Gnss, origin: &Origin, noise: &SensorNois
     filter.correct(&(reading - expected.reading), &expected.jacobian, &covariance, noise.gate)
 }
 
-/// A pressure, from where the barometer was calibrated: what it says of the barometer's own account
-/// of down, with its white noise.
+/// A pressure, from where the barometer was calibrated under an origin `altitude` metres above the
+/// sea: what it says of the barometer's own account of down, with its white noise.
 pub fn pressure(
     filter: &mut Filter,
     barometer: &Barometer,
     anchor: &PressureAnchor,
+    altitude: f64,
     noise: &SensorNoise,
 ) -> Result<(), Refusal> {
-    let expected = measurements::pressure(filter.state(), anchor);
+    let expected = measurements::pressure(filter.state(), anchor, altitude).map_err(Refusal::Unusable)?;
     let innovation = SVector::<f64, 1>::new(barometer.pressure - expected.reading[0]);
     let covariance = SMatrix::<f64, 1, 1>::new(noise.barometer.powi(2));
     filter.correct(&innovation, &expected.jacobian, &covariance, noise.gate)

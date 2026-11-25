@@ -28,8 +28,11 @@ origin, the variance of each of the twelve states against the truth (see What it
 of), how many readings of each sensor it has refused, and whether it has found itself: until it
 has, `located` is false, the bias zero and every variance infinite.
 
-What whoever runs it should hear of is the node's error, the last of a run: an IMU reading refused,
-a start again and why, a fix or a heading taken for the truth, or why it cannot find itself yet.
+What whoever runs it should hear of is the node's error, every note of a run joined in order: an
+IMU reading refused, a start again and why, a fix or a heading taken for the truth or the barometer
+anchored again, readings of a sensor that all come too late, why it cannot find itself yet and what
+it waits for, and how many IMU readings were lost before the node could take them (triq's
+`Input::lost`), which it crosses as a gap.
 
 ### Time and order
 
@@ -109,7 +112,7 @@ the IMU's noise and Γ·R·Γᵀ + Γ_m·M·Γ_mᵀ besides, R the reading's var
 takes what it reads out of Γ and Γ_m as it does out of the state's error, (I − K·H)·Γ: the error and
 the change are consider parameters, counted and not estimated. Adding Γ·R·Γᵀ once at the end would
 leave the corrections within the gap blind to it, and starting Γ again at each of them would cut
-one error into as many as there are pressures, a hundred a second (`filter.rs`, `Held`, two
+one error into as many as there are pressures, a hundred a second (`filter.rs`, `Hold`, two
 things considered as `Considered` says, as the accelerometer's bias is a third). Tests work
 it by hand: a gap of 0.2 s held level and still, one read exactly half way, and one whose velocity
 is taken for the truth half way.
@@ -249,7 +252,9 @@ mean from the first fix, this estimator started 0.16 rad off in pitch and 0.34 i
 It does not start, and says why, from a window that ran more than twice as long as its pressures
 and its first two fixes needed (a sensor stalled in it), from a fall, where the mean specific force
 is under half a g by either account and so says nothing of the tilt, from a field along the specific
-force, or at a pitch past the filter's limit. The window then begins again from its last fix. A gap
+force, or at a pitch within 5° of the filter's limit, 75° or more: one at the limit would be taken
+past it by the rounding of its first step, start again and do it again. The window then begins again
+from its last fix. A gap
 in the IMU's readings ends a window, and the next begins at a fix after the gap.
 
 **Its covariance** is that of the start's errors against the receiver's and the barometer's
@@ -438,21 +443,19 @@ measured the vertical velocity off by 0.29 m/s where 0.033 was claimed, and ever
 
 ### The step
 
-### The step
-
 The state takes a step of Heun's method, x + (f(x, u) + f(x + f(x, u)·dt, u))·dt/2, where Euler's
 x + f(x, u)·dt is ROScopter's. For a reading that is its interval's mean, Heun's is right to the
 second order: halving dt quarters what a step leaves out, where Euler's halves it. Read exactly in a
 flight that accelerates every way and turns about every axis at up to 0.3 rad/s, from 5 s on:
 
-| IMU | level position | velocity | attitude |
-| --- | --- | --- | --- |
-| 100 Hz | 1.1e-5 m | 1.0e-5 m/s | 3.9e-6 rad |
-| 200 Hz | 3.0e-6 m | 2.6e-6 m/s | 9.8e-7 rad |
-| 400 Hz | 7.6e-7 m | 7.2e-7 m/s | 2.5e-7 rad |
+| IMU | level position | down | velocity | attitude |
+| --- | --- | --- | --- | --- |
+| 100 Hz | 1.1e-5 m | 4.0e-6 m | 6.6e-6 m/s | 5.6e-6 rad |
+| 200 Hz | 2.9e-6 m | 1.0e-6 m | 1.7e-6 m/s | 1.4e-6 rad |
+| 400 Hz | 7.5e-7 m | 2.6e-7 m | 4.2e-7 m/s | 3.5e-7 rad |
 
-With Euler's step the level position's was 0.56 and 0.29 mm at 200 and 400 Hz. Down is off by the
-barometer's straight line, 1.8 mm in this flight, at any rate. On white sensors as noisy as the
+With Euler's step the level position's was 0.56 and 0.29 mm at 200 and 400 Hz; down's, along the
+barometer's straight line, 1.8 mm at any rate. On white sensors as noisy as the
 settings say, the accelerometer's bias among them, the mean NEES of sixteen runs at 5, 10, 20 and
 30 s into that flight is 11.5 to 13.1 at 100 Hz, 11.3 to 12.1 at 200 Hz and 10.3 to 11.0 at 400 Hz,
 and at rest 9.7 to 11.0. With Euler's step it was 13.9 to 17.0 at 100 Hz, before the bias was
@@ -462,9 +465,10 @@ on a world of 1000 Hz, and 300, 250 and 150 Hz on one of 400 Hz, give 10.6 to 13
 
 The covariance is carried by the Jacobian of Heun's step itself, Φ = I + dt·(A + Ã)/2 + dt²·Ã·A/2,
 with A the motion's at the state the step starts from and Ã at the end of an Euler step from there,
-so that the covariance is carried as far as the state is; and it gains (Q + G·N·Gᵀ)·dt, for Q the
-states' densities, N the IMU's, and G at the state the step starts from, which is the step's slope
-in its reading to the first order.
+so that what it had is carried as far as the state is. What a step adds to it is first order: it
+gains (Q + G·N·Gᵀ)·dt, for Q the states' densities, N the IMU's, and G at the state the step starts
+from, the step's slope in its reading to the first order, where Heun's own is
+G·dt + (Ã·G + G̃)·dt²/2. At 400 Hz the difference is 3.6e-5 of what a step adds.
 
 ### Settings
 
@@ -537,16 +541,21 @@ pressure may move the height (`baro_measurement_gate`, 1.35 m a reading).
 - **Euler angles.** The state keeps roll, pitch and yaw, as ROScopter's does, and their rates grow
   as 1/cos(pitch). The filter works to 80° of pitch, where they are 5.8 times the body's rates. A
   prediction or correction that would take the pitch past 80° is not made: a correction is refused;
-  a prediction cannot be, and the estimator starts again and says why. Standing pitched past 80°,
-  it cannot find itself, and says why. A filter that keeps a quaternion would have no such place.
+  a prediction cannot be, and the estimator starts again and says why. It starts only at a pitch of
+  75° or less: pitched more, it waits, and says why once a second. A filter that keeps a quaternion
+  would have no such place.
 - **North, east and down are the receiver's and the barometer's.** The filter knows where the
   vehicle is no better than they do, and says so in what it reports (see What its covariance is
   of). The receiver's error is taken to walk at σ·√(2/τ) per √s: its pull back, which moves it
   x/τ, 1.4 mm/s at a deviation of 1.56 m, is left out. A state for each error would be the full
   answer, and would know that pressures tell changes of height as well as they do.
-- **The barometer's model is a straight line**, the standard air's slope where it was calibrated: it
-  is off by 0.0099% of the slope a metre, 0.5 m at 100 m above or below and 4.5 m at 300 m. The
-  weather is besides: 5 hPa off the standard makes every change of height 0.49% too large.
+- **The barometer's model is the standard air's**, scaled so that its pressure where it was anchored
+  is what it read (`measurements::pressure`): weather that scales the air's pressure at every height
+  alike is read right, and 300 m up down is the truth to a centimetre, where along the slope at the
+  anchor it was 4.5 m off. What it scales and is the barometer's own bias it scales too: a bias of
+  b is off by b·(P(h)/P(h₀) − 1) over the slope, 1.8 m for 500 Pa at 300 m up. Its noise and the walk
+  of its bias are turned into metres by the slope where it was anchored, which changes by 1% a
+  hundred metres.
 - **The gate can lock out for `lost_after`.** A filter more than `gate` standard deviations wrong by
   its own covariance refuses the readings that would put it right, until the way back takes them;
   until then `rejected_*` climbs at the sensor's rate.

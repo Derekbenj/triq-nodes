@@ -55,7 +55,7 @@ pub struct Filter {
     /// The accelerometer's bias, on its three axes.
     bias: Considered<3>,
     /// The reading it is predicted with, while it is held across a gap.
-    held: Option<Held>,
+    held: Option<Hold>,
 }
 
 impl Filter {
@@ -87,10 +87,10 @@ impl Filter {
     }
 
     /// Hold the reading it was last predicted with across a gap, from here until
-    /// [`Filter::release`], as `Held` says. That reading was the mean over `span` seconds before
+    /// [`Filter::release`], as `Hold` says. That reading was the mean over `span` seconds before
     /// where the filter is, and moved the state over them.
     pub fn hold(&mut self, noise: &ProcessNoise, span: f64) {
-        self.held = Some(Held::new(noise, &input_jacobian(&self.state), span));
+        self.held = Some(Hold::new(noise, &input_jacobian(&self.state), span));
     }
 
     /// End a hold. The covariance has in it all that the held reading's error and its change did.
@@ -117,7 +117,7 @@ impl Filter {
     /// difference is 3.6e-5 of it. The IMU's error over a step is that of its reading: white noise
     /// read at 1/dt has the variance N/dt, and moves the state by G·e·dt, of variance G·N·Gᵀ·dt.
     /// Across a gap, where a reading is held, the reading's error is one for the whole gap, and the
-    /// covariance gains what `Held` says in place of G·N·Gᵀ·dt. The accelerometer's bias, which is
+    /// covariance gains what `Hold` says in place of G·N·Gᵀ·dt. The accelerometer's bias, which is
     /// the same in every reading, moves the state by G_f·b·dt, G_f the columns of G for the
     /// specific force, and the covariance gains what [`Considered::step`] says of it.
     pub fn predict(&mut self, reading: &ImuReading, dt: f64, noise: &ProcessNoise) -> Result<(), String> {
@@ -338,7 +338,7 @@ impl<const K: usize> Considered<K> {
 /// before its middle as after. In place of the IMU's white noise, at each step the covariance gains
 /// what the error and the change make of it.
 #[derive(Debug, Clone, PartialEq)]
-struct Held {
+struct Hold {
     /// The reading's error on each of its numbers, the accelerometer's three and then the
     /// gyroscope's, of variance R; and how fast each changes, of variance M.
     error: Considered<6>,
@@ -347,7 +347,7 @@ struct Held {
     since: f64,
 }
 
-impl Held {
+impl Hold {
     /// The reading that moved the state through `input` over the `span` seconds before: a mean
     /// over them, so that its variance is the IMU's noise density over the span, and standing for
     /// their middle.

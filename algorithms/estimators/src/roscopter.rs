@@ -27,6 +27,7 @@ use crate::starting::{Start, Starting};
 use crate::waiting::{Late, Silent};
 use nalgebra::Vector3;
 use triq_message_types::{Barometer, EstimatorStatus, Gnss, Imu, Magnetometer, Motion, fixes};
+use triq_models::earth::Origin;
 
 /// ROScopter's estimator takes the settings every estimator of this filter shares, and has none
 /// of its own.
@@ -285,37 +286,15 @@ impl Roscopter {
             return Put::In;
         }
         let Some(since) = self.lockout.refused(held, self.settings.lost_after) else { return Put::Refused };
-        let before = *moved.state();
         let taken = match held {
-            Reading::Gnss(fix) => {
-                corrections::take_fix(&mut moved, fix, &self.settings.origin, &self.sensors).map(|()| {
-                    let after = moved.state();
-                    let world = |state: &State| {
-                        rotation(&state.fixed_rows::<3>(ANGLES).into_owned()) * state.fixed_rows::<3>(VELOCITY)
-                    };
-                    let moved_by = (after.fixed_rows::<2>(POSITION) - before.fixed_rows::<2>(POSITION)).norm();
-                    let sped_by = (world(after) - world(&before)).norm();
-                    format!(
-                        "it takes the fix for where it is and how it moves, {moved_by:.2} m and {sped_by:.2} m/s away"
-                    )
-                })
-            }
+            Reading::Gnss(fix) => take_fix(&mut moved, fix, &self.settings.origin, &self.sensors),
             Reading::Magnetometer(field) => {
-                corrections::take_heading(&mut moved, field, &self.field, self.declination, &self.sensors).map(|()| {
-                    let turned_by = wrapped(moved.state()[YAW] - before[YAW]);
-                    format!("it takes the compass's heading for its own, {turned_by:.3} rad from its yaw")
-                })
+                take_heading(&mut moved, field, &self.field, self.declination, &self.sensors)
             }
             Reading::Barometer(_) => {
                 let pressures = self.lockout.newest_pressures(self.settings.pressure_readings as usize);
                 let altitude = self.settings.origin.altitude;
-                corrections::anchor_again(&mut moved, &start.anchor, pressures, time, altitude, &self.sensors).map(
-                    |anchor| {
-                        let changed = anchor.pressure - start.anchor.pressure;
-                        start.anchor = anchor;
-                        format!("the weather has changed: it anchors the barometer again, {changed:.0} Pa from before")
-                    },
-                )
+                anchor_again(&mut moved, &mut start.anchor, pressures, time, altitude, &self.sensors)
             }
         };
         let Ok(note) = taken else { return Put::Refused };
@@ -346,4 +325,47 @@ impl Roscopter {
         let estimate = filter.map(|filter| report::motion(filter, imu));
         Answer { status, estimate, notes }
     }
+}
+
+/// The lock-out's way back for fixes: take `fix` for where the vehicle is and how it moves, and
+/// say how far that moved the estimate.
+fn take_fix(filter: &mut Filter, fix: &Gnss, origin: &Origin, noise: &SensorNoise) -> Result<String, String> {
+    let before = *filter.state();
+    corrections::take_fix(filter, fix, origin, noise)?;
+    let world = |state: &State| rotation(&state.fixed_rows::<3>(ANGLES).into_owned()) * state.fixed_rows::<3>(VELOCITY);
+    let after = filter.state();
+    let moved_by = (after.fixed_rows::<2>(POSITION) - before.fixed_rows::<2>(POSITION)).norm();
+    let sped_by = (world(after) - world(&before)).norm();
+    Ok(format!("it takes the fix for where it is and how it moves, {moved_by:.2} m and {sped_by:.2} m/s away"))
+}
+
+/// The lock-out's way back for fields: take the compass's heading for the yaw, the earth's
+/// `field` and the `declination` where it is, and say how far that turned it.
+fn take_heading(
+    filter: &mut Filter,
+    magnetometer: &Magnetometer,
+    field: &Vector3<f64>,
+    declination: f64,
+    noise: &SensorNoise,
+) -> Result<String, String> {
+    let before = filter.state()[YAW];
+    corrections::take_heading(filter, magnetometer, field, declination, noise)?;
+    let turned_by = wrapped(filter.state()[YAW] - before);
+    Ok(format!("it takes the compass's heading for its own, {turned_by:.3} rad from its yaw"))
+}
+
+/// The lock-out's way back for pressures: anchor the barometer again at `pressures`, under an
+/// origin `altitude` metres above the sea, and say how far its pressure moved.
+fn anchor_again(
+    filter: &mut Filter,
+    anchor: &mut PressureAnchor,
+    pressures: &[(f64, f64)],
+    time: f64,
+    altitude: f64,
+    noise: &SensorNoise,
+) -> Result<String, String> {
+    let anchored = corrections::anchor_again(filter, anchor, pressures, time, altitude, noise)?;
+    let changed = anchored.pressure - anchor.pressure;
+    *anchor = anchored;
+    Ok(format!("the weather has changed: it anchors the barometer again, {changed:.0} Pa from before"))
 }

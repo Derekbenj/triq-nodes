@@ -5,6 +5,7 @@
 //! barometer and a magnetometer.
 use crate::model::{ANGLES, PITCH, POSITION, ROLL, State, VELOCITY, YAW, rotation, rotation_derivatives, wrapped};
 use nalgebra::{SMatrix, SVector, Vector3};
+use triq_models::earth;
 
 /// What a sensor should read, and how that changes with each of the twelve states.
 #[derive(Debug, Clone, PartialEq)]
@@ -40,9 +41,10 @@ pub fn gnss(state: &State) -> Expected<5> {
 /// A barometer reads the air's pressure only up to the weather, a few hundred pascals either way
 /// of the standard air's, and its own bias, which may be as large. So its pressures are used
 /// for changes of height alone: the estimator averages them where it starts, at a down it takes
-/// from its fixes, and from then on expects that pressure less what the air's slope makes of
-/// each metre it climbs. The down at which it expects a pressure is the barometer's own account
-/// of down, and is off from the truth by where it was anchored and by its bias's walk since.
+/// from its fixes, and from then on expects the standard air's pressure at each height, scaled so
+/// that it is that pressure where it was anchored. The down at which it expects a pressure is the
+/// barometer's own account of down, and is off from the truth by where it was anchored and by its
+/// bias's walk since.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PressureAnchor {
     /// Pascals: what the barometer read where it was calibrated.
@@ -50,7 +52,8 @@ pub struct PressureAnchor {
     /// Metres: how far below the world's origin that was.
     pub down: f64,
     /// Pascals per metre: how pressure changes with height there, negative because it falls
-    /// going up. The standard air's, `earth::Air::pressure_slope`.
+    /// going up. The standard air's, `earth::Air::pressure_slope`: what turns the pressure's noise
+    /// and its bias's walk into metres.
     pub slope: f64,
     /// Seconds: the time the bias's walk since the anchor is counted from. The pressure is the
     /// mean of readings over a span, and the mean of a walk read evenly over a span is as far from
@@ -71,17 +74,24 @@ impl PressureAnchor {
     }
 }
 
-/// The barometer: p = p₀ − s·(d − d₀), and ∂p/∂d = −s.
+/// The barometer, under an origin `altitude` metres above the sea: p = p₀·P(h)/P(h₀), for P the
+/// standard air's pressure, h the height above the sea, origin less down, and h₀ the anchor's; and
+/// ∂p/∂d = −p₀·P′(h)/P(h₀), P′ the standard air's slope where the vehicle is.
 ///
-/// Height is −d, so a metre down is −s pascals more. The air's slope is taken where the
-/// barometer was calibrated. It changes with height, by (g₀M/(RL) − 1)·L/T, 0.0099% a metre at
-/// the default origin, so the model is off by half that times the square of the climb: 0.5 m
-/// at 100 m above or below where it was calibrated, and 4.5 m at 300 m.
-pub fn pressure(state: &State, anchor: &PressureAnchor) -> Expected<1> {
-    let down = state[POSITION + 2];
+/// Weather that scales the air's pressure at every height alike, as a column of air whose pressure
+/// at the sea is that much more does, is read right: it is in p₀. A straight line along the slope
+/// where it was calibrated would be off by half the slope's change a metre, 0.0099% at the default
+/// origin, times the climb squared: 0.5 m at 100 m above or below, and 4.5 m at 300 m. What the
+/// scaling takes for weather and is the barometer's bias it scales too: a bias b is off by
+/// b·(P(h)/P(h₀) − 1), 1.8 m for 500 Pa at 300 m up. Above the standard air there is no pressure
+/// to expect, and it says so.
+pub fn pressure(state: &State, anchor: &PressureAnchor, altitude: f64) -> Result<Expected<1>, String> {
+    let anchored = earth::air(altitude - anchor.down)?;
+    let here = earth::air(altitude - state[POSITION + 2])?;
     let mut jacobian = SMatrix::<f64, 1, 12>::zeros();
-    jacobian[(0, POSITION + 2)] = -anchor.slope;
-    Expected { reading: SVector::<f64, 1>::new(anchor.pressure - anchor.slope * (down - anchor.down)), jacobian }
+    jacobian[(0, POSITION + 2)] = -anchor.pressure * here.pressure_slope / anchored.pressure;
+    let reading = anchor.pressure * (here.pressure / anchored.pressure);
+    Ok(Expected { reading: SVector::<f64, 1>::new(reading), jacobian })
 }
 
 /// The magnetometer, put in as a heading.
