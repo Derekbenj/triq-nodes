@@ -153,21 +153,23 @@ fn a_command_is_followed_with_dt_from_the_estimates_and_once_stale_the_vehicle_i
 }
 
 #[test]
-fn a_gap_in_the_estimates_or_time_going_back_starts_the_loops_again() -> triq::Result {
+fn a_gap_in_the_estimates_starts_the_loops_again_and_a_step_back_of_less_than_a_second_is_passed_over() -> triq::Result
+{
     let rt = Runtime::builder(&format!("cascade-gaps{}", std::process::id())).start()?;
     triq_algorithm_controllers::offer(&rt)?;
     rt.spawn_kind(CASCADE, "cascade", Placement::Dedicated, settings())?;
     let (vehicle, listener) = wired(&rt)?;
     vehicle.command.send(roll_at(1.0, 20.0))?;
     // 1, 1.0625 and 1.125 s; then 1.25, a gap of 0.125 s, which is more than the 0.1 s the loops
-    // step across; then 1.3125; then 1.0, the world started again, and 1.0625.
-    for n in [0, 1, 2, 4, 5, 0, 1] {
+    // step across; then 1.3125; then 1.0 and 1.0625, less than a second back, passed over, as the
+    // path manager passes them over; then 1.375, answered as if they had never come.
+    for n in [0, 1, 2, 4, 5, 0, 1, 6] {
         vehicle.estimate.send(at(n))?;
     }
     let heard: Vec<(f64, f64)> = (0..4)
         .map(|_| next_wrench(&listener).map(|wrench| (wrench.time, wrench.torque[0])))
         .collect::<triq::Result<_>>()?;
-    assert_eq!(heard, [(at(1).time, 0.0), (at(2).time, 1.0 / 16.0), (at(5).time, 0.0), (at(1).time, 0.0)]);
+    assert_eq!(heard, [(at(1).time, 0.0), (at(2).time, 1.0 / 16.0), (at(5).time, 0.0), (at(6).time, 1.0 / 16.0)]);
     Ok(())
 }
 

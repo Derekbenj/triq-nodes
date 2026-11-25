@@ -471,6 +471,36 @@ fn a_command_that_is_not_valid_lets_a_cascade_go_at_once_and_it_sends_nothing() 
 }
 
 #[test]
+fn an_estimate_less_than_a_second_older_than_the_last_is_passed_over_and_one_a_second_older_is_another_world() {
+    // As the path manager does. Its roll rate loop only integrates, 1 N m per rad/s each second, so
+    // that the torque says what time it has stepped across: (n − 1)/16 at the n-th estimate. One
+    // half a second older than the 4th, or 0.999 s, is passed over: nothing is sent and nothing
+    // changes, and the 5th is answered as if it had never come, 4/16. One a second older than the
+    // 5th is of another world, which started again: what the cascade was told is let go of, and
+    // nothing is sent until a new command comes, which its loops follow from nothing.
+    let learning = PidGains { ki: 1.0, ..OFF };
+    let settings = CascadeSettings { rates: [learning, OFF, OFF], ..cascade_settings() };
+    let mut following = Following::new(Cascade::new(settings).unwrap(), 0.5);
+    let roll = ControlCommand { time: 0.0, mode: modes::BODY_RATES_THRUST, values: [1.0, 0.0, 0.0, 20.0], valid: true };
+    let level = |time: f64| Motion { time, ..Motion::ORIGIN };
+    following.hear(roll);
+    following.answer(&level(at(0))).unwrap();
+    for n in 1..=4 {
+        following.answer(&level(at(n))).unwrap();
+    }
+    for back in [0.5, 0.999] {
+        assert_eq!(following.answer(&level(at(4) - back)), Ok(None), "{back} s back");
+    }
+    assert_eq!(following.answer(&level(at(5))).unwrap().expect("it answers").torque, [4.0 / 16.0, 0.0, 0.0]);
+    for n in 0..=4 {
+        assert_eq!(following.answer(&level(at(5) - 1.0 + f64::from(n) / 16.0)), Ok(None));
+    }
+    following.hear(roll);
+    let again = following.answer(&level(at(5) - 1.0 + 5.0 / 16.0)).unwrap().expect("it answers");
+    assert_eq!(again.torque, [0.0; 3]);
+}
+
+#[test]
 fn a_cascade_sends_nothing_before_its_first_command_nor_after_time_goes_back() {
     let mut following = Following::new(cascade(), 0.5);
     for n in 0..=10 {
