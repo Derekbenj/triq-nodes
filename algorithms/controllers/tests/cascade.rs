@@ -684,6 +684,27 @@ fn the_defaults_are_for_the_reference_vehicle() {
 }
 
 #[test]
+fn by_default_no_torque_about_down_is_asked_that_the_reference_quads_rotors_make_only_by_raising_their_thrust() {
+    // A quad's rotors turn it about down by their reaction alone, κ = k_Q/k_T of torque per newton
+    // of thrust (triq-models' reference multirotor): at most κ·T without raising the thrust T they
+    // make. The least thrust the cascade sends is the weight times 0.4 over the 0.65 that hovers,
+    // 21.13 N, where κ·T is 0.395 N m. So 0.39 N m about down, and the two loops that make torque
+    // about down, from yaw and from the yaw rate, are held to it as well; about the front and the
+    // right, 10 N m as before.
+    let defaults = CascadeSettings::default();
+    assert_eq!(defaults.max_torque, [10.0, 10.0, 0.39]);
+    let kappa = 1.0676952664346183e-6 / 5.707498068750692e-5;
+    let least = kappa * 3.5 * 9.81 * 0.4 / 0.65;
+    assert!(defaults.max_torque[2] < least && least < 0.4, "{least}");
+    for gains in [defaults.attitude[2], defaults.rates[2]] {
+        assert_eq!((gains.min, gains.max), (Some(-0.39), Some(0.39)));
+    }
+    for gains in [defaults.attitude[0], defaults.attitude[1], defaults.rates[0], defaults.rates[1]] {
+        assert_eq!((gains.min, gains.max), (Some(-10.0), Some(10.0)));
+    }
+}
+
+#[test]
 fn settings_that_make_no_controller_are_refused_with_a_reason() {
     let fine = CascadeSettings::default;
     let mut bad = vec![

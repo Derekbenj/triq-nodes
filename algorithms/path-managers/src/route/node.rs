@@ -3,9 +3,10 @@
 //!
 //! It runs when either input has something. It takes the newest mission, then answers every
 //! estimate waiting, in order, each with a trajectory and a navigation of the estimate's time,
-//! while it has something to send. A mission it cannot fly, or an estimate whose time is not a
-//! number, is reported as the node's error and changes nothing; so is the reason it holds where
-//! it is, while the way on cannot be made.
+//! from its first mission on, landed too. A mission it cannot fly, or an estimate whose time is not
+//! a number, is reported as the node's error and changes nothing; so is the reason it holds where
+//! it is, while the way on cannot be made, and a waypoint of the mission it flies that later
+//! settings put lower than its least height, which it flies at that height.
 use super::{Route, RouteSettings};
 use triq::prelude::*;
 use triq_message_types::{Mission, Motion, Navigation, Trajectory, Waypoint};
@@ -49,6 +50,9 @@ impl Node for ManagerNode {
                 Ok(None) => {}
                 Err(problem) => refused = Some(problem),
             }
+        }
+        if let Some(low) = self.route.low() {
+            refused = Some(format!("of the mission it flies, {low}; it flies it at min_height"));
         }
         if let Some(error) = self.route.stuck() {
             refused = Some(format!("it holds where it is, as the way on cannot be made, until told to fly: {error}"));

@@ -34,8 +34,10 @@ fn waypoint(position: [f64; 3], yaw: f64, hold_seconds: f64, hold_forever: bool)
 }
 
 /// Each sample sent follows the one before it within what the limits allow in the time between.
+/// A landed one, at rest where the vehicle landed, is not one to follow, and is passed over.
 fn continuous(log: &[(f64, Trajectory)]) {
-    for pair in log.windows(2) {
+    let followed: Vec<(f64, Trajectory)> = log.iter().copied().filter(|(_, trajectory)| !trajectory.landed).collect();
+    for pair in followed.windows(2) {
         let ((before, one), (after, other)) = (pair[0], pair[1]);
         let dt = after - before;
         let moved = apart(one.position, other.position);
@@ -100,7 +102,7 @@ fn nothing_it_sends_jumps_whatever_it_is_told_and_whenever() {
                 // At rest: at the waypoint that holds until told, at the last, and on the ground.
                 6 if now == Some((phases::HOLDING, 1)) && time - since >= 0.5 => Some(Told::To(Action::GoOn)),
                 7 if now == Some((phases::HOLDING, 2)) && time - since >= 0.5 => Some(Told::To(Action::Land)),
-                8 if now.is_none() && time - since >= 0.5 => Some(Told::To(Action::Fly)),
+                8 if now == Some((phases::LANDED, -1)) && time - since >= 0.5 => Some(Told::To(Action::Fly)),
                 9 if now == Some((phases::HOLDING, 2)) => break,
                 _ => None,
             };

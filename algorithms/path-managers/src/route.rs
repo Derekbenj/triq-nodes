@@ -13,6 +13,11 @@
 //!
 //! What it is told is its [`Action`]. A change of action, or a new mission, brakes from the last
 //! trajectory it sent, at that trajectory's time.
+//!
+//! The ground is not a place to hold: it holds and flies no lower than `min_height` above the
+//! ground. A mission with a waypoint lower is refused when it is heard; whatever a leg or a stay
+//! is planned for lower, as under settings that came after the mission, is planned at that
+//! height, and so a hold or a return from lower climbs there first. Landing is the one way down.
 mod node;
 
 pub use node::{ManagerNode, ManagerPorts};
@@ -47,7 +52,7 @@ pub enum Action {
     GoOn,
     /// Return above where it started, at the height it is at, and hold there.
     Return,
-    /// Land where it is, and then send nothing.
+    /// Land where it is, and then say it has landed, until told to fly.
     Land,
 }
 
@@ -85,6 +90,8 @@ pub struct RouteSettings {
     /// than this, in metres per second, for `settle_seconds`.
     pub settle_speed: f64,
     pub settle_seconds: f64,
+    /// Metres above the ground: the lowest it holds or flies at. Only a landing goes lower.
+    pub min_height: f64,
 }
 
 impl Default for RouteSettings {
@@ -104,6 +111,11 @@ impl Default for RouteSettings {
             landing_depth: 0.5,
             settle_speed: 0.1,
             settle_seconds: 1.0,
+            // Chosen here, as neither reference has one, for clearance: the reference quad's centre
+            // rests 0.1 m up, so half a metre is 0.4 m clear of resting, four times the tenth of a
+            // metre of noise an estimate of height has. The ground's effect on its rotors there is
+            // under 1% of their thrust, as it would be lower too.
+            min_height: 0.5,
         }
     }
 }
@@ -121,9 +133,14 @@ impl RouteSettings {
             ("takeoff_speed", self.takeoff_speed),
             ("landing_speed", self.landing_speed),
             ("settle_speed", self.settle_speed),
+            ("min_height", self.min_height),
         ];
         if let Some((name, value)) = more.into_iter().find(|(_, value)| !(value.is_finite() && *value > 0.0)) {
             return Err(format!("{name} is {value}: it must be a number more than zero"));
+        }
+        if self.takeoff_height < self.min_height {
+            let (takeoff, least) = (self.takeoff_height, self.min_height);
+            return Err(format!("takeoff_height is {takeoff} m: it must be no lower than min_height, {least} m"));
         }
         let some = [
             ("takeoff_hold_seconds", self.takeoff_hold_seconds),
@@ -153,6 +170,8 @@ pub enum Refusal {
     /// It repeats, and would go round in no time: its waypoints are all one place, facing one
     /// way, with no holds.
     NoTime,
+    /// A waypoint is `height` metres above the ground, lower than `min_height`, `least`.
+    Low { waypoint: usize, height: f64, least: f64 },
 }
 
 impl std::fmt::Display for Refusal {
@@ -170,6 +189,11 @@ impl std::fmt::Display for Refusal {
             Refusal::NoTime => f.write_str(
                 "it repeats, and goes round in no time: its waypoints are all one place, facing one way, with no holds",
             ),
+            Refusal::Low { waypoint, height, least } => write!(
+                f,
+                "waypoint {waypoint} is {height} m above the ground, lower than min_height, {least} m, which it holds \
+                 and flies no lower than: to come down, land, with the action \"land\""
+            ),
         }
     }
 }
@@ -186,10 +210,10 @@ pub struct Route {
     waypoint: usize,
     /// Where it began to send from: where it returns to.
     home: Pose,
-    /// What it is doing; none while it is silent.
+    /// What it is doing; none while it is silent, or landed.
     doing: Option<Doing>,
-    /// What it sent last. While it is silent after landing it is kept, so that its yaw goes on
-    /// from there when it sets off again.
+    /// What it sent last. Once it has landed, it is what it says for every estimate, until it sets
+    /// off again, and its yaw goes on from there.
     sent: Option<Trajectory>,
     /// The time of the last estimate it took.
     last: Option<f64>,
@@ -247,10 +271,12 @@ enum Step {
     Staying { at: Pose, since: f64 },
 }
 
-/// What follows a step that ends: a stay where its leg ended, or a waypoint, from a stay.
+/// What follows a step that ends: a stay where its leg ended, a waypoint, from a stay, or the way
+/// home from where a return from low climbed to.
 enum Next {
     Stay(Pose),
     Waypoint { number: usize, from: Pose },
+    Home { from: Pose },
 }
 
 /// How an estimate's time stands to the last's.
@@ -280,11 +306,13 @@ impl Route {
         }
     }
 
-    /// New settings, checked, which replace all of the old: if refused, nothing changes. Then
-    /// what it is told is done, from the last trajectory sent and at its time. `hold`, `return`
-    /// and `land` are done when the action changes to them. `fly` and `go_on` set off for the
-    /// mission from a hold, a return or a landing, and from a hold where the way on could not be
-    /// made, where they try again. `go_on` also goes on now from a stay of the mission, every
+    /// New settings, checked as settings, alone, which replace all of the old: if refused, nothing
+    /// changes. Then what it is told is done, from the last trajectory sent and at its time, and
+    /// what is planned lower than their `min_height`, but for a landing, is planned again at that
+    /// height: a stay there climbs. `hold`,
+    /// `return` and `land` are done when the action changes to them. `fly` and `go_on` set off for
+    /// the mission from a hold, a return or a landing, and from a hold where the way on could not
+    /// be made, where they try again. `go_on` also goes on now from a stay of the mission, every
     /// time settings arrive that say it, even when it was the action before. A new profile or new
     /// limits apply to what is planned after them; the leg being flown goes on as it was.
     pub fn set(&mut self, settings: RouteSettings) -> Result<(), String> {
@@ -292,20 +320,34 @@ impl Route {
         let was = self.settings.action;
         let mut next = self.clone();
         next.settings = settings;
-        next.act(was).map_err(|error| format!("{:?} cannot be done from where it is: {error}", settings.action))?;
+        let cannot = |error: Error| format!("{:?} cannot be done from where it is: {error}", settings.action);
+        next.act(was).map_err(cannot)?;
+        next.lift().map_err(cannot)?;
         *self = next;
         Ok(())
     }
 
-    /// A mission heard. One that cannot be flown is refused and changes nothing: each leg from
-    /// one waypoint to the next, and round to the first if it repeats, is tried as it would be
-    /// flown now. One with the revision, the waypoints and the repeat it already has is that
-    /// mission again, and changes nothing either. A new one is flown from its first waypoint: at
-    /// once, braking from the last trajectory sent, while it is told to fly; once it has taken
-    /// off, while it is taking off or holding at the height it took off to; and when it is told to
-    /// fly, while it holds, returns, lands or is silent.
+    /// The first waypoint of the mission it is told to fly that is lower than `min_height` above
+    /// the ground, as settings that came after the mission may make one; it flies it at that
+    /// height. None while it is told to hold, return or land.
+    pub fn low(&self) -> Option<Refusal> {
+        if !self.settings.action.flies() {
+            return None;
+        }
+        high_enough(&self.mission.waypoints, &self.settings).err()
+    }
+
+    /// A mission heard. One that cannot be flown is refused and changes nothing: a waypoint lower
+    /// than `min_height` is refused, and each leg from one waypoint to the next, and round to the
+    /// first if it repeats, is tried as it would be flown now. One with the revision, the
+    /// waypoints and the repeat it already has is that mission again, and changes nothing either.
+    /// A new one is flown from its first waypoint: at once, braking from the last trajectory sent,
+    /// while it is told to fly; once it has taken off, while it is taking off or holding at the
+    /// height it took off to; and when it is told to fly, while it holds, returns, lands or is
+    /// silent.
     pub fn hear(&mut self, waypoints: &[Waypoint], mission: Mission) -> Result<(), Refusal> {
         check(waypoints)?;
+        high_enough(waypoints, &self.settings)?;
         let heard = Heard { waypoints: waypoints.to_vec(), repeat: mission.repeat, revision: Some(mission.revision) };
         if heard == self.mission {
             return Ok(());
@@ -324,11 +366,13 @@ impl Route {
     }
 
     /// What to send for an estimate: where the vehicle should be and what the route is doing, both
-    /// at the estimate's time; nothing while it is silent. An estimate whose time, position,
-    /// velocity or attitude is not a number is refused. One of the time of the last, or less than
-    /// a second before it, is passed over: nothing is sent for it, and nothing changes. One a
-    /// second or more before it is of another world, which started again: the route starts again,
-    /// silent and with no mission.
+    /// at the estimate's time; nothing before it has flown a mission. Once it has landed it says so,
+    /// with `LANDED` and a trajectory that says it has `landed`, at rest where it landed, for every
+    /// estimate until it is told to fly again; no other trajectory says so. An estimate whose time,
+    /// position, velocity or attitude is not a number is refused. One of the time of the last, or
+    /// less than a second before it, is passed over: nothing is sent for it, and nothing changes.
+    /// One a second or more before it is of another world, which started again: the route starts
+    /// again, silent and with no mission.
     pub fn step(&mut self, estimate: &Motion) -> Result<Option<(Trajectory, Navigation)>, String> {
         check_estimate(estimate)?;
         let time = estimate.time;
@@ -339,18 +383,28 @@ impl Route {
         }
         self.last = Some(time);
         if self.doing.is_none() && !self.wake(estimate)? {
-            return Ok(None);
+            return Ok(self.landed(time));
         }
         self.catch_up(time);
         let Some(doing) = &self.doing else { return Ok(None) };
-        let trajectory = Trajectory { time, ..doing.sample(time).map_err(|error| error.to_string())? };
+        let mut trajectory = Trajectory { time, ..doing.sample(time).map_err(|error| error.to_string())? };
         let mut navigation = Navigation { time, phase: doing.phase(), waypoint: doing.waypoint(self.waypoint) };
         if self.has_landed(estimate, &trajectory) {
+            // At rest where it landed: it says so from now on, and whoever follows it lets go.
+            let Trajectory { position, yaw, .. } = trajectory;
+            trajectory = Trajectory { time, position, yaw, landed: true, ..Trajectory::default() };
             navigation.phase = phases::LANDED;
             (self.doing, self.settled) = (None, None);
         }
         self.sent = Some(trajectory);
         Ok(Some((trajectory, navigation)))
+    }
+
+    /// What it says for an estimate of `time` once it has landed, and has not set off again: that
+    /// it has landed, at rest where it did. Nothing before it has flown.
+    fn landed(&self, time: f64) -> Option<(Trajectory, Navigation)> {
+        let landed = self.sent.filter(|sent| sent.landed)?;
+        Some((Trajectory { time, ..landed }, Navigation { time, phase: phases::LANDED, waypoint: -1 }))
     }
 
     /// Why it holds where it is, if it does because the way on could not be made. Told to fly, it
@@ -466,11 +520,34 @@ impl Route {
         Ok(())
     }
 
-    /// Where a leg to `goal` from `start` ends, and the limits it keeps.
+    /// Plans again at `min_height` what is planned lower: where the leg being flown ends, or the
+    /// stay, unless it is a landing's. The settings are those of the moment.
+    fn lift(&mut self) -> Result<(), Error> {
+        let (Some(doing), Some(from)) = (&self.doing, self.sent) else { return Ok(()) };
+        let planned = match &doing.step {
+            Step::Going { leg, .. } => leg.finish(),
+            Step::Staying { at, .. } => *at,
+        };
+        let goal = doing.goal;
+        if goal == Goal::Ground || planned.position[2] <= self.least() {
+            return Ok(());
+        }
+        self.head_for(goal, &from, from.time)
+    }
+
+    /// The down of `min_height` above the ground: it holds and flies no lower.
+    fn least(&self) -> f64 {
+        self.settings.ground - self.settings.min_height
+    }
+
+    /// Where a leg to `goal` from `start` ends, and the limits it keeps. Nothing but a landing ends
+    /// lower than `min_height`: from lower, a hold climbs there straight up, as a takeoff does, and
+    /// so does a return, before it goes home at that height.
     fn target(&self, goal: Goal, start: Pose) -> (Pose, Limits) {
         let RouteSettings { limits, ground, .. } = self.settings;
         let [north, east, down] = start.position;
         let slower = |speed: f64| Limits { max_speed: limits.max_speed.min(speed), ..limits };
+        let climbed = Pose { position: [north, east, down.min(self.least())], ..start };
         match goal {
             Goal::Takeoff => {
                 let height = ground - self.settings.takeoff_height;
@@ -481,7 +558,8 @@ impl Route {
                 Some(waypoint) => self.toward(waypoint),
                 None => (start, limits),
             },
-            Goal::Here | Goal::Stuck(_) => (start, limits),
+            Goal::Here | Goal::Stuck(_) => (climbed, slower(self.settings.takeoff_speed)),
+            Goal::Home if down > self.least() => (climbed, slower(self.settings.takeoff_speed)),
             Goal::Home => {
                 let [north, east, _] = self.home.position;
                 (Pose { position: [north, east, down], yaw: self.home.yaw }, limits)
@@ -493,10 +571,12 @@ impl Route {
         }
     }
 
-    /// Where a leg to `waypoint` ends, and the limits it keeps: no faster than its speed.
+    /// Where a leg to `waypoint` ends, and the limits it keeps: no faster than its speed, and no
+    /// lower than `min_height`, which a mission heard is not, but may be under later settings.
     fn toward(&self, waypoint: &Waypoint) -> (Pose, Limits) {
         let limits = Limits { max_speed: self.settings.limits.max_speed.min(waypoint.speed), ..self.settings.limits };
-        (Pose { position: waypoint.position, yaw: waypoint.yaw }, limits)
+        let [north, east, down] = waypoint.position;
+        (Pose { position: [north, east, down.min(self.least())], yaw: waypoint.yaw }, limits)
     }
 
     /// Why `heard` cannot be flown as the route would fly it now, if it cannot: a leg from one
@@ -533,15 +613,27 @@ impl Route {
                 }
                 Next::Waypoint { number, from } => {
                     self.waypoint = number;
-                    if let Err(error) = self.head_for(Goal::Waypoint, &from.at_rest(), end) {
-                        if let Some(doing) = &mut self.doing {
-                            doing.goal = Goal::Stuck(error);
-                        }
+                    if !self.hand_over(Goal::Waypoint, from, end) {
+                        return;
+                    }
+                }
+                Next::Home { from } => {
+                    if !self.hand_over(Goal::Home, from, end) {
                         return;
                     }
                 }
             }
         }
+    }
+
+    /// Heads from `from`, at rest, for `goal`, from `end`: whether it could. If it cannot, it holds
+    /// where it is, stuck.
+    fn hand_over(&mut self, goal: Goal, from: Pose, end: f64) -> bool {
+        let Err(error) = self.head_for(goal, &from.at_rest(), end) else { return true };
+        if let Some(doing) = &mut self.doing {
+            doing.goal = Goal::Stuck(error);
+        }
+        false
     }
 
     /// When the step it is on ends, and what follows it; none for a stay that lasts until it is
@@ -551,7 +643,10 @@ impl Route {
         let doing = self.doing.as_ref()?;
         match &doing.step {
             Step::Going { brake, leg, began, .. } => {
-                Some((began + brake.duration() + leg.duration(), Next::Stay(leg.finish())))
+                let (end, at) = (began + brake.duration() + leg.duration(), leg.finish());
+                // A return from low has climbed, and goes home now.
+                let climbed = doing.goal == Goal::Home && at.position[..2] != self.home.position[..2];
+                Some((end, if climbed { Next::Home { from: at } } else { Next::Stay(at) }))
             }
             Step::Staying { at, since } => {
                 let (hold, number) = match doing.goal {
@@ -577,12 +672,18 @@ impl Route {
     }
 
     /// Whether it has landed: landing, with its reference, `trajectory`, on or below the ground,
-    /// and the vehicle slower than `settle_speed` for `settle_seconds` since it was first so.
+    /// and the vehicle no higher than `landing_depth` above it and slower than `settle_speed`, for
+    /// `settle_seconds` since it was first so.
     fn has_landed(&mut self, estimate: &Motion, trajectory: &Trajectory) -> bool {
+        let RouteSettings { ground, landing_depth, settle_speed, .. } = self.settings;
         let landing = self.doing.as_ref().is_some_and(|doing| doing.goal == Goal::Ground);
-        let down = trajectory.position[2] >= self.settings.ground;
-        let slow = DVec3::from(estimate.velocity).length() < self.settings.settle_speed;
-        if !(landing && down && slow) {
+        let down = trajectory.position[2] >= ground;
+        let slow = DVec3::from(estimate.velocity).length() < settle_speed;
+        // A vehicle hovering, as one whose follower has failed does, is as slow: one higher than
+        // the landing's depth has not landed. An estimate that reads up to that much high, as up
+        // to that much low, still lands.
+        let low = ground - estimate.position[2] <= landing_depth;
+        if !(landing && down && slow && low) {
             self.settled = None;
             return false;
         }
@@ -640,6 +741,19 @@ fn check(waypoints: &[Waypoint]) -> Result<(), Refusal> {
         }
         if waypoint.hold_seconds < 0.0 {
             return Err(Refusal::Hold { waypoint: number, seconds: waypoint.hold_seconds });
+        }
+    }
+    Ok(())
+}
+
+/// Why a mission cannot be flown under `settings`, if a waypoint of it is lower than their
+/// `min_height` above their ground: the first that is.
+fn high_enough(waypoints: &[Waypoint], settings: &RouteSettings) -> Result<(), Refusal> {
+    let least = settings.min_height;
+    for (number, waypoint) in waypoints.iter().enumerate() {
+        let height = settings.ground - waypoint.position[2];
+        if height < least {
+            return Err(Refusal::Low { waypoint: number, height, least });
         }
     }
     Ok(())

@@ -190,6 +190,41 @@ fn its_action_is_a_setting_and_is_done_from_what_it_last_sent() -> triq::Result 
 }
 
 #[test]
+fn once_it_has_landed_it_says_so_for_every_estimate() -> triq::Result {
+    // Told to land as it takes off, from the ground, its reference comes down onto it at once; the
+    // vehicle is still, so a second later it has landed. What it sends with LANDED, and only that,
+    // says so, and it goes on saying so for every estimate.
+    let (rt, vehicle, listener) = started("manager-landed", Value::Null)?;
+    vehicle.mission.send_slice_with(&mission(), Mission { revision: 0, repeat: false })?;
+    wait_until_taken(&rt, "mission", 1);
+    vehicle.estimate.send(at(0))?;
+    assert_eq!(next(&listener)?.1.phase, phases::TAKING_OFF);
+    rt.set_params("manager", json!({ "action": "land" }))?;
+    // Fewer than the 32 an input keeps waiting: none is lost.
+    for n in 1..=24 {
+        vehicle.estimate.send(at(n))?;
+    }
+    let mut landed = None;
+    while landed.is_none() {
+        let (trajectory, navigation) = next(&listener)?;
+        assert_eq!(trajectory.landed, navigation.phase == phases::LANDED, "{navigation:?}");
+        landed = trajectory.landed.then_some(navigation.time);
+    }
+    let landed = landed.expect("it landed");
+    loop {
+        let (trajectory, navigation) = next(&listener)?;
+        assert!(trajectory.landed && navigation.phase == phases::LANDED, "after {landed} s: {navigation:?}");
+        if navigation.time == at(24).time {
+            break;
+        }
+    }
+    vehicle.estimate.send(at(25))?;
+    let (trajectory, navigation) = next(&listener)?;
+    assert_eq!((trajectory.time, trajectory.landed, navigation.phase), (at(25).time, true, phases::LANDED));
+    Ok(())
+}
+
+#[test]
 fn misspelt_or_bad_settings_make_no_node() -> triq::Result {
     let rt = Runtime::builder(&format!("manager-settings{}", std::process::id())).start()?;
     triq_algorithm_path_managers::offer(&rt)?;

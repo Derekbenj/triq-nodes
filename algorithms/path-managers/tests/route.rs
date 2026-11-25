@@ -336,8 +336,9 @@ fn a_waypoint_that_holds_for_ever_holds_until_told_to_go_on_each_time() {
 fn landing_comes_down_below_the_ground_and_has_landed_once_the_vehicle_has_stopped() {
     // Held 2 m up, told to land at 1 s, it aims 0.5 m below the ground: 2.5 m down in 4.6875 s,
     // halfway at 3.34375 s. It reaches the ground at 0.8 of the way, between 4.125 s and 4.1875 s,
-    // where s = 0.790 and 0.809. The vehicle is still from the start, so it has landed a second
-    // after that, at 5.1875 s, whatever its height: landing is not decided by a height.
+    // where s = 0.790 and 0.809. The vehicle is still from the start, 0.4 m up, no higher than the
+    // landing's depth, so it has landed a second after that, at 5.1875 s. Then it says so, at rest
+    // where it landed, for every estimate, until it is told to fly.
     let landing = || {
         let mut route = route();
         route.hear(&[waypoint([0.0, 0.0, -2.0], 1.0, 0.0)], mission(0)).unwrap();
@@ -347,22 +348,27 @@ fn landing_comes_down_below_the_ground_and_has_landed_once_the_vehicle_has_stopp
         route
     };
     let mut route = landing();
-    let (halfway, navigation) = sent(&mut route, 3.34375, [0.0, 0.0, -1.0]);
+    let (halfway, navigation) = sent(&mut route, 3.34375, [0.0, 0.0, -0.4]);
     close(halfway.position, [0.0, 0.0, -0.75]);
     assert_eq!(navigation, Navigation { time: 3.34375, phase: phases::LANDING, waypoint: -1 });
     for n in 54..83 {
         let time = f64::from(n) / 16.0;
-        assert_eq!(sent(&mut route, time, [0.0, 0.0, -1.0]).1.phase, phases::LANDING, "at {time}");
+        assert_eq!(sent(&mut route, time, [0.0, 0.0, -0.4]).1.phase, phases::LANDING, "at {time}");
     }
-    let (down, landed) = sent(&mut route, 5.1875, [0.0, 0.0, -1.0]);
+    let (down, landed) = sent(&mut route, 5.1875, [0.0, 0.0, -0.4]);
     assert_eq!(landed, Navigation { time: 5.1875, phase: phases::LANDED, waypoint: -1 });
     assert!(down.position[2] > 0.0 && down.position[2] < 0.5, "{down:?}");
+    let at_rest =
+        Trajectory { time: 5.1875, position: down.position, yaw: down.yaw, landed: true, ..Trajectory::default() };
+    assert_eq!(down, at_rest);
     for time in [5.25, 6.0, 100.0] {
-        assert_eq!(route.step(&still(time, [0.0, 0.0, -1.0])), Ok(None));
+        let said = route.step(&still(time, [0.0, 0.0, -0.4])).unwrap();
+        let landed = Navigation { time, phase: phases::LANDED, waypoint: -1 };
+        assert_eq!(said, Some((Trajectory { time, ..at_rest }, landed)), "at {time}");
     }
     // The same mission again changes nothing.
     route.hear(&[waypoint([0.0, 0.0, -2.0], 1.0, 0.0)], mission(0)).unwrap();
-    assert_eq!(route.step(&still(101.0, [0.0, 0.0, -1.0])), Ok(None));
+    assert_eq!(sent(&mut route, 101.0, [0.0, 0.0, -0.4]).1.phase, phases::LANDED);
 
     // A vehicle that goes on moving faster than 0.1 m/s, here 0.2 m/s, has not landed, however
     // long after its reference reached the ground; once it stops, a second later it has.
@@ -375,6 +381,40 @@ fn landing_comes_down_below_the_ground_and_has_landed_once_the_vehicle_has_stopp
     assert_eq!(sent(&mut moving, 8.0625, GROUND).1.phase, phases::LANDING);
     assert_eq!(sent(&mut moving, 9.0, GROUND).1.phase, phases::LANDING);
     assert_eq!(sent(&mut moving, 9.0625, GROUND).1.phase, phases::LANDED);
+}
+
+#[test]
+fn while_it_is_landed_it_says_so_for_every_estimate_until_it_is_told_to_fly() {
+    // Taken off, flown to a waypoint, told to land there, landed, told to fly again and taken off,
+    // and landed again: an estimate every sixteenth of a second, of a vehicle on the ground. Every
+    // estimate is answered. What is sent with LANDED, and only that, says it has landed, at rest
+    // where it landed, from when it has landed until it is told to fly again at 20 s.
+    let mut route = route();
+    route.hear(&[waypoint([2.0, 0.0, -2.0], 1.0, 0.0)], mission(0)).unwrap();
+    let mut said = Vec::new();
+    for n in 0..800 {
+        let time = f64::from(n) / 16.0;
+        if n == 160 || n == 480 {
+            route.set(RouteSettings { action: Action::Land, ..settings() }).unwrap();
+        }
+        if n == 320 {
+            route.set(settings()).unwrap();
+        }
+        if let Some((trajectory, navigation)) = route.step(&still(time, GROUND)).unwrap() {
+            assert_eq!(trajectory.landed, navigation.phase == phases::LANDED, "at {time} s: {navigation:?}");
+            said.push((time, trajectory.landed));
+        }
+    }
+    assert_eq!(said.len(), 800);
+    // Two spans of landed, each to the end of its landing: to 20 s, and to the end.
+    let spans: Vec<(f64, f64)> = said
+        .chunk_by(|one, other| one.1 == other.1)
+        .filter(|span| span[0].1)
+        .map(|span| (span[0].0, span[span.len() - 1].0))
+        .collect();
+    assert_eq!(spans.len(), 2, "{spans:?}");
+    assert_eq!((spans[0].1, spans[1].1), (19.9375, 49.9375), "{spans:?}");
+    assert!(spans[0].0 > 10.0 && spans[1].0 > 30.0, "{spans:?}");
 }
 
 #[test]
@@ -694,6 +734,7 @@ fn its_settings_read_as_json_with_any_of_them_and_refuse_what_they_do_not_know()
             landing_depth: 0.5,
             settle_speed: 0.1,
             settle_seconds: 1.0,
+            min_height: 0.5,
         }
     );
     assert_eq!(read("{}").unwrap(), defaults);

@@ -22,8 +22,8 @@ mod node;
 pub use node::{FollowerNode, FollowerPorts};
 
 use crate::cascade::nearest;
-use crate::position::{self, Body, Position, against_drag, check_trajectory};
-use crate::{Pid, PidGains};
+use crate::position::{self, Body, Position, against_drag, at_rest, check_trajectory};
+use crate::{Follows, Pid, PidGains};
 use glam::{DMat3, DQuat, DVec3};
 use serde::{Deserialize, Serialize};
 use triq_message_types::{ControlCommand, Motion, Trajectory, modes};
@@ -180,5 +180,29 @@ impl Follower {
         }
         *self = next;
         Ok(ControlCommand { time: motion.time, mode: modes::ATTITUDE_YAW_RATE_THRUST, values, valid: true })
+    }
+}
+
+/// While it is told it has landed, it tells the cascade there is nothing to hold. When its
+/// trajectories stop coming with no goodbye, it holds the last one's place and yaw, at rest.
+impl Follows for Follower {
+    type Told = Trajectory;
+    type Answer = ControlCommand;
+    const HOLDS: &'static str = "the place and yaw it was told last, at rest";
+
+    fn start_again(&mut self) {
+        self.reset();
+    }
+
+    fn follow(&mut self, motion: &Motion, trajectory: &Trajectory, dt: f64) -> Result<ControlCommand, String> {
+        self.step(motion, trajectory, dt)
+    }
+
+    fn hold(&self, _motion: &Motion, last: &Trajectory) -> Trajectory {
+        at_rest(last)
+    }
+
+    fn farewell(time: f64) -> Option<ControlCommand> {
+        Some(ControlCommand { time, valid: false, ..ControlCommand::default() })
     }
 }

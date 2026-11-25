@@ -183,13 +183,19 @@ fn stays(flight: Flight, from: f64, until: f64) -> [f64; 3] {
     here.position
 }
 
-/// It lands, on or below the ground, says so once, and then sends nothing.
+/// It lands, on or below the ground, and from then on says so, in its navigation and its
+/// trajectory, at rest where it landed, for every estimate.
 fn lands(flight: Flight, until: f64) {
     let flight = flight.run_to(until);
     let landed = flight.log.iter().position(|sent| sent.is_some_and(|(_, n)| n.phase == phases::LANDED));
     let landed = landed.expect("it landed");
-    assert!(flight.log[landed].unwrap().0.position[2] >= 0.0);
-    assert!(flight.log[landed + 1..].iter().all(Option::is_none));
+    let (down, _) = flight.log[landed].unwrap();
+    assert!(down.position[2] >= 0.0 && down.landed && down.velocity == [0.0; 3], "{down:?}");
+    assert!(flight.log[..landed].iter().flatten().all(|(trajectory, _)| !trajectory.landed));
+    for sent in &flight.log[landed..] {
+        let (trajectory, navigation) = sent.expect("it says it has landed");
+        assert_eq!((navigation.phase, trajectory.landed, trajectory.position), (phases::LANDED, true, down.position));
+    }
 }
 
 #[test]
@@ -378,10 +384,11 @@ fn while_landing() {
 
 #[test]
 fn once_landed() {
-    assert_eq!(landed().now(), None);
+    assert_eq!(landed().now(), Some((phases::LANDED, -1)));
     for action in [Action::Land, Action::Hold, Action::Return] {
         let told = landed().tell(action).run_to(30.0);
-        assert!(told.log[landed().log.len()..].iter().all(Option::is_none), "{action:?}");
+        let said = &told.log[landed().log.len()..];
+        assert!(said.iter().all(|sent| sent.is_some_and(|(t, n)| t.landed && n.phase == phases::LANDED)), "{action:?}");
     }
     // Told to fly, it takes off from where it landed, near 0.5 m below the ground, and then flies
     // on to its waypoint: 2.5 m up in 4.69 s from 14.0625 s, and a second held.
