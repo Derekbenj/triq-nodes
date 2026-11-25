@@ -388,7 +388,7 @@ height's error forced to each end of ±M (`tests/flights.rs`):
 | --- | --- | --- | --- | --- |
 | how fast it touches down | 0.62 m/s: the leg's 0.4 m/s at most, and three deviations of how fast the truth moves up and down as it holds its wandering estimate, 0.075 m/s measured in a hold | 0.13 m/s | 0.14 m/s | 0.28 to 0.54 m/s |
 | on the ground with its rotors turning, before `LANDED` | from a second to half its leg and a second, 56.4 s | 41.9 s | 1.0 s | 1.0 to 33.1 s |
-| what it asks of its rotors there | less than its weight, 34.3 N | 22.3 N on the whole, and no less than the cascade's least, 21.13 N | 30.3 N on the whole | 21.1 to 31.4 N |
+| what it asks of its rotors there | less than its weight, 34.3 N | 23.2 N on the whole, and no less than the cascade's least, 21.13 N | 30.5 N on the whole | 21.1 to 31.4 N |
 | `LANDED` | only with the body still on the ground | so | so | so |
 | the follower letting go | within a second of `LANDED` | at `LANDED` | 0.65 s after | at `LANDED`, or within a step |
 
