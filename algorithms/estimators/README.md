@@ -114,21 +114,49 @@ things considered as `Considered` says, as the accelerometer's bias is a third).
 it by hand: a gap of 0.2 s held level and still, one read exactly half way, and one whose velocity
 is taken for the truth half way.
 
+`jerk` and `angular_acceleration` are deviations, not the most a vehicle may do: what the hold
+misses is the change the vehicle happens to make in the gap, and the filter counts it as a draw of
+that deviation. Measured along the body, as the IMU feels them, by differences a millisecond apart
+over a minute, the flights these tests fly change them by, in the mean square on their largest axis:
+
+| Flight | jerk, m/s³ | angular acceleration, rad/s² |
+| --- | --- | --- |
+| hovering, cruising, turning steadily, climbing at a steady acceleration | 0 | 0 |
+| swaying | 1.7 | 0.17 |
+| manoeuvring | 2.0 | 0.19 |
+| tossing, at up to 1.4 rad/s | 5.9, at any moment at most 12.3 | 1.28, at most 1.8 |
+
+The defaults are tossing's, 6 m/s³ and 1.3 rad/s²: no flight here changes more, as a deviation, on
+any axis. Taken as deviations, the reference legs' most, a jerk of 20 m/s³ and their snap over g,
+10 rad/s², claimed a hover's attitude after 0.2 s at 0.2 rad where it was a few milliradians off.
+
 On white sensors as the settings say, sixteen runs, the IMU's readings lost after the one of 5 s
-while the others read on, the mean NEES at the reading after the gap (a consistent filter's is
-under 16.44 but one time in a thousand):
+and 0.4125 s more for each run, so that the gaps fall at sixteen moments of the flight, while the
+others read on: the mean NEES at the reading after the gap (a consistent filter's is under 16.44
+but one time in a thousand), and the least of the twelve states' mean shares, each state's error
+squared over its variance:
 
 | Flight | 0.05 s | 0.1975 s | 0.2 s, the longest | 0.2025 s |
 | --- | --- | --- | --- | --- |
-| hovering | 6.3 | 5.3 | 8.2 | starts again |
-| cruising at 5 m/s | 6.3 | 5.1 | 8.1 | starts again |
-| turning at 1 rad/s, banked 27° | 6.7 | 5.3 | 8.5 | starts again |
-| tossing, at up to 1.4 rad/s and 1.8 rad/s² | 7.5 | 6.1 | 9.6 | starts again |
+| hovering | 8.5, 0.34 | 5.2, 0.020 | 5.2, 0.020 | starts again |
+| cruising at 5 m/s | 8.5, 0.35 | 5.4, 0.023 | 5.4, 0.022 | starts again |
+| turning at 1 rad/s, banked 27° | 8.6, 0.40 | 6.1, 0.035 | 6.2, 0.034 | starts again |
+| tossing, at up to 1.4 rad/s and 1.8 rad/s² | 9.0, 0.41 | 9.0, 0.48 | 8.9, 0.54 | starts again |
 
-It is cautious: these flights change their specific force and their rates more slowly than the
-defaults allow. No reading is refused in the gap or after it, and none is taken for the truth; the
-gap of 0.1975 s ends with a fix, the reading after it at 5.2 s. In a steady turn, where holding
-misses nothing, read exactly, the estimate after a gap of 0.2 s is as good as without it.
+Tossing, whose change the defaults are the deviation of, is consistent in each state after the
+longest gap, from 0.54 of the pitch to 1.0 of down. The flights that change nothing are
+claimed less sure than they are, most in the attitude, 0.020 to 0.063 a state after 0.2 s, about
+four to seven times its error: they are counted as able to change as tossing does. The tests hold
+every state's share above 0.01, and tossing's above 0.25. No reading is refused in the gap or
+after it, and none is taken for the truth. In a steady turn, where holding misses nothing, read
+exactly, the estimate after a gap of 0.2 s is as good as without it.
+
+**The longest gap**, 0.2 s, is what the IMU's readings may stop for, a node held up by a busy
+machine or a world that steps unevenly, and the estimator still go on rather than start again and
+find itself anew, a second later at the least. What the hold misses grows as the gap squared and
+the change it does not know: with `longest_gap` raised, tossing after 0.3 s is still consistent,
+9.8, and after 0.5 s it is not, 27, while the flights that change nothing stay at 5.2 to 6.3. So
+0.2 s is two fixes' time and room besides.
 
 ### What it refuses
 
@@ -458,8 +486,8 @@ converted here to the density that gives the same covariance step at 400 Hz.
 | `pressure_readings` | 100 | | `baro_calibration_count` 100 |
 | `gate` | 10 standard deviations | chosen; see below | none |
 | `longest_gap` | 0.2 s | chosen: two fixes' time; what a held reading misses grows as the square of the gap, and past this the estimator starts again sooner than it would put right what the hold missed | |
-| `jerk` | 20 m/s³ | the reference vehicle's legs' `max_jerk`; a body turning at 1 rad/s turns the 9.81 m/s² it feels by 9.81 m/s³, within it | |
-| `angular_acceleration` | 10 rad/s² | the legs' `max_snap`, 100 m/s⁴, over g: a multirotor tilts its thrust with its acceleration | |
+| `jerk` | 6 m/s³ | a deviation: the mean square of the most changeable flight these tests fly, tossing, on its largest axis, 5.9 m/s³ (see The gap) | |
+| `angular_acceleration` | 1.3 rad/s² | the same of tossing's rates, 1.28 rad/s² | |
 | `lost_after` | 5 s | PX4's 5 s to 7 s | |
 | `accelerometer_noise` | 0.01 m/s² per √Hz | `accelerometer_noise_density` | `accel_process_noise` 0.24525 m/s² a reading: 0.0123 per √Hz |
 | `gyroscope_noise` | 0.00113 rad/s per √Hz | `gyroscope_noise_density` | `gyro_process_noise` 0.13 °/s a reading: 1.13e-4 per √Hz |

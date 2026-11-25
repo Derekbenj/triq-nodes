@@ -96,12 +96,15 @@ impl Default for Settings {
             // Two fixes' time. What a held reading misses grows as the square of the gap, and past
             // this it starts again sooner than it would put right what the hold had missed.
             longest_gap: 0.2,
-            // The reference vehicle's legs keep their jerk under 20 m/s³ and their snap under
-            // 100 m/s⁴; a multirotor tilts its thrust with its acceleration, so its tilt turns at
-            // up to the snap over g, 10 rad/s². A body turning at 1 rad/s turns the 9.81 m/s² it
-            // feels by 9.81 m/s³, within the jerk.
-            jerk: 20.0,
-            angular_acceleration: 10.0,
+            // Deviations, not the most: the root mean square of how fast the specific force and the
+            // rates change along the body in the most changeable flight the tests fly, tossing, on
+            // its largest axis, 5.9 m/s³ and 1.28 rad/s² (its most at any moment, 12.3 and 1.8). A
+            // flight that changes less, as a hover, which changes nothing, is claimed less sure after
+            // a gap than it is. The reference legs' most, 20 m/s³ and their snap over g, 10 rad/s²,
+            // taken for deviations, claimed a hover's attitude after 0.2 s at 0.2 rad where it was a
+            // few milliradians off.
+            jerk: 6.0,
+            angular_acceleration: 1.3,
             // PX4 takes a fix for its position after 5 s to 7 s of refusing them.
             lost_after: 5.0,
             accelerometer_noise: 0.01,
