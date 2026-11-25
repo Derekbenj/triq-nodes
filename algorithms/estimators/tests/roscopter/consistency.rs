@@ -144,11 +144,11 @@ fn at_rest_when_the_fixes_stop_the_errors_are_still_what_the_covariance_says() {
     }
 }
 
-/// What sixteen runs measure, each ten minutes of the swaying flight with the default settings,
-/// on sensors made as the sensors crate makes them at its defaults: at each minute, the mean over
-/// the runs of the NEES of the covariance it reports, against the truth; of the filter's own,
-/// against the receiver's and the barometer's own accounts; and of down's error squared over the
-/// variance it reports for down, against the truth.
+/// What sixteen runs measure, each ten minutes of a flight with the default settings, on sensors
+/// made as the sensors crate makes them at its defaults: at each time, the mean over the runs of
+/// the NEES of the covariance it reports, against the truth; of the filter's own, against the
+/// receiver's and the barometer's own accounts; and of down's error squared over the variance it
+/// reports for down, against the truth.
 struct OnTheSensors {
     times: Vec<f64>,
     reported: Vec<f64>,
@@ -156,33 +156,46 @@ struct OnTheSensors {
     down: Vec<f64>,
 }
 
-/// The sensors crate's errors at its defaults, but for the accelerometer's bias, with the IMU read
-/// at 200 Hz. Twelve states have no state for the accelerometer's bias, and it is a limit of this
-/// filter: drawn from ±0.05 m/s², it takes the tilt and, through the field's dip, the yaw away
-/// from the truth by what the filter takes for knowledge; the README has what it does to these
-/// numbers. The IMU's errors are densities, so read at 200 Hz it is the same IMU, and the
-/// estimator's defaults are as right for it; ten minutes of it, unoptimised, take half as long.
+/// The sensors crate's errors at its defaults, every one, with the IMU read at 200 Hz. The IMU's
+/// errors are densities, so read at 200 Hz it is the same IMU, and the estimator's defaults are as
+/// right for it. The accelerometer's bias, drawn from ±0.05 m/s², the filter counts and does not
+/// estimate; its walk, 2e-4 m/s² per √s, it does not count.
 fn this_workspaces_sensors() -> Errors {
-    Errors { accelerometer_bias_range: 0.0, accelerometer_bias_walk: 0.0, ..Errors::sensors_crates(200.0) }
+    Errors::sensors_crates(200.0)
 }
 
-/// The runs are long, and three tests read them: they are flown once.
+/// Flights to fly ten minutes on this workspace's sensors: hovering; cruising at 5 m/s; swaying;
+/// and turning steadily at 5 m/s, at 1 rad/s banked 27° and at 2 rad/s banked 45°, where a tilt
+/// that the accelerometer's bias leaves off, held against the turn, reads as an error of the
+/// gyroscope's bias.
+const ON_THE_SENSORS: [(&str, Flying); 5] = [
+    ("hovering", Flight::still),
+    ("cruising", |start| cruising(start, 5.0)),
+    ("swaying", swaying),
+    ("turning at 1 rad/s", |start| circling(start, 5.0, 1.0)),
+    ("turning at 2 rad/s", |start| circling(start, 5.0, 2.0)),
+];
+
+/// The runs are long, and three tests read them: each flight is flown once, sixteen times, and
+/// read at 10 s and at every minute.
 ///
 /// Each is read half way between two fixes. This workspace's receiver has no white noise, so
 /// a fix is exactly its account of where the vehicle is, and as it is taken the filter, which
 /// allows each fix its centimetre, is surer of north and east than it says: its error then is a
 /// fiftieth of its variance, where between fixes the receiver's wandering makes most of both.
-fn on_this_workspaces_sensors() -> &'static OnTheSensors {
-    static MEASURED: OnceLock<OnTheSensors> = OnceLock::new();
-    MEASURED.get_or_init(|| {
-        let times: Vec<f64> = (1..=10).map(|minute| 60.0 * f64::from(minute) + 0.05).collect();
+fn on_this_workspaces_sensors(flight: usize) -> &'static OnTheSensors {
+    static MEASURED: [OnceLock<OnTheSensors>; ON_THE_SENSORS.len()] = [const { OnceLock::new() }; ON_THE_SENSORS.len()];
+    MEASURED[flight].get_or_init(|| {
+        let (_, flying) = ON_THE_SENSORS[flight];
+        let times: Vec<f64> =
+            [10.0].into_iter().chain((1..=10).map(|minute| 60.0 * f64::from(minute))).map(|time| time + 0.05).collect();
         let each: Vec<Vec<[f64; 3]>> = std::thread::scope(|scope| {
             let threads: Vec<_> = (0..16)
                 .map(|seed| {
                     let times = &times;
                     scope.spawn(move || {
                         let sensors = Sensors::noisy(Origin::default(), this_workspaces_sensors(), seed + 1);
-                        let mut run = Run::new(RoscopterSettings::default(), sensors, swaying(standing()), 200);
+                        let mut run = Run::new(RoscopterSettings::default(), sensors, flying(standing()), 200);
                         let mut now = 0.0;
                         times
                             .iter()
@@ -205,14 +218,23 @@ fn on_this_workspaces_sensors() -> &'static OnTheSensors {
     })
 }
 
+/// The times of 10 s, a minute, five and ten, of those measured.
+const READ_AT: [usize; 4] = [0, 1, 5, 10];
+
 #[test]
-fn on_this_workspaces_sensors_for_five_minutes_its_errors_are_what_it_reports() {
+fn on_this_workspaces_sensors_its_errors_are_what_it_reports_in_every_flight() {
     // Against the truth: north and east are off by the receiver's own slow error, 1.56 m, and down
     // by the barometer's account, off by the receiver's 2.97 m where it was anchored and the walk
-    // of its bias since. The covariance it reports has them.
-    let measured = on_this_workspaces_sensors();
-    for (time, nees) in measured.times.iter().zip(&measured.reported).take(5) {
-        assert!(BAND.0 < *nees && *nees < BAND.1, "at {time} s the mean NEES is {nees}");
+    // of its bias since; the tilt and the yaw by what the accelerometer's bias makes of them. The
+    // covariance it reports has them all, at 10 s, a minute, five and ten. Without the bias
+    // counted, the mean NEES was 26 to 34 hovering, cruising and swaying, and 40, 161, 262 and 258
+    // turning at 1 rad/s, 49, 228, 559 and 688 at 2 rad/s.
+    for (flight, (name, _)) in ON_THE_SENSORS.iter().enumerate() {
+        let measured = on_this_workspaces_sensors(flight);
+        for at in READ_AT {
+            let (time, nees) = (measured.times[at], measured.reported[at]);
+            assert!(BAND.0 < nees && nees < BAND.1, "{name}, at {time} s: the mean NEES is {nees}");
+        }
     }
 }
 
@@ -220,9 +242,12 @@ fn on_this_workspaces_sensors_for_five_minutes_its_errors_are_what_it_reports() 
 fn on_this_workspaces_sensors_its_own_covariance_is_of_its_error_against_the_receivers_and_the_barometers_account() {
     // The filter's own covariance is of its error against where the receiver and the barometer
     // put the vehicle: what makes one reading differ from the next, not what they are all off by.
-    let measured = on_this_workspaces_sensors();
-    for (time, nees) in measured.times.iter().zip(&measured.own).take(5) {
-        assert!(BAND.0 < *nees && *nees < BAND.1, "at {time} s the mean NEES is {nees}");
+    for (flight, (name, _)) in ON_THE_SENSORS.iter().enumerate() {
+        let measured = on_this_workspaces_sensors(flight);
+        for at in READ_AT {
+            let (time, nees) = (measured.times[at], measured.own[at]);
+            assert!(BAND.0 < nees && nees < BAND.1, "{name}, at {time} s: the mean NEES is {nees}");
+        }
     }
 }
 
@@ -230,9 +255,99 @@ fn on_this_workspaces_sensors_its_own_covariance_is_of_its_error_against_the_rec
 fn on_this_workspaces_sensors_down_is_as_sure_as_it_reports_for_ten_minutes() {
     // The barometer's bias walks at 1 Pa/√s, 0.095 m/√s at the origin: ten minutes on, 2.3 m of
     // its own, against the 2.97 m of the receiver's where it was anchored.
-    let measured = on_this_workspaces_sensors();
+    let measured = on_this_workspaces_sensors(2);
     for (time, nees) in measured.times.iter().zip(&measured.down) {
         assert!(ONE_STATE_BAND.0 < *nees && *nees < ONE_STATE_BAND.1, "at {time} s down's mean NEES is {nees}");
+    }
+}
+
+#[test]
+fn with_its_receiver_silent_for_20_s_it_is_as_sure_as_it_says_and_refuses_no_fix_when_it_returns() {
+    // Hovering on this workspace's sensors, the receiver is silent from a minute in for 20 s:
+    // the accelerometer's bias, which a fix no longer holds, moves the velocity and the tilt, and
+    // the covariance has it, so that five, ten, fifteen and twenty seconds on the mean NEES of 32
+    // runs is in its band, and when the fixes return not one of them is refused.
+    let runs: Vec<(Vec<f64>, u64)> = std::thread::scope(|scope| {
+        let threads: Vec<_> = (0..32)
+            .map(|seed| {
+                scope.spawn(move || {
+                    let sensors = Sensors::noisy(Origin::default(), this_workspaces_sensors(), seed + 1);
+                    let mut run = Run::new(RoscopterSettings::default(), sensors, Flight::still(standing()), 200);
+                    run.fly(60.0);
+                    run.fixes = false;
+                    let nees = (0..4)
+                        .map(|_| {
+                            run.fly(5.0);
+                            run.nees()
+                        })
+                        .collect();
+                    let before = run.step().status.rejected_gnss;
+                    run.fixes = true;
+                    let after = run.fly(10.0).pop().unwrap().1.status.rejected_gnss;
+                    (nees, after - before)
+                })
+            })
+            .collect();
+        threads.into_iter().map(|thread| thread.join().unwrap()).collect()
+    });
+    // 32 times the mean of 32 draws of χ² with 12 degrees of freedom is χ² with 384: its 0.05%
+    // and 99.95% points, over 32, as BAND's are worked out.
+    let band = (9.353, 15.056);
+    for at in 0..4 {
+        let nees = runs.iter().map(|(nees, _)| nees[at]).sum::<f64>() / 32.0;
+        assert!(band.0 < nees && nees < band.1, "{} s silent: the mean NEES is {nees}", 5 * (at + 1));
+    }
+    let refused: Vec<u64> = runs.iter().map(|(_, refused)| *refused).collect();
+    assert!(refused.iter().all(|refused| *refused == 0), "{refused:?}");
+}
+
+#[test]
+fn on_sensors_with_no_accelerometer_bias_it_claims_no_state_more_than_six_times_its_error() {
+    // Counting a bias the accelerometer does not have, it claims a tilt and a yaw less sure than
+    // they are, as the bias would leave them; but no state by more than a mean of its error
+    // squared over its variance of 0.03, a deviation six times its error, and the whole still in
+    // its band. Hovering, swaying and turning at 1 rad/s on this workspace's sensors without the
+    // accelerometer's bias, at 10 s, a minute and five, the least was 0.06, of the yaw hovering.
+    let flights: [(&str, Flying); 3] = [ON_THE_SENSORS[0], ON_THE_SENSORS[2], ON_THE_SENSORS[3]];
+    for (name, flying) in flights {
+        let times = [10.05, 60.05, 300.05];
+        let runs: Vec<Vec<(f64, Vec<f64>)>> = std::thread::scope(|scope| {
+            let threads: Vec<_> = (0..16)
+                .map(|seed| {
+                    scope.spawn(move || {
+                        let errors = Errors {
+                            accelerometer_bias_range: 0.0,
+                            accelerometer_bias_walk: 0.0,
+                            ..this_workspaces_sensors()
+                        };
+                        let sensors = Sensors::noisy(Origin::default(), errors, seed + 1);
+                        let mut run = Run::new(RoscopterSettings::default(), sensors, flying(standing()), 200);
+                        let mut now = 0.0;
+                        times
+                            .iter()
+                            .map(|time| {
+                                run.fly(time - now);
+                                now = *time;
+                                let (error, covariance) = (run.error(), run.estimator.covariance().unwrap());
+                                (
+                                    run.nees(),
+                                    (0..12).map(|state| error[state].powi(2) / covariance[(state, state)]).collect(),
+                                )
+                            })
+                            .collect()
+                    })
+                })
+                .collect();
+            threads.into_iter().map(|thread| thread.join().unwrap()).collect()
+        });
+        for (at, time) in times.iter().enumerate() {
+            let nees = runs.iter().map(|run| run[at].0).sum::<f64>() / 16.0;
+            assert!(BAND.0 < nees && nees < BAND.1, "{name}, at {time} s: the mean NEES is {nees}");
+            for state in 0..12 {
+                let share = runs.iter().map(|run| run[at].1[state]).sum::<f64>() / 16.0;
+                assert!(share > 0.03, "{name}, at {time} s: state {state}'s mean share is {share}");
+            }
+        }
     }
 }
 

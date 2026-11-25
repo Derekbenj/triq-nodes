@@ -239,10 +239,9 @@ fn a_gap_is_crossed_with_the_reading_before_it_held() {
 #[test]
 fn a_gap_is_crossed_holding_the_reading_before_it_and_its_error_with_it() {
     // A reading of 3 s, and the next of 3.1 s with nothing between: the filter is held from 3 s to
-    // the start of the new reading's own interval, 3.0975 s, in 39 steps of the usual 1/400 s, the
-    // held reading read at 400 Hz and standing for the middle of its interval, 1/800 s before the
-    // gap; then the new reading covers its own interval. A filter stepped so by hand is the
-    // estimator's.
+    // the start of the new reading's usual interval, 3.0975 s, in 39 steps of the usual 1/400 s,
+    // the held reading having stood for its own 1/400 s before the gap; then the new reading
+    // covers the usual interval. A filter stepped so by hand is the estimator's.
     let mut run = found();
     let still = run.sensors.imu(&Truth { time: 3.0, ..standing() });
     answer(&mut run.estimator, &still);
@@ -255,7 +254,7 @@ fn a_gap_is_crossed_holding_the_reading_before_it_and_its_error_with_it() {
         specific_force: Vector3::from(imu.acceleration),
         rates: Vector3::from(imu.angular_rate),
     };
-    twin.hold(&noise, 400.0, 1.0 / 800.0);
+    twin.hold(&noise, 1.0 / 400.0);
     for _ in 0..39 {
         twin.predict(&reading(&still), (3.1 - 1.0 / 400.0 - 3.0) / 39.0, &noise).unwrap();
     }

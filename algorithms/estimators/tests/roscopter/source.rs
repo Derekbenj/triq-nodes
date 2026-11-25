@@ -381,11 +381,13 @@ impl Errors {
 
     /// What the estimator's settings say its sensors do, with the IMU read at `hz`: the noises
     /// and the slow errors they name, the magnetometer's as the white noise they take it for, and
-    /// a gyroscope bias of the deviation they give, drawn evenly. They name no bias of the
-    /// accelerometer, nor of the barometer that its anchor would take out.
+    /// biases of the gyroscope and the accelerometer of the deviations they give, drawn evenly.
+    /// They name no walk of the accelerometer's bias, nor a bias of the barometer, which its
+    /// anchor would take out.
     pub fn as_settings_say(settings: &RoscopterSettings, hz: f64) -> Self {
         Self {
             accelerometer_noise: settings.accelerometer_noise * hz.sqrt(),
+            accelerometer_bias_range: settings.accelerometer_bias_deviation * 3f64.sqrt(),
             gyroscope_noise: settings.gyroscope_noise * hz.sqrt(),
             // Evenly from −r to r has the deviation r/√3.
             gyroscope_bias_range: settings.bias_deviation * 3f64.sqrt(),

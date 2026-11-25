@@ -167,6 +167,9 @@ fn the_defaults_are_this_workspaces_sensors_at_their_defaults() {
     assert_eq!((imu.accelerometer_noise_density, imu.gyroscope_noise_density), (0.01, 0.00113));
     assert_eq!((settings.gyroscope_bias_walk, imu.gyroscope_bias_walk), (2e-5, 2e-5));
     assert!((settings.bias_deviation - imu.gyroscope_bias_range / 3f64.sqrt()).abs() < 1e-12);
+    // The accelerometer's bias, drawn evenly from ±0.05 m/s².
+    assert!((settings.accelerometer_bias_deviation - imu.accelerometer_bias_range / 3f64.sqrt()).abs() < 1e-12);
+    assert_eq!(imu.accelerometer_bias_range, 0.05);
     // The receiver's slow error, and its velocity's noise a reading at 10 Hz: 0.0031623 m/s per
     // √Hz, times √10.
     let receivers = (gnss.horizontal_sigma, gnss.vertical_sigma, gnss.error_time_constant);
