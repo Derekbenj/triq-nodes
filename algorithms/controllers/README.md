@@ -488,7 +488,7 @@ loop whose own limits leave nothing of that is refused, by its name.
 | `mass`, `gravity` | 3.5 kg, 9.81 m/s² | the thrust is the mass times the force per unit of mass |
 | `position` | kp 1.5, 1.5, 4; ki 0.01, 0.01, 0.05; kd 1, 1, 3.5; across ±4.57, down −3.02 to 3.77 | north, east, down: m/s² per m, damped per m/s of velocity error |
 | `yaw` | kp 2, kd 1; ±60°/s in radians | heading to heading rate: rad/s per rad, damped per rad/s of rate error |
-| `descent_window` | 3 m | the most below the body the down loop is asked to go to |
+| `descent_window` | 0.5 m | the most below the body the down loop is asked to go to: a target further below is come down to at kp·0.5/kd = 0.57 m/s, faster than it moves by no more than that |
 | `min_lift` | 0.4 g, more than 0 and no more than 1 | the least of the thrust asked for upward |
 | `induced_drag` | 0 s/m, 0 or more | the rotors' drag fed forward, as the multirotor model's `induced_drag`: 0.05 for the reference vehicle; 0 feeds none |
 | `timeout` | 0.5 s | how long a trajectory is followed; 0 follows it until a newer one comes |
@@ -522,7 +522,7 @@ which it never asks less than.
 | --- | --- | --- |
 | `mass`, `gravity` | 3.5 kg, 9.81 m/s² | as the trajectory follower's |
 | `position` | as the trajectory follower's | north, east, down |
-| `descent_window` | 3 m | as the trajectory follower's |
+| `descent_window` | 0.5 m | as the trajectory follower's |
 | `min_lift` | 0.4/0.65 = 0.615 g, more than 0 and no more than 1 | the least lift asked for, in g of the weight: the vehicle's least thrust over its weight |
 | `induced_drag` | 0 s/m, 0 or more | as the trajectory follower's |
 | `max_tilt` | 25° in radians, more than 0 and less than π/2; `null` for none | the most the corrected force leans from upright: kept upright, or, `null`, flown as told |
@@ -680,8 +680,8 @@ rotors', and for the cascade track its lag.
 | the follower lost in a climb at 3 m/s | stops 3.19 m on, and creeps back toward where its hold began at no more than 2.3 cm/s | stops 4.43 m on, and is still | 3.3 m, 0.045 m/s; 4.6 m, 1 mm/s |
 | held alone from upside down, 50 m up | | turns over in 0.4 s, falls 5.7 m, and is still | 50 m: aloft |
 | held alone from a tumble at 720°/s | | rises 0.66 m, goes 3.9 m across, and is still | 1 m up, none down |
-| hovering 12 m up, its follower told the vehicle has landed 12 m under the ground, the estimate 9 m low, right or 9 m high | comes down at 3.51 m/s at most, touches at that, and is let go a second after it rests | the same | 3.69 m/s, the descent window's, (kp·3 + ki·3·6 s)/kd; let go a settle second after it rests, to 2 steps |
-| hovering 0.3 m up, told the vehicle has landed half a metre under the ground | touches at 0.66 m/s, let go a second after | the same | 0.91 m/s, kp·0.8/kd |
+| hovering 12 m up, its follower told the vehicle has landed 12 m under the ground, the estimate 9 m low, right or 9 m high | comes down at 0.70 m/s at most, touches at that, and is let go a second after it rests | the same | 0.75 m/s: the descent window's kp·0.5/kd = 0.57, and what the integral learns of the window in 20 s; let go a settle second after it rests, to 2 steps |
+| hovering 0.3 m up, told the vehicle has landed half a metre under the ground | touches at 0.53 m/s, let go a second after | the same | 0.6 m/s, the window's |
 | resting, its follower kept from running for 0.6 s or 2 s across a landed trajectory | let go a settle second and a step after it resumes; rests throughout | the same | the same, to 2 steps; 1 mm of height |
 | resting, its estimate reading it up to 0.45 m low, told it has landed | let go a settle second after its first step | the same | the same, to 2 steps: it asks 0.939 g at most, under 0.95 |
 | the follower paused 2 s in a 3 m/s leg, resumed, and paused again in a still hover | moves 0.5 mm in its second hold | 0.9 mm | 5 cm; 2.0 m when the first hold's integrals were kept |
@@ -901,11 +901,17 @@ the attitudes asked, by central differences, along a trajectory that rolls; with
 fails.
 
 **The window and the floor** (C++ `:215-221` and `:135-141`; `follower.rs:443`, `:456`). The window
-takes a target more than 3 m below the body as 3 m below. The down loop then asks for no more than
-kp·3 m/s² of descent, and its damping holds a descent toward the target to kp·3/kd faster than the
-trajectory's: 3.4 m/s on these gains, 3 m/s on ROScopter's own. That is what ROScopter says it is
-for, "a controllable down velocity when descending". It acts only on a target far below, as after a
-step, not on a planned descent, and only downward. It is kept, as the setting `descent_window`. The
+takes a target more than `descent_window` below the body as that far below. The down loop then asks
+for no more than kp times it of descent, and its damping holds a descent toward the target to
+kp·window/kd faster than the trajectory's. That is what ROScopter says it is for, "a controllable
+down velocity when descending". It acts only on a target far below, as after a step, not on a
+planned descent, which the trajectory's own velocity flies, and only downward. It is kept, as the
+setting `descent_window`, but not at ROScopter's 3 m, which is 3.4 m/s on these gains: here it is
+half a metre, 0.57 m/s. A target is far below when a path has run on without the vehicle or its
+landing has ended without it, and nothing here knows where the ground is: a random search of
+6000 landings with the path manager or the follower paused, stopped or made again at any moment,
+on both tracks, had 564 touch down faster than 1 m/s on the 3 m window, 3.8 m/s at the most, and
+14 on half a metre, 1.04 m/s at the most; none of either was let go in the air. The
 floor keeps at least 0.4 g of the thrust upward. The conversion is to an upright body, whose thrust
 points up: as the upward part goes to nothing the tilt asked goes to 90°, and past it the `atan`
 form would point the thrust the wrong way. It is kept, as `min_lift`, more than 0 and no more
@@ -1038,7 +1044,7 @@ symmetric and positive definite by Sylvester's criterion, as `triq-models` check
   climbs half a metre on it.
 - A loop along the heading cannot be flown by the flatness follower, as the follower's section says.
 - A follower follows the trajectory as it was at its own time, not carried on to the estimate's.
-- While the window holds, the down loop's integral learns the window's 3 m, not the error.
+- While the window holds, the down loop's integral learns the window's half metre, not the error.
 
 ### The drag fed forward
 
@@ -1219,15 +1225,16 @@ is followed, the reference multirotor on a ground, both followers feeding the dr
 pinned by a test unless one is named.
 - *The sequence above, with a depth of 12 m*, the follower resumed 60 s after it was paused in the
   12 m hold and the path manager said `LANDED` of the hovering vehicle: it comes down at the
-  descent window's speed, 3.61 m/s at most with the estimate 9 m low (21 m up), 3.51 m/s with it
-  right, 3.33 m/s with it 9 m high (3 m up), touches at that speed, and the rotors stop on the
-  ground: the follower lets go a settle second after it touches, on both tracks.
-  `tests/tracks.rs` derives the window's speed, 3.69 m/s, and pins both, from 12 m up.
+  descent window's speed, 0.78 m/s at most with the estimate 9 m low (21 m up), 0.70 m/s with it
+  right, 0.61 m/s with it 9 m high (3 m up), touches at that speed, and the rotors stop on the
+  ground: the follower lets go a settle second after it touches, on both tracks (flown again on
+  the half-metre window; on ROScopter's 3 m these were 3.61, 3.51 and 3.33 m/s).
+  `tests/tracks.rs` bounds the speed, 0.75 m/s from 12 m up, and pins the letting go.
 - *At the default depth*, the follower paused for 30 s in the last half metre: the path manager
   says `LANDED` 2.9 s into the pause, of the cascade's vehicle hovering 0.33 m up, and of the
   quaternion controller's, which its hold has set down on the ground. Resumed, the cascade track
-  comes down at 0.69 m/s and lets go a second after it touches; the quaternion track lets go 0.89 s
-  after it resumes. `tests/tracks.rs` bounds the descent from 0.3 m up, kp·0.8/kd = 0.91 m/s.
+  comes down at 0.53 m/s and lets go a second after it touches; the quaternion track lets go 0.89 s
+  after it resumes. `tests/tracks.rs` bounds the descent from 0.3 m up, the window's 0.6 m/s.
 - *An ordinary landing*: the follower lets go at `LANDED`, on both tracks. It presses the vehicle
   onto the ground from the moment it touches, asking 0.86 to 0.90 g, so its own second ends 0.36 s
   before the path manager's, which waits for its reference to reach the ground as well. The same
