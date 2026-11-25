@@ -55,6 +55,11 @@ setting an estimator is.
   velocity, a pressure and a field at the moment of the mounts they read.
 - **Every mounts waiting is read, in order**, so the clock sees each time. Mounts of the same
   moment as the last are passed over.
+- **An IMU's readings wait for whoever is late**: 256 of them for each input, where an output's
+  usual is 32. Whoever integrates them needs every one, and a node the machine kept from running
+  for half a second is 200 behind an IMU of 400 Hz (`tests/offer.rs`). The other sensors keep the
+  usual 32, a third of a second of pressures at 100 Hz and longer of fields and fixes: one of
+  theirs lost is a correction not made, not a time to be crossed without a reading.
 - **Time that goes back** (the world started again) starts the sensor again, errors and all, as a
   new sensor of the same settings: what a receiver held back is dropped. So do new settings.
 - **What is refused**, reported as the node's error with nothing sent: a body without the mount
