@@ -7264,10 +7264,12 @@ dependencies = [
 name = "triq-algorithm-estimators"
 version = "0.1.0"
 dependencies = [
+ "glam 0.33.12",
  "nalgebra",
  "serde",
  "serde_json",
  "triq",
+ "triq-algorithm-sensors",
  "triq-message-types",
  "triq-models",
 ]
