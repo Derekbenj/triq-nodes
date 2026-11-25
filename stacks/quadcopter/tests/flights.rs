@@ -966,3 +966,23 @@ fn on_its_estimate_told_to_land_it_touches_down_lands_only_once_it_stands_and_it
     };
     all_kept(each_flown(&sensings(None), landing, check));
 }
+
+#[test]
+fn on_its_estimate_a_quadcopter_half_as_heavy_again_in_its_bodys_model_alone_flies_the_square() {
+    // The body's model is the one description of the airframe. Carrying 1.75 kg more at its centre,
+    // said there and nowhere else, the follower and the cascade are given 5.25 kg and fly the square
+    // within the bounds the reference keeps. Left with the reference's 3.5 kg it never leaves the
+    // ground: the most its cascade then asks is 3.5 × 9.81 × 0.85/0.65 = 44.9 N, and it weighs
+    // 51.5 N (tried: its estimate is 12 m and more from its reference on every seed).
+    let heavy = || {
+        let mut quadcopter = Quadcopter::default();
+        quadcopter.body.model.mass = 5.25;
+        quadcopter
+    };
+    let square = |sensing| {
+        let mut told = Some(Told::Mission(square_on_estimate(&heavy())));
+        fly_on_estimate(&heavy(), RATE, Delivery::ON_TIME, sensing, 150.0, move |_, _| told.take())
+    };
+    let check = |flight: &Flight, sensing| kept_on_estimate(flight, &SQUARE, sensing);
+    all_kept(each_flown(&sensings(None)[..4], square, check));
+}

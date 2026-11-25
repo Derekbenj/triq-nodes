@@ -1,6 +1,8 @@
-//! The settings of a quadcopter on its estimate that must agree, made to agree in one place: the
-//! estimator's are worked out from its four sensors', and the path manager's heights from how far
-//! their account of its height may be off.
+//! The settings of a quadcopter that must agree, made to agree in one place: the follower's and
+//! the cascade's vehicle numbers are worked out from the body's model, the one description of the
+//! airframe; on its estimate, the estimator's are worked out from its four sensors', and the path
+//! manager's heights from how far their account of its height may be off.
+use triq_algorithm_controllers::{CascadeSettings, FollowerSettings};
 use triq_algorithm_estimators::RoscopterSettings;
 use triq_algorithm_path_managers::RouteSettings;
 use triq_models::earth::Origin;
@@ -57,6 +59,9 @@ fn the_estimator_follows_each_setting_of_its_sensors_that_it_must_agree_with() {
     // A bias drawn evenly from -r to r has a deviation of r/√3: 0.25 rad/s uncalibrated, 0.144.
     let bias = estimator(|quadcopter| quadcopter.imu.gyroscope_bias_range = 0.25).bias_deviation;
     assert!(alike(bias, 0.25 / 3f64.sqrt()), "{bias}");
+    // So has the accelerometer's, which the filter counts and does not estimate: 0.6 m/s², 0.346.
+    let bias = estimator(|quadcopter| quadcopter.imu.accelerometer_bias_range = 0.6).accelerometer_bias_deviation;
+    assert!(alike(bias, 0.6 / 3f64.sqrt()), "{bias}");
     // The receiver's slow error is the estimator's as it is.
     assert_eq!(estimator(|quadcopter| quadcopter.gnss.horizontal_sigma = 3.0).gnss_horizontal_sigma, 3.0);
     assert_eq!(estimator(|quadcopter| quadcopter.gnss.vertical_sigma = 5.0).gnss_vertical_sigma, 5.0);
@@ -79,14 +84,13 @@ fn the_estimator_follows_each_setting_of_its_sensors_that_it_must_agree_with() {
     let faster = estimator(|quadcopter| quadcopter.magnetometer.hz = 100.0).magnetometer_noise;
     assert!(alike(faster, 1.2141e-7 * (200.0 / 7.0f64).sqrt()), "{faster}");
     // What the estimator has no setting for leaves it as it was: the seeds, the mounts, the IMU's
-    // rate, the accelerometer's bias, and the barometer's constant bias, which its anchor takes out.
+    // rate, and the barometer's constant bias, which its anchor takes out.
     let unchanged = estimator(|quadcopter| {
         (quadcopter.imu.mount, quadcopter.gnss.mount, quadcopter.barometer.mount, quadcopter.magnetometer.mount) =
             (1, 2, 3, 4);
         (quadcopter.imu.seed, quadcopter.gnss.seed, quadcopter.barometer.seed, quadcopter.magnetometer.seed) =
             (1, 2, 3, 4);
-        (quadcopter.imu.hz, quadcopter.imu.accelerometer_bias_range, quadcopter.barometer.bias_range) =
-            (200.0, 0.6, 100.0);
+        (quadcopter.imu.hz, quadcopter.barometer.bias_range) = (200.0, 100.0);
     });
     assert_eq!(unchanged, estimator(|_| {}));
 }
@@ -144,4 +148,79 @@ fn on_its_estimate_the_manager_keeps_clear_of_the_ground_by_the_margin_and_is_ot
     assert!([manager.min_height, manager.takeoff_height, manager.landing_depth].iter().all(|height| *height >= margin));
     // The quadcopter on the truth keeps the manager's own.
     assert_eq!(quadcopter.manager, own);
+}
+
+#[test]
+fn at_the_default_airframe_the_follower_and_the_cascade_are_given_their_crates_defaults() {
+    // But for the drag of the body's rotors, 0.05 s/m, which the follower feeds forward and its
+    // own crate, which knows no body, leaves at nothing.
+    let quadcopter = Quadcopter::default();
+    assert_eq!(quadcopter.follower(), FollowerSettings { induced_drag: 0.05, ..FollowerSettings::default() });
+    assert_eq!(quadcopter.cascade().expect("the default airframe is flown"), CascadeSettings::default());
+}
+
+#[test]
+fn the_follower_and_the_cascade_follow_the_airframe_and_keep_their_own_gains_and_limits() {
+    let mut quadcopter = Quadcopter::default();
+    // Half as heavy again, with rotors that drag more: both hear of the mass, the follower of the
+    // drag, and nothing else of theirs changes.
+    (quadcopter.body.model.mass, quadcopter.body.model.induced_drag) = (5.25, 0.08);
+    let own = FollowerSettings::default();
+    assert_eq!(quadcopter.follower(), FollowerSettings { mass: 5.25, induced_drag: 0.08, ..own });
+    assert_eq!(quadcopter.cascade().unwrap(), CascadeSettings { mass: 5.25, ..CascadeSettings::default() });
+    // What a person gives the follower and the cascade besides is kept.
+    (quadcopter.follower.timeout, quadcopter.cascade.max_angle) = (0.25, [0.3; 2]);
+    assert_eq!(quadcopter.follower().timeout, 0.25);
+    assert_eq!(quadcopter.cascade().unwrap().max_angle, [0.3; 2]);
+    assert_eq!((quadcopter.follower.mass, quadcopter.cascade.mass), (3.5, 3.5), "what it was given is not changed");
+}
+
+#[test]
+fn the_cascades_torque_about_down_is_no_more_than_the_rotors_reaction_makes_of_its_least_thrust() {
+    // The least thrust the cascade asks is the weight times min_throttle over
+    // equilibrium_throttle, 0.4/0.65, and the rotors' reaction turns a newton of thrust into
+    // torque_constant/thrust_constant = 0.018707 N m about down: for the default 3.5 kg,
+    // 0.018707 × 3.5 × 9.81 × 0.4/0.65 = 0.3953 N m, and the cascade's own 0.39 stands.
+    let about_down = |change: fn(&mut Quadcopter)| {
+        let mut quadcopter = Quadcopter::default();
+        change(&mut quadcopter);
+        quadcopter.cascade().expect("the airframe is flown").max_torque
+    };
+    assert_eq!(about_down(|_| {}), [10.0, 10.0, 0.39]);
+    // Half as heavy, half the thrust and half the torque: 0.1976 N m. About the front and the
+    // right, where the allocation raises the rotors' thrust to make what is asked, it stays.
+    let lighter = about_down(|quadcopter| quadcopter.body.model.mass = 1.75);
+    assert_eq!(lighter[..2], [10.0, 10.0]);
+    assert!((lighter[2] - 0.19763).abs() < 1e-5, "{lighter:?}");
+    // Twice as heavy, the rotors could make more, and what it was given stands.
+    assert_eq!(about_down(|quadcopter| quadcopter.body.model.mass = 7.0), [10.0, 10.0, 0.39]);
+    // Given less, it keeps less.
+    assert_eq!(about_down(|quadcopter| quadcopter.cascade.max_torque = [5.0, 5.0, 0.2]), [5.0, 5.0, 0.2]);
+    // A rotor whose reaction is half as strong makes half the torque: 0.1976 N m.
+    let weaker = about_down(|quadcopter| quadcopter.body.model.torque_constant /= 2.0);
+    assert!((weaker[2] - 0.19763).abs() < 1e-5, "{weaker:?}");
+}
+
+#[test]
+fn an_airframe_its_rotors_cannot_fly_makes_no_quadcopter_of_either_kind_and_says_why() {
+    let refused = |change: fn(&mut Quadcopter)| {
+        let mut quadcopter = Quadcopter::default();
+        change(&mut quadcopter);
+        let why = quadcopter.cascade().expect_err("the airframe is not flown");
+        assert!(quadcopter.on_truth().is_err() && quadcopter.on_estimate().is_err(), "{why}");
+        why
+    };
+    // The four rotors make 4 × 5.7075e-5 × 793.49² = 143.74 N at their top speed. The cascade
+    // asks up to the weight times max_throttle over equilibrium_throttle, 0.85/0.65: 11.5 kg is
+    // 112.8 N, and 147.5 N at the most; 15 kg is heavier than they lift at all.
+    let heavy = refused(|quadcopter| quadcopter.body.model.mass = 11.5);
+    assert!(heavy.contains("147.5") && heavy.contains("143.7"), "{heavy}");
+    assert!(refused(|quadcopter| quadcopter.body.model.mass = 15.0).contains("143.7"));
+    // 11 kg is 141.1 N at the most, and flown.
+    let mut flown = Quadcopter::default();
+    flown.body.model.mass = 11.0;
+    assert_eq!(flown.cascade().unwrap().mass, 11.0);
+    // An airframe its own model refuses is refused with the model's reason.
+    assert!(refused(|quadcopter| quadcopter.body.model.mass = 0.0).contains("mass"));
+    assert!(refused(|quadcopter| quadcopter.body.model.rotors.clear()).contains("rotor"));
 }
