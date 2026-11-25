@@ -44,9 +44,9 @@ time since the reading before, along the axes it had through that time; a body's
 same of its specific force and rates over the world's step. The estimator is fed means, and takes
 each reading for its interval, the IMU's usual one: the shortest it has had. Each step of the state
 is Heun's, second order in the step for a reading that is its interval's mean; see The step,
-below. (triq's rapier world, `physics/rapier/src/world.rs`, turns a step's change of velocity into
-the body's axes by the attitude at the step's end rather than half way through it, which is first
-order in the turning over a step; that is the world's to settle.)
+below. triq's rapier world gives a body's specific force so, the step's change of velocity along
+the axes it had half way through the step (`physics/rapier/src/world.rs`), and the IMU sensor reads
+the mean of its mounts since its reading before (`algorithms/sensors/src/imu.rs`).
 
 - **A gap**, more than the usual interval since the last IMU reading, is readings that were never
   sent: the IMU's readings are each the mean of what it felt since the one before, so the reading
