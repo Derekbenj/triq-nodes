@@ -294,6 +294,6 @@ fn away_from_its_trim_the_worlds_step_is_first_order_halving_its_error_as_the_st
         let ratio = pair[0] / pair[1];
         assert!((ratio - 2.0).abs() < 0.2, "gaps {gaps:?}");
     }
-    // And they are the step's, not rounding's: 8 · 10⁻⁵ m/s between 100 and 200 Hz.
+    // And they are the step's, not rounding's: 7 · 10⁻⁵ m/s between 100 and 200 Hz.
     assert!(gaps[0] > 1e-6, "gaps {gaps:?}");
 }

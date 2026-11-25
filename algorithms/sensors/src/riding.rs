@@ -77,6 +77,12 @@ impl Clock {
         self.heard.is_some_and(|heard| time < heard)
     }
 
+    /// The seconds from the mounts heard last to `time`, before `time` is ticked: none before
+    /// any is heard.
+    pub(crate) fn since_heard(&self, time: f64) -> f64 {
+        self.heard.map_or(0.0, |heard| time - heard)
+    }
+
     /// The seconds since the last reading, if the sensor reads at `time`: 0 for its first.
     pub(crate) fn tick(&mut self, time: f64) -> Option<f64> {
         self.heard = Some(time);

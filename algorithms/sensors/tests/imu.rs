@@ -4,6 +4,7 @@
 use glam::DVec3;
 use serde_json::json;
 use std::f64::consts::FRAC_PI_2;
+use std::ops::RangeInclusive;
 use triq_algorithm_sensors::{Imu, ImuSettings};
 use triq_message_types as wire;
 use triq_models::Motion;
@@ -84,6 +85,33 @@ fn close(a: [f64; 3], b: [f64; 3]) -> bool {
     (DVec3::from_array(a) - DVec3::from_array(b)).length() < 1e-12
 }
 
+/// What a mount feels over step `n` of a world, as its mounts says: a mean over that step,
+/// different at every step and not along a line, so that a mean of some steps is none of them.
+fn felt_at(n: u32) -> DVec3 {
+    let k = f64::from(n) / 100.0;
+    DVec3::new(k, k * k, -G)
+}
+
+/// How fast a mount turns over step `n` of a world, as a mean over that step.
+fn turning_at(n: u32) -> DVec3 {
+    let k = f64::from(n) / 100.0;
+    DVec3::new(-k * k, 0.5 * k, k)
+}
+
+/// The mounts of a body with one mount, at step `n` of a world of `world` steps a second.
+fn stepped(n: u32, world: f64) -> wire::Mounts {
+    mounts(step(n, world), Motion { specific_force: felt_at(n), rates: turning_at(n), ..Motion::default() })
+}
+
+/// Whether `reading` is, with no errors, the mean over `steps` of what the mount felt and how it
+/// turned, the steps all as long.
+fn mean_of(reading: &wire::Imu, steps: RangeInclusive<u32>) -> bool {
+    let count = f64::from(steps.end() - steps.start() + 1);
+    let felt = steps.clone().map(felt_at).sum::<DVec3>() / count;
+    let turned = steps.map(turning_at).sum::<DVec3>() / count;
+    close(reading.acceleration, felt.to_array()) && close(reading.angular_rate, turned.to_array())
+}
+
 #[test]
 fn with_no_errors_a_mount_at_rest_reads_one_g_up_and_no_turning_at_the_mounts_time() -> Result<(), String> {
     let reading = Imu::new(perfect())?.read(&mounts(2.5, at_rest()))?;
@@ -125,6 +153,99 @@ fn with_no_errors_a_mount_on_a_turning_body_reads_its_rates_and_the_pull_to_the_
     let reading = Imu::new(perfect())?.read(&mounts(0.0, motion))?.ok_or("no reading")?;
     assert!(close(reading.acceleration, [-9.0, 0.0, -G]), "{:?}", reading.acceleration);
     assert_eq!(reading.angular_rate, [0.0, 0.0, 3.0]);
+    Ok(())
+}
+
+#[test]
+fn read_slower_than_the_world_steps_an_imu_reads_the_mean_of_the_steps_since_its_reading_before() -> Result<(), String>
+{
+    // Each mounts says what its mount felt and how it turned over its world's step, as a mean.
+    // At 100 Hz on a world of 400 Hz a reading is of four steps: with every error at zero it is
+    // the mean of the four since the reading before, not the last of them. At 400 Hz it is each
+    // step's own. Its first is what the first mounts it hears says.
+    for (hz, every) in [(100.0, 4), (400.0, 1)] {
+        let mut imu = Imu::new(ImuSettings { hz, ..perfect() })?;
+        let mut read = Vec::new();
+        for n in 0..=40 {
+            read.extend(imu.read(&stepped(n, 400.0))?.map(|reading| (n, reading)));
+        }
+        let at: Vec<u32> = read.iter().map(|(n, _)| *n).collect();
+        assert_eq!(at, (0..=40).step_by(every as usize).collect::<Vec<u32>>());
+        for (n, reading) in &read {
+            let steps = if *n == 0 { 0..=0 } else { n + 1 - every..=*n };
+            assert!(mean_of(reading, steps), "{reading:?} at step {n}, {hz} Hz");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn read_at_a_rate_of_no_whole_number_of_steps_an_imu_reads_the_mean_of_the_steps_since_its_reading_before()
+-> Result<(), String> {
+    // At 150 Hz on a world of 400 Hz it reads at steps 0, 3, 6, 8, 11, …: three steps and then
+    // two. Each reading is the mean of the steps since the one before, so a second of readings,
+    // each taken to hold for the time since the one before, sums to what the second of mounts
+    // summed to, each mounts holding for its step.
+    let mut imu = Imu::new(ImuSettings { hz: 150.0, ..perfect() })?;
+    let (mut last, mut readings) = (0, 1);
+    let (mut felt, mut turned) = (DVec3::ZERO, DVec3::ZERO);
+    imu.read(&stepped(0, 400.0))?.ok_or("no first reading")?;
+    for n in 1..=400 {
+        let Some(reading) = imu.read(&stepped(n, 400.0))? else { continue };
+        assert!(mean_of(&reading, last + 1..=n), "{reading:?} at step {n}");
+        let held = reading.time - step(last, 400.0);
+        felt += DVec3::from_array(reading.acceleration) * held;
+        turned += DVec3::from_array(reading.angular_rate) * held;
+        (last, readings) = (n, readings + 1);
+    }
+    assert_eq!(readings, 151);
+    let dt = 1.0 / 400.0;
+    assert!((felt - (1..=400).map(felt_at).sum::<DVec3>() * dt).length() < 1e-12, "{felt}");
+    assert!((turned - (1..=400).map(turning_at).sum::<DVec3>() * dt).length() < 1e-12, "{turned}");
+    Ok(())
+}
+
+#[test]
+fn after_a_gap_in_the_mounts_the_first_after_it_stands_for_all_of_it() -> Result<(), String> {
+    // A mounts says what happened over its own step, and of the steps lost before it nothing is
+    // known: it is taken to hold for all the time since the mounts heard before it. At 100 Hz on a
+    // world of 400 Hz, with steps 5 and 6 lost, the reading at step 8 is of step 7 held for three
+    // steps and step 8 for one. Mounts of the same moment as the last, step 7 heard twice, hold
+    // for no time at all.
+    let mut imu = Imu::new(ImuSettings { hz: 100.0, ..perfect() })?;
+    let mut read = Vec::new();
+    for n in [0, 1, 2, 3, 4, 7, 7, 8] {
+        read.extend(imu.read(&stepped(n, 400.0))?);
+    }
+    assert_eq!(read.len(), 3);
+    let felt = (felt_at(7) * 3.0 + felt_at(8)) / 4.0;
+    let turned = (turning_at(7) * 3.0 + turning_at(8)) / 4.0;
+    assert!(close(read[2].acceleration, felt.to_array()) && close(read[2].angular_rate, turned.to_array()));
+    // With steps 9 to 12 lost, the reading due at step 12 is read late, at step 13, of step 13
+    // alone.
+    let late = imu.read(&stepped(13, 400.0))?.ok_or("no reading after the gap")?;
+    assert!(mean_of(&late, 13..=13), "{late:?}");
+    Ok(())
+}
+
+#[test]
+fn an_imu_first_heard_late_or_after_its_world_started_again_reads_only_what_it_heard_since() -> Result<(), String> {
+    // Its first reading has no reading before it: it is what the first mounts it hears says.
+    // First heard at step 9, it reads step 9's own, and then the mean of the four steps after.
+    let mut imu = Imu::new(ImuSettings { hz: 100.0, ..perfect() })?;
+    let mut read = Vec::new();
+    for n in 9..=15 {
+        read.extend(imu.read(&stepped(n, 400.0))?);
+    }
+    assert_eq!(read.iter().map(|reading| reading.time).collect::<Vec<f64>>(), [step(9, 400.0), step(13, 400.0)]);
+    assert!(mean_of(&read[0], 9..=9) && mean_of(&read[1], 10..=13), "{read:?}");
+    // The world starts again. Steps 14 and 15, heard since the last reading, were of the world
+    // before: the new world's first reading is its step 0 alone, and the next the mean of 1 to 4.
+    for n in 0..=4 {
+        read.extend(imu.read(&stepped(n, 400.0))?);
+    }
+    assert_eq!(read.len(), 4);
+    assert!(mean_of(&read[2], 0..=0) && mean_of(&read[3], 1..=4), "{read:?}");
     Ok(())
 }
 

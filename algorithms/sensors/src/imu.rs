@@ -80,11 +80,14 @@ impl ImuSettings {
     }
 }
 
-/// An IMU riding a mount: it reads the mount's specific force and rates, each with its errors.
+/// An IMU riding a mount: it reads the mean of the mount's specific force and rates over the time
+/// since its reading before, each with its errors.
 #[derive(Debug, Clone)]
 pub struct Imu {
     settings: ImuSettings,
     clock: Clock,
+    /// What the mount felt and how it turned since the last reading.
+    since_reading: Mean,
     accelerometer: Errors,
     gyroscope: Errors,
 }
@@ -112,27 +115,60 @@ impl Imu {
             walk: RandomWalk::new(settings.gyroscope_bias_walk, Stream::new(seed, Process::GyroscopeWalk)),
             noise: WhiteNoise::new(settings.gyroscope_noise_density, hz, Stream::new(seed, Process::GyroscopeNoise)),
         };
-        Self { settings, clock: Clock::new(hz), accelerometer, gyroscope }
+        Self { settings, clock: Clock::new(hz), since_reading: Mean::default(), accelerometer, gyroscope }
     }
 
-    /// What it reads of a body's `mounts`, if a reading is due, with their time.
+    /// What it reads of a body's `mounts`, if a reading is due, with their time: the mean of what
+    /// the mount felt and how it turned since the reading before, with its errors.
     ///
-    /// Mounts from before those heard last are from a world that started again, and start the
-    /// IMU again, as a new IMU of the same settings. A body without its mount, or a mount whose
-    /// numbers are not all finite, is refused, and changes nothing.
+    /// Each mounts says what its mount felt and how it turned over its world's step, as a mean,
+    /// and is taken to hold for the time since the mounts heard before it: after a gap, for all
+    /// of the gap, of which it is all that is known. The first reading is what the first mounts
+    /// heard says. Mounts from before those heard last are from a world that started again, and
+    /// start the IMU again, as a new IMU of the same settings. A body without its mount, or a
+    /// mount whose numbers are not all finite, is refused, and changes nothing.
     pub fn read(&mut self, mounts: &wire::Mounts) -> Result<Option<wire::Imu>, String> {
         let mount = ride(mounts, self.settings.mount)?;
         if self.clock.went_back(mount.time) {
             *self = Self::start(self.settings);
         }
+        self.since_reading.add(&mount, self.clock.since_heard(mount.time));
         let Some(dt) = self.clock.tick(mount.time) else { return Ok(None) };
-        let acceleration = DVec3::from_array(mount.specific_force) + self.accelerometer.step(dt);
-        let angular_rate = DVec3::from_array(mount.rates) + self.gyroscope.step(dt);
+        let Mean { specific_force, rates, .. } = std::mem::take(&mut self.since_reading);
+        let acceleration = specific_force + self.accelerometer.step(dt);
+        let angular_rate = rates + self.gyroscope.step(dt);
         Ok(Some(wire::Imu {
             time: mount.time,
             acceleration: acceleration.to_array(),
             angular_rate: angular_rate.to_array(),
         }))
+    }
+}
+
+/// The mean of what a mount felt and of how it turned, each mounts weighed by the time it holds
+/// for.
+#[derive(Debug, Clone, Copy, Default)]
+struct Mean {
+    specific_force: DVec3,
+    rates: DVec3,
+    /// The seconds it is the mean over.
+    seconds: f64,
+}
+
+impl Mean {
+    /// Take in what `mount` says it felt and how it turned, as holding for `seconds`. The mean
+    /// is kept as it goes, rather than summed and divided at the end, so that a mount that feels
+    /// and turns the same throughout is read as exactly that.
+    fn add(&mut self, mount: &wire::Motion, seconds: f64) {
+        let (specific_force, rates) = (DVec3::from_array(mount.specific_force), DVec3::from_array(mount.rates));
+        if self.seconds == 0.0 {
+            *self = Self { specific_force, rates, seconds };
+            return;
+        }
+        self.seconds += seconds;
+        let share = seconds / self.seconds;
+        self.specific_force += (specific_force - self.specific_force) * share;
+        self.rates += (rates - self.rates) * share;
     }
 }
 

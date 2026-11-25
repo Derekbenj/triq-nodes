@@ -17,15 +17,17 @@ Each hears a body's `mounts: Input<Mounts>` and sends `reading`:
 
 | Kind | Sends | What it reads |
 | --- | --- | --- |
-| `imu` | `Imu` | the mount's specific force and rates, along its axes |
+| `imu` | `Imu` | the mean of the mount's specific force and rates since its reading before, along its axes |
 | `gnss` | `Gnss` | latitude, longitude and altitude of the mount, its velocity north, east and down, fix `FULL` |
 | `barometer` | `Barometer` | the standard air's pressure and temperature at the mount's altitude |
 | `magnetometer` | `Magnetometer` | the earth's field along the mount's axes, in tesla |
 
 A mount's `Motion` already says where it is, how it moves, which way it faces, its rates about its
-own axes and the specific force there: a sensor adds only its own errors. The earth (where the
-world's origin is on the globe, the standard air, the magnetic field) is `triq_models::earth`. A
-sensor that needs the origin is given the same `origin` setting an estimator is.
+own axes and the specific force there: a sensor adds only its own errors. The place, velocity and
+attitude are of the moment of the mounts; the rates and specific force are means over the world's
+step that ended then. The earth (where the world's origin is on the globe, the standard air, the
+magnetic field) is `triq_models::earth`. A sensor that needs the origin is given the same `origin`
+setting an estimator is.
 
 ## How a sensor reads
 
@@ -41,6 +43,16 @@ sensor that needs the origin is given the same `origin` setting an estimator is.
 - **A gap in the mounts.** The first mounts after a gap is read, late, for the last time of the
   grid in the gap; the others in the gap have no reading, and the grid goes on from where it was.
   At 10 Hz, mounts at 0, 0.1, 0.55, 0.6, 0.65 and 0.7 s are read at 0, 0.1, 0.55, 0.6 and 0.7 s.
+- **What an IMU reads is a mean.** Each mounts says what its mount felt and how it turned over its
+  world's step, as a mean. An IMU's reading is the mean of those since its reading before, each
+  mounts held for the time since the mounts heard before it: at 100 Hz on a world of 400 Hz, of
+  four steps; at 150 Hz of three or two, so that a second of readings, each held for the time since
+  the one before, sums to what the second of mounts did; at the world's rate, of one. The mean of
+  the means of equal steps is the mean over all of them, exactly. After a gap the first mounts
+  stands for all of it, as it is all that is known of it, and mounts of the same moment as the last
+  stand for no time. The first reading, and the first after the world starts again, is what the
+  first mounts heard says. The receiver, the barometer and the magnetometer read a place, a
+  velocity, a pressure and a field at the moment of the mounts they read.
 - **Every mounts waiting is read, in order**, so the clock sees each time. Mounts of the same
   moment as the last are passed over.
 - **Time that goes back** (the world started again) starts the sensor again, errors and all, as a
@@ -60,7 +72,8 @@ sensor that needs the origin is given the same `origin` setting an estimator is.
   readings on every run on one platform. The random bits are the same on every machine, but the
   normals go through `ln` and `cos`, and the errors' steps through `exp`, which are the platform's
   and may differ in their last bits between operating systems, as the earth's field and air may.
-  With every error at zero a reading is exactly the truth.
+  With every error at zero a reading is exactly the truth: for an IMU, the mean of it since its
+  reading before.
 - **Two sensors of one kind with the same seed have the same errors**, and every default seed is
   0. Give each sensor its own seed.
 
@@ -271,6 +284,17 @@ WGS84's radii at the origin that an estimator uses too.
 (`noise.rs:265`, `cpp:171-179, 196-198`). Neither is here: at rest the body's own specific force is
 right (a mount still at the start of a climb at one g feels two g, and reads them), and a
 sensor's noise does not know whether the motors are armed.
+
+**An IMU read slower than the world passed on only the last step's mean** (`src/imu.rs`, `read`):
+the mount's specific force and rates of the mounts it was read at. At 100 Hz on a world of 400 Hz
+that is the last quarter of the time it is read over, whose middle is 1.5 steps, 3.75 ms, after
+the reading's: what changes at a rate ẋ was read 3.75 ms of ẋ off (0.0375 rad/s on a body spinning
+up at 10 rad/s²), and what changes faster than the IMU reads was sampled rather than averaged.
+An estimator that takes a reading to hold over the time since the one before then integrates the
+wrong mean, and is first order in the IMU's period. A reading is the mean of the mounts heard since
+the one before, each held for its time. Its errors are added to that mean as they were: the white
+noise of a reading over 1/hz, of variance N²·hz, is already that of a mean over 1/hz, and the noise
+tests pass unchanged.
 
 **Seeds.** The C++'s biases come from a generator seeded with 0 (`cpp:46`), the same on every run,
 and its noise from one seeded by the clock (`cpp:47`), different on every run. Here `seed` decides
