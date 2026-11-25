@@ -724,6 +724,7 @@ fn its_settings_read_as_json_with_any_of_them_and_refuse_what_they_do_not_know()
             landing_depth: 0.5,
             settle_speed: 0.1,
             settle_seconds: 1.0,
+            min_height: 0.5,
         }
     );
     assert_eq!(read("{}").unwrap(), defaults);
