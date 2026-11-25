@@ -140,9 +140,10 @@ fn with_a_receiver_good_to_centimetres_its_height_is_too_where_the_barometers_al
 }
 
 /// Stand ten seconds on this workspace's sensors, and then be 20 m higher at once, as a vehicle
-/// moved by hand in a physics world is: how far down was from the truth before, and is seven
-/// seconds after; and what the estimator said in between.
-fn moved_up(down: Down) -> (f64, f64, Vec<String>) {
+/// moved by hand in a physics world is, the barometer silent for the first `silent` seconds after:
+/// how far down was from the truth before, and is twelve seconds after; and what the estimator
+/// said in between.
+fn moved_up(down: Down, silent: f64) -> (f64, f64, Vec<String>) {
     let settings = RoscopterSettings::default();
     let sensors = Sensors::noisy(Origin::default(), this_workspaces_sensors(), 3);
     let mut run = Run::new(settings.clone(), sensors, Flight::still(standing()), 200);
@@ -150,7 +151,11 @@ fn moved_up(down: Down) -> (f64, f64, Vec<String>) {
     run.fly(10.0);
     let before = down_error(&run);
     run.flight.truth.position.z -= 20.0;
-    let notes = run.fly(7.0).into_iter().flat_map(|(_, answer)| answer.notes).collect();
+    run.pressures = false;
+    let mut flown = run.fly(silent);
+    run.pressures = true;
+    flown.extend(run.fly(12.0 - silent));
+    let notes = flown.into_iter().flat_map(|(_, answer)| answer.notes).collect();
     (before, down_error(&run), notes)
 }
 
@@ -160,13 +165,27 @@ fn a_vehicle_moved_20_m_up_is_found_where_it_is() {
     // Then the pressures are taken for what the barometer is off by, and the fix for how high the
     // vehicle is, which leaves the barometer's account where the pressures put it. The height is
     // then as far from the truth as it was before the move, by the receiver's slow error, give or
-    // take what that wanders in seven seconds; and with those two ways back it is found: it says
-    // nothing more.
-    let (before, after, notes) = moved_up(Down::Both);
-    assert!((after - before).abs() < 1.0, "{before} m off before, {after} m after: {notes:?}");
-    assert!(notes.iter().any(|note| note.contains("above where it had itself")), "{notes:?}");
-    assert!(notes.iter().any(|note| note.contains("what the barometer is off by")), "{notes:?}");
+    // take what that wanders in twelve seconds; and with those two ways back it is found: seven
+    // seconds on, long enough to be locked out again, it has said nothing more.
+    let (before, after, notes) = moved_up(Down::Both, 0.0);
+    assert!((after - before).abs() < 1.5, "{before} m off before, {after} m after: {notes:?}");
     assert_eq!(notes.len(), 2, "{notes:?}");
+    assert!(notes[0].contains("what the barometer is off by"), "{notes:?}");
+    assert!(notes[1].contains("above where it had itself"), "{notes:?}");
+}
+
+#[test]
+fn it_is_found_as_well_when_the_fix_is_taken_before_the_pressures() {
+    // The barometer says nothing for half a second after the move, so its pressures have been
+    // refused for five seconds half a second after the fixes have. The fix is taken first: down
+    // is where the vehicle is, and the barometer's account, which the fix does not move, is still
+    // where the vehicle was, so the pressures go on being refused until they are taken in their
+    // turn. Then it is found, and says nothing more.
+    let (before, after, notes) = moved_up(Down::Both, 0.5);
+    assert!((after - before).abs() < 1.5, "{before} m off before, {after} m after: {notes:?}");
+    assert_eq!(notes.len(), 2, "{notes:?}");
+    assert!(notes[0].contains("above where it had itself"), "{notes:?}");
+    assert!(notes[1].contains("what the barometer is off by"), "{notes:?}");
 }
 
 #[test]
@@ -174,8 +193,8 @@ fn roscopters_own_takes_a_vehicle_moved_20_m_up_for_a_change_in_the_weather() {
     // It has its height from the barometer alone: the fixes, whose altitude it does not read, go
     // in as before, and when every pressure has been refused for five seconds it anchors its
     // barometer again where it has itself. It stays 20 m under where the vehicle is.
-    let (before, after, notes) = moved_up(Down::Barometer);
-    assert!((after - before - 20.0).abs() < 1.0, "{before} m off before, {after} m after: {notes:?}");
+    let (before, after, notes) = moved_up(Down::Barometer, 0.0);
+    assert!((after - before - 20.0).abs() < 1.5, "{before} m off before, {after} m after: {notes:?}");
     assert!(notes.iter().any(|note| note.contains("it anchors the barometer again")), "{notes:?}");
 }
 
