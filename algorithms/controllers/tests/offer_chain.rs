@@ -1,19 +1,21 @@
 //! A trajectory follower and the cascade after it, as nodes wired as a stack wires them: an
 //! attached path sends them estimates and trajectories, and a listener hears the cascade's
-//! wrenches. A node paused in flight and resumed, and the goodbye after a landing reaching the end
+//! wrenches, and the follower's commands. A node paused in flight and resumed, and the goodbye after a landing reaching the end
 //! of the chain.
 //!
-//! The vehicle is 2 kg under 10 m/s², level and still. The follower's loops are inert, so what it
-//! asks is the trajectory's own acceleration: 2 m/s² north is a pitch of atan2(−2, 10) with the
-//! weight, 20 N, and the cascade's default pitch loop turns that into 5 N m per radian of it. Held
-//! level, the cascade asks for no torque. Estimates are a sixteenth of a second apart in their own
-//! time, from 1 s, and each is sent once both nodes have taken the one before: what is followed is
-//! followed for half a second, eight of them.
+//! The vehicle is 2 kg under 10 m/s², level and still, on the ground at the origin. The follower's
+//! loops are inert but for its down loop, 2 m/s² per m, so what it asks is the trajectory's own
+//! acceleration: 2 m/s² north is a pitch of atan2(−2, 10) with the weight, 20 N, and the cascade's
+//! default pitch loop turns that into 5 N m per radian of it. Held still, the cascade asks for no
+//! torque and the weight. Estimates are a sixteenth of a second apart in their own time, from 1 s,
+//! and each is sent once both nodes have taken the one before: what is followed is followed for
+//! half a second, eight of them. The follower sees the ground carry the vehicle once, for its
+//! default second, sixteen of them, it has asked no more than 0.9 g of a still vehicle.
 use serde_json::json;
 use std::time::{Duration, Instant};
 use triq::prelude::*;
 use triq_algorithm_controllers::{CASCADE, TRAJECTORY_FOLLOWER};
-use triq_message_types::{Motion, Trajectory, Wrench};
+use triq_message_types::{ControlCommand, Motion, Trajectory, Wrench};
 
 #[derive(Ports)]
 struct Path {
@@ -24,6 +26,7 @@ struct Path {
 #[derive(Ports)]
 struct Listener {
     wrench: Input<Wrench>,
+    command: Input<ControlCommand>,
 }
 
 fn at(n: u32) -> Motion {
@@ -45,12 +48,24 @@ fn level(time: f64) -> Wrench {
     Wrench { time, force: [0.0, 0.0, -20.0], torque: [0.0; 3] }
 }
 
+/// At rest a metre below the vehicle, as where a landing ends is, under the ground: the down loop
+/// asks 2 m/s² down, 16 N, 0.8 g. `landed` says the vehicle has landed.
+fn under_the_ground(landed: bool) -> Trajectory {
+    Trajectory { position: [0.0, 0.0, 1.0], landed, ..Trajectory::default() }
+}
+
+/// What the cascade sends while it follows the follower's command for `under_the_ground`.
+fn pressing(time: f64) -> Wrench {
+    Wrench { time, force: [0.0, 0.0, -16.0], torque: [0.0; 3] }
+}
+
 /// A runtime of this test's own with a follower and a cascade, wired.
 fn started(test: &str) -> triq::Result<(Runtime, Path, Listener)> {
     let rt = Runtime::builder(&format!("{test}{}", std::process::id())).start()?;
     triq_algorithm_controllers::offer(&rt)?;
     let off = json!({ "kp": 0.0, "ki": 0.0, "kd": 0.0, "tau": 0.05 });
-    let follower = json!({ "mass": 2.0, "gravity": 10.0, "position": [off, off, off], "yaw": off });
+    let down = json!({ "kp": 2.0, "ki": 0.0, "kd": 0.0, "tau": 0.05 });
+    let follower = json!({ "mass": 2.0, "gravity": 10.0, "position": [off, off, down], "yaw": off });
     rt.spawn_kind(TRAJECTORY_FOLLOWER, "follower", Placement::Dedicated, follower)?;
     rt.spawn_kind(CASCADE, "cascade", Placement::Dedicated, json!({ "mass": 2.0, "gravity": 10.0 }))?;
     let (path, listener): (Path, Listener) = (rt.attach("path")?, rt.attach("listener")?);
@@ -60,6 +75,7 @@ fn started(test: &str) -> triq::Result<(Runtime, Path, Listener)> {
         ("path/trajectory", "follower/trajectory"),
         ("follower/command", "cascade/command"),
         ("cascade/wrench", "listener/wrench"),
+        ("follower/command", "listener/command"),
     ] {
         rt.connect(from, to)?;
     }
@@ -211,72 +227,86 @@ fn while_its_path_is_paused_the_follower_holds_the_place_at_rest_and_the_cascade
 }
 
 #[test]
-fn told_the_vehicle_has_landed_the_goodbye_reaches_the_end_of_the_chain_and_the_wrenches_stop_at_once() -> triq::Result
+fn told_the_vehicle_has_landed_once_it_sees_the_ground_the_goodbye_reaches_the_end_of_the_chain_at_once() -> triq::Result
 {
-    // From the 17th estimate on, the trajectory sent with each says the vehicle has landed, as a
-    // path manager that has landed says it for every estimate. The follower, which has taken the
-    // first, answers that estimate, and every one after, with a command that is not valid; the
-    // cascade, if it has not taken the first of those yet, answers the estimate with the last it
-    // followed, and then lets go. So no wrench answers an estimate after the 17th. In a stack the
-    // follower may take the landed trajectory one estimate later, as the path manager works it
-    // out from the same estimate: the last wrench answers the estimate of LANDED or the next,
-    // 2.5 ms later at 400 Hz. Before, it was a second: the follower's half second and then the
-    // cascade's.
+    // The follower presses the vehicle onto the ground from the 1st estimate, as at the end of a
+    // landing, and by the 17th, a second on, it has seen the ground carry it. From the 18th on, the
+    // trajectory sent with each says the vehicle has landed, as a path manager that has landed says
+    // it for every estimate. The follower, which has taken the first, answers that estimate, and
+    // every one after, with a command that is not valid; the cascade, if it has not taken the first
+    // of those yet, answers the estimate with the last it followed, and then lets go. So no wrench
+    // answers an estimate after the 18th. In a stack the follower may take the landed trajectory one
+    // estimate later, as the path manager works it out from the same estimate: the last wrench
+    // answers the estimate of LANDED or the next, 2.5 ms later at 400 Hz, if the follower has seen
+    // the ground for a second by then, as it has in an ordinary landing.
     let (rt, path, listener) = started("chain-landed")?;
-    for n in 0..=16 {
-        send(&rt, &path, n, Some(north()), true)?;
+    for n in 0..=17 {
+        send(&rt, &path, n, Some(under_the_ground(false)), true)?;
     }
-    path.trajectory.send(Trajectory { landed: true, ..north() })?;
-    wait_until_taken(&rt, "follower", "trajectory", 18);
-    send(&rt, &path, 17, None, true)?;
-    wait_until_taken(&rt, "cascade", "command", 17);
-    for n in 18..=60 {
-        send(&rt, &path, n, Some(Trajectory { landed: true, ..north() }), true)?;
+    path.trajectory.send(under_the_ground(true))?;
+    wait_until_taken(&rt, "follower", "trajectory", 19);
+    send(&rt, &path, 18, None, true)?;
+    wait_until_taken(&rt, "cascade", "command", 18);
+    for n in 19..=60 {
+        send(&rt, &path, n, Some(under_the_ground(true)), true)?;
     }
     // The follower's commands: one for each estimate it answered, 1 to 60.
     wait_until_taken(&rt, "cascade", "command", 60);
-    let heard = heard_until(&listener, at(16).time)?;
-    assert!(heard.ends_with(&[following(at(16).time)]), "{heard:?}");
+    let heard = heard_until(&listener, at(17).time)?;
+    assert!(heard.ends_with(&[pressing(at(17).time)]), "{heard:?}");
     let mut after = Vec::new();
     while let Some(wrench) = listener.wrench.recv()? {
         after.push(*wrench);
     }
-    assert!(after.iter().all(|wrench| wrench.time <= at(17).time), "{after:?}");
+    assert!(after.iter().all(|wrench| wrench.time <= at(18).time), "{after:?}");
     // Neither holds: a goodbye is not a failure.
     assert_eq!((errors(&rt, "follower").0, errors(&rt, "cascade").0), (0, 0));
     Ok(())
 }
 
 #[test]
-fn a_follower_paused_through_the_landing_hears_it_when_it_is_resumed_and_the_cascade_lets_go() -> triq::Result {
+fn a_follower_paused_through_the_landing_hears_it_when_it_is_resumed_and_lets_go_once_it_sees_the_ground()
+-> triq::Result {
     // Paused at the 9th estimate, the follower hears nothing while the vehicle lands: from the 17th
     // estimate the path says it has landed, with every estimate, and the cascade, its commands
     // stale, holds the vehicle still. Resumed at the 30th, the follower takes the newest trajectory
-    // waiting, which says it has landed, answers what waited with commands that are not valid,
-    // and the cascade lets go: no wrench answers an estimate after the 31st.
+    // waiting, which says it has landed, and answers what waited for it, the 9th to the 29th, none a
+    // gap from the one before: it follows the landed trajectory, pressing the vehicle onto the
+    // ground, and sees the ground carry it from the 9th, for a second at the 25th; from the 26th it
+    // answers with commands that are not valid. The cascade, which takes the newest of them, lets go:
+    // no wrench answers an estimate after the 29th, which it answered before the follower resumed.
     let (rt, path, listener) = started("chain-landed-paused")?;
     for n in 0..=8 {
         send(&rt, &path, n, Some(north()), true)?;
     }
     rt.pause("follower")?;
     for n in 9..=29 {
-        let landed = (n >= 17).then_some(Trajectory { landed: true, ..north() });
-        send(&rt, &path, n, landed.or(Some(north())), false)?;
+        send(&rt, &path, n, Some(under_the_ground(n >= 17)), false)?;
     }
     rt.resume("follower")?;
     wait_until_taken(&rt, "follower", "estimate", 30);
+    // Its commands: one for each of the 8 estimates it answered before its pause, and one for each
+    // of the 21 that waited for it.
+    wait_until_taken(&rt, "cascade", "command", 29);
     for n in 30..=40 {
-        send(&rt, &path, n, Some(Trajectory { landed: true, ..north() }), true)?;
+        send(&rt, &path, n, Some(under_the_ground(true)), true)?;
     }
-    // Its commands: one for each of the 8 estimates it answered before its pause, and one, not
-    // valid, for each of the 32 after, those that waited for it too.
     wait_until_taken(&rt, "cascade", "command", 40);
     let mut heard = Vec::new();
     while let Some(wrench) = listener.wrench.recv()? {
         heard.push(*wrench);
     }
     assert!(heard.iter().any(|wrench| wrench.time == at(29).time), "it held while the follower was paused: {heard:?}");
-    assert!(heard.iter().all(|wrench| wrench.time <= at(31).time), "{heard:?}");
+    assert!(heard.iter().all(|wrench| wrench.time <= at(29).time), "{heard:?}");
+    // Of the follower's last 32 commands, those to the 25th press the vehicle onto the ground, and
+    // from the 26th none is valid.
+    let mut commands = Vec::new();
+    while let Some(command) = listener.command.recv()? {
+        commands.push((command.time, command.valid, command.values[3]));
+    }
+    let expected: Vec<(f64, bool, f64)> =
+        (9..=40).map(|n| if n <= 25 { (at(n).time, true, 16.0) } else { (at(n).time, false, 0.0) }).collect();
+    assert_eq!(commands, expected);
     Ok(())
 }
 

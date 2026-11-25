@@ -18,7 +18,7 @@
 //!
 //! With the thrust, or the torque about any one axis, the wrong way round, every flight here
 //! fails (checked by turning each round in `Vehicle::step`).
-use glam::{DMat3, DQuat, DVec3};
+use glam::{DMat3, DQuat, DVec3, EulerRot};
 use std::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2, PI, TAU};
 use std::ops::Range;
 use triq_algorithm_controllers::{
@@ -33,6 +33,9 @@ const DT: f64 = 1.0 / 400.0;
 const GRAVITY: f64 = 9.81;
 const WEIGHT: f64 = 3.5 * GRAVITY;
 
+/// How far above the ground the reference vehicle's centre rests: half its height.
+const RESTING: f64 = 0.1;
+
 /// The reference vehicle: a multirotor of `triq-models` on its free rigid body.
 struct Vehicle {
     settings: Settings,
@@ -40,6 +43,10 @@ struct Vehicle {
     body: triq_models::Motion,
     mass: f64,
     inertia: DMat3,
+    /// Whether a ground at a down of 0 is under it, which stops it: on it, it rests level and still.
+    ground: bool,
+    /// Metres: how much higher than it is its estimate reads it.
+    reads_high: f64,
 }
 
 impl Vehicle {
@@ -49,7 +56,12 @@ impl Vehicle {
         let speed = (thrust / settings.rotors.len() as f64 / settings.thrust_constant).sqrt();
         state.speeds.iter_mut().for_each(|each| *each = speed);
         let blueprint = multirotor::blueprint(&settings).unwrap();
-        Self { settings, state, body, mass: blueprint.mass, inertia: blueprint.inertia }
+        Self { settings, state, body, mass: blueprint.mass, inertia: blueprint.inertia, ground: false, reads_high: 0.0 }
+    }
+
+    /// The same, over the ground, its estimate reading it `reads_high` metres higher than it is.
+    fn over_the_ground(self, reads_high: f64) -> Self {
+        Self { ground: true, reads_high, ..self }
     }
 
     /// At `position`, moving at `velocity`, at this attitude and these rates, with hovering's
@@ -78,11 +90,12 @@ impl Vehicle {
         Self::new(settings, body, reference.thrust)
     }
 
+    /// Its estimate at `time`.
     fn motion(&self, time: f64) -> Motion {
         let body = &self.body;
         Motion {
             time,
-            position: body.position.to_array(),
+            position: (body.position - self.reads_high * DVec3::Z).to_array(),
             velocity: body.velocity.to_array(),
             attitude: body.attitude.to_array(),
             rates: body.rates.to_array(),
@@ -106,7 +119,19 @@ impl Vehicle {
         else {
             unreachable!("a multirotor is pushed")
         };
-        self.body = rigid::step(self.mass, self.inertia, &self.body, &made, GRAVITY * DVec3::Z, DT);
+        let next = rigid::step(self.mass, self.inertia, &self.body, &made, GRAVITY * DVec3::Z, DT);
+        self.body = if self.ground && next.position.z > -RESTING {
+            let attitude = DQuat::from_rotation_z(next.attitude.to_euler(EulerRot::ZYX).0);
+            triq_models::Motion {
+                position: DVec3::new(next.position.x, next.position.y, -RESTING),
+                velocity: DVec3::ZERO,
+                attitude,
+                rates: DVec3::ZERO,
+                specific_force: attitude.inverse() * -GRAVITY * DVec3::Z,
+            }
+        } else {
+            next
+        };
     }
 }
 
@@ -152,11 +177,13 @@ fn tracks() -> [(&'static str, Box<dyn Track>); 2] {
     [("the cascade track", cascaded()), ("the quaternion track", flat())]
 }
 
-/// One moment of a flight: its time, the body then, and where it should have been.
+/// One moment of a flight: its time, the body then, where it should have been, and whether the
+/// controller answered its estimate.
 struct Moment {
     time: f64,
     body: triq_models::Motion,
     trajectory: Trajectory,
+    answered: bool,
 }
 
 impl Moment {
@@ -185,7 +212,7 @@ fn fly(track: &mut dyn Track, vehicle: &mut Vehicle, path: &dyn Fn(f64) -> Traje
         let trajectory = Trajectory { time, ..path(time) };
         let wrench = track.answer(&vehicle.motion(time), &trajectory);
         assert!(wrench.force.iter().chain(&wrench.torque).all(|value| value.is_finite()), "at {time} s: {wrench:?}");
-        flight.push(Moment { time, body: vehicle.body, trajectory });
+        flight.push(Moment { time, body: vehicle.body, trajectory, answered: true });
         vehicle.step(&wrench);
     }
     flight
@@ -697,7 +724,7 @@ fn the_quaternion_controller_flies_a_flip_through_90_degrees_of_pitch() {
         most_up = most_up.max(-(vehicle.body.attitude * DVec3::X).z);
         fell = fell.max(vehicle.body.position.z - here[2]);
         if time >= 8.0 {
-            let moment = Moment { time, body: vehicle.body, trajectory: hold(here)(time) };
+            let moment = Moment { time, body: vehicle.body, trajectory: hold(here)(time), answered: true };
             assert!(moment.off() < 0.1 && moment.tilt() < 0.01, "at {time} s: {:?}", vehicle.body);
         }
         vehicle.step(&wrench);
@@ -794,10 +821,11 @@ fn fly_paused(
     for n in 0..steps {
         let time = n as f64 * DT;
         let trajectory = (!manager_paused.contains(&time)).then(|| Trajectory { time, ..path(time) });
-        if let Some(wrench) = stack.answer(&vehicle.motion(time), trajectory, follower_paused.contains(&time)) {
+        let answered = stack.answer(&vehicle.motion(time), trajectory, follower_paused.contains(&time));
+        if let Some(wrench) = answered {
             heard = Some((time, wrench));
         }
-        flight.push(Moment { time, body: vehicle.body, trajectory: path(time) });
+        flight.push(Moment { time, body: vehicle.body, trajectory: path(time), answered: answered.is_some() });
         let wrench = heard.as_ref().filter(|(at, _)| time - at <= BODY_TIMEOUT).map(|(_, wrench)| wrench);
         vehicle.step_heard(wrench);
     }
@@ -987,13 +1015,15 @@ fn held_alone(vehicle: &mut Vehicle, seconds: f64) -> Vec<Moment> {
     let mut flight = Vec::with_capacity(steps);
     for n in 0..steps {
         let time = n as f64 * DT;
-        if let Some(wrench) = controller.answer(&vehicle.motion(time)).unwrap() {
+        let answered = controller.answer(&vehicle.motion(time)).unwrap();
+        if let Some(wrench) = answered {
             heard = Some((time, wrench));
         }
         flight.push(Moment {
             time,
             body: vehicle.body,
             trajectory: Trajectory { position: [0.0, 0.0, -50.0], ..Trajectory::default() },
+            answered: answered.is_some(),
         });
         let wrench = heard.as_ref().filter(|(at, _)| time - at <= BODY_TIMEOUT).map(|(_, wrench)| wrench);
         vehicle.step_heard(wrench);
@@ -1060,6 +1090,97 @@ fn each_track_knocked_into_a_spin_about_down_stops_it_without_climbing() {
             for moment in after(&flight, 12.0) {
                 assert!(moment.heading_off().abs() < 0.01, "{name} at {} s: {} rad", moment.time, moment.heading_off());
             }
+        }
+    }
+}
+
+/// When the vehicle first rests on the ground in `flight`.
+fn touchdown(flight: &[Moment]) -> Option<f64> {
+    let resting = |moment: &&Moment| moment.body.position.z == -RESTING && moment.body.velocity == DVec3::ZERO;
+    flight.iter().find(resting).map(|moment| moment.time)
+}
+
+/// When the controller last answered an estimate in `flight`.
+fn last_answered(flight: &[Moment]) -> Option<f64> {
+    flight.iter().rev().find(|moment| moment.answered).map(|moment| moment.time)
+}
+
+#[test]
+fn told_it_has_landed_while_it_hovers_each_track_brings_the_vehicle_down_and_lets_go_only_once_it_rests() {
+    // A path manager takes a vehicle that hovers for one that stands, its follower paused and its
+    // controller holding it, and says it has landed; the follower, resumed, is told so, at rest
+    // where the landing ended, under the ground. It follows that until it sees for itself that the
+    // ground carries the vehicle.
+    //
+    // 12 m up, with the landing depth of 12 m a flight on a receiver's altitude needs, and the
+    // estimate reading it 9 m low, right, or 9 m high: the down loop is asked to go no more than its
+    // window, 3 m, below the vehicle all the way down. That is kp·3 = 12 m/s², held to its 3.77, less
+    // kd = 3.5 per m/s of the speed down, with what its integral learns, ki·3 = 0.15 m/s² each second
+    // of the 6 s it takes at most: it comes down no faster than (12 + 0.9)/3.5 = 3.69 m/s, the
+    // window's speed. 0.3 m up at the defaults, a depth of 0.5 m: no faster than kp·0.8/kd = 0.91
+    // m/s. Resting on the ground, it is pressed onto it with at most 0.616 g, or 0.755 g at the
+    // defaults, no more than 0.9, and still: the follower lets go a settle second after it comes to
+    // rest, and the controller with it, so the rotors stop a quarter second later, on the ground.
+    // Let go as soon as it was told, the vehicle fell from where it hovered: 11.9 m at 14 m/s.
+    for (up, depth, reads_high, fastest, seconds) in [
+        (12.0, 12.0, -9.0, 3.69, 10.0),
+        (12.0, 12.0, 0.0, 3.69, 10.0),
+        (12.0, 12.0, 9.0, 3.69, 10.0),
+        (0.3, 0.5, 0.0, 0.91, 3.0),
+    ] {
+        for (name, mut stack) in stacks() {
+            let said = format!("{name}, {up} m up, a depth of {depth} m, read {reads_high} m high");
+            let mut vehicle =
+                Vehicle::at([0.0, 0.0, -up], [0.0; 3], DQuat::IDENTITY, [0.0; 3]).over_the_ground(reads_high);
+            let landed = |_| Trajectory { position: [0.0, 0.0, depth], landed: true, ..Trajectory::default() };
+            let flight = fly_paused(stack.as_mut(), &mut vehicle, &landed, seconds, 0.0..0.0, 0.0..0.0);
+            let down = farthest(flight.iter().map(|moment| moment.body.velocity.z));
+            assert!(down < fastest, "{said}: down at {down} m/s");
+            let rested = touchdown(&flight).unwrap_or_else(|| panic!("{said}: it never came to rest"));
+            for moment in after(&flight, rested) {
+                assert!(moment.body.position.z == -RESTING, "{said}, at {} s: {}", moment.time, moment.body.position);
+            }
+            let last = last_answered(&flight).unwrap_or_else(|| panic!("{said}: it was never answered"));
+            assert!(
+                last >= rested + 1.0 - 1e-9 && last <= rested + 1.0 + 2.0 * DT,
+                "{said}: rested at {rested} s, let go after {last} s"
+            );
+        }
+    }
+}
+
+/// At rest half a metre under the ground, as where a landing ends; from `landed` seconds on, saying
+/// that it has landed.
+fn landing_ended(landed: f64) -> impl Fn(f64) -> Trajectory {
+    move |t| Trajectory { position: [0.0, 0.0, 0.5], landed: t >= landed, ..Trajectory::default() }
+}
+
+#[test]
+fn a_follower_kept_from_running_across_landed_on_the_ground_lets_go_a_settle_second_after_it_resumes() {
+    // Pressing the vehicle onto the ground at the end of a landing, the follower is paused at 1.5 s,
+    // for 0.6 s or 2 s, and meanwhile its trajectory comes to say the vehicle has landed. While it is
+    // paused, its controller follows its last command for half a second and then holds the vehicle
+    // still, which on the ground is to carry its weight: it rests. Resumed, the follower hears the
+    // vehicle has landed; what it saw before its pause is not what it sees now, so it sees for
+    // itself again, asking 0.755 g of a still vehicle, and lets go a settle second after its first
+    // step, a step after it resumes. Before, it let go at once.
+    for pause in [0.6, 2.0] {
+        for (name, mut stack) in stacks() {
+            let mut vehicle =
+                Vehicle::at([0.0, 0.0, -RESTING], [0.0; 3], DQuat::IDENTITY, [0.0; 3]).over_the_ground(0.0);
+            let resumed = 1.5 + pause;
+            let flight =
+                fly_paused(stack.as_mut(), &mut vehicle, &landing_ended(1.8), resumed + 3.0, 0.0..0.0, 1.5..resumed);
+            for moment in &flight {
+                let height = -moment.body.position.z;
+                assert!(height < RESTING + 1e-3, "{name}, paused {pause} s, at {} s: {height} m up", moment.time);
+            }
+            let last = last_answered(&flight).expect("it was answered");
+            let first = resumed + DT;
+            assert!(
+                last >= first + 1.0 - 1e-9 && last <= first + 1.0 + 2.0 * DT,
+                "{name}, paused {pause} s: let go after {last} s"
+            );
         }
     }
 }
