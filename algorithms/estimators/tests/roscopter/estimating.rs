@@ -117,6 +117,7 @@ fn starting_again_forgets_what_it_was_refusing() {
         if answer.estimate.is_some() {
             break answer.status.rejected_gnss;
         }
+        assert!(run.flight.truth.time < 10.0, "it has not found itself again by 10 s");
     };
     assert!((run.flight.truth.time - 6.3).abs() < 1e-9, "found again at {} s", run.flight.truth.time);
     run.sensors.gnss_offset = DVec3::new(0.0, 20.0, 0.0);
@@ -148,6 +149,18 @@ fn when_the_weather_changes_every_pressure_is_refused_until_the_barometer_is_anc
         assert_eq!(status.rejected_barometer, 500);
         assert!((motion.position[2] - truth.position.z).abs() < 1e-3, "{motion:?}");
     }
+}
+
+#[test]
+fn climbing_300_m_its_down_is_where_it_is() {
+    // Rising at 10 m/s for 30 s, read exactly: the barometer's pressures follow the standard
+    // air's curve, and so does what the filter expects of them, so that 300 m up its down is the
+    // truth to a centimetre. Along the slope where it was calibrated, it was 4.5 m off.
+    let rising = Truth { velocity: DVec3::new(0.0, 0.0, -10.0), ..standing() };
+    let mut run = Run::new(RoscopterSettings::default(), Sensors::exact(Origin::default()), Flight::still(rising), 400);
+    run.fly(30.0);
+    let off = run.error()[2];
+    assert!(off.abs() < 0.01, "{off} m, {} m up", -run.flight.truth.position.z);
 }
 
 #[test]
@@ -256,16 +269,15 @@ fn in_flight_with_exact_readings_the_estimate_follows_the_truth_in_the_worlds_ax
 #[test]
 fn the_steps_error_in_flight_falls_as_the_square_of_the_step() {
     // Halving the step quarters what a second-order step leaves out, and halves what a
-    // first-order one does. The level position, the velocity and the attitude fall by more than
-    // three each time from 100 Hz to 400 Hz. Down's error is the barometer's model, the same at
-    // any rate.
+    // first-order one does. The level position, down, the velocity and the attitude fall by more
+    // than three each time from 100 Hz to 400 Hz. (Down's error was the barometer's straight line,
+    // 1.8 mm at any rate, until it followed the standard air's curve.)
     let errors = [100, 200, 400].map(errors_in_flight);
-    for state in [0, 2, 3] {
+    for state in 0..4 {
         for pair in errors.windows(2) {
             assert!(pair[0][state] / pair[1][state] > 3.0, "{state}: {:?}", errors.map(|error| error[state]));
         }
     }
-    assert!((errors[0][1] / errors[2][1] - 1.0).abs() < 0.01, "{:?}", errors.map(|error| error[1]));
 }
 
 #[test]

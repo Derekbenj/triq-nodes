@@ -584,9 +584,13 @@ impl Sensors {
 
     /// The down at which an estimator's barometer model, anchored at `anchor`, expects the
     /// pressure the barometer reads but for its white noise, as of its last reading: the
-    /// barometer's own account of down.
+    /// barometer's own account of down. The model is the standard air's curve, scaled so that
+    /// the anchor's pressure is where it was anchored.
     pub fn barometers_account(&self, truth: &Truth, anchor: &PressureAnchor) -> f64 {
-        anchor.down + (anchor.pressure - self.pressure_without_noise(truth)) / anchor.slope
+        let anchored = self.origin.altitude - anchor.down;
+        let scale = anchor.pressure / earth::air(anchored).unwrap().pressure;
+        let height = earth::pressure_altitude(self.pressure_without_noise(truth) / scale).unwrap();
+        self.origin.altitude - height
     }
 }
 

@@ -531,16 +531,20 @@ const STARTS_BAND: (f64, f64) = (11.497, 12.516);
 /// NEES: of its covariance against its error from the receiver's and the barometer's accounts, at
 /// the IMU reading it finds itself at.
 fn mean_starting_nees(flight: Flying) -> f64 {
+    mean_starting_nees_with(flight, &RoscopterSettings::default())
+}
+
+/// The same, with `settings`, on sensors as they say.
+fn mean_starting_nees_with(flight: Flying, settings: &RoscopterSettings) -> f64 {
     let each: Vec<f64> = std::thread::scope(|scope| {
         let threads: Vec<_> = (0..10u64)
             .map(|thread| {
                 scope.spawn(move || {
                     (0..100u64)
                         .map(|run| {
-                            let settings = RoscopterSettings::default();
-                            let errors = Errors::as_settings_say(&settings, 400.0);
+                            let errors = Errors::as_settings_say(settings, 400.0);
                             let sensors = Sensors::noisy(Origin::default(), errors, 100 * thread + run + 1);
-                            let mut run = Run::new(settings, sensors, flight(standing()), 400);
+                            let mut run = Run::new(settings.clone(), sensors, flight(standing()), 400);
                             run.find(2.0);
                             run.own_nees()
                         })
@@ -569,4 +573,16 @@ fn a_starts_covariance_is_what_its_errors_are_at_rest_cruising_climbing_and_in_a
         let nees = mean_starting_nees(flight);
         assert!(STARTS_BAND.0 < nees && nees < STARTS_BAND.1, "{name}: the start's mean NEES is {nees}");
     }
+}
+
+#[test]
+fn a_starts_covariance_has_what_the_gyroscopes_noise_turned_its_readings_by() {
+    // With a gyroscope twenty times as noisy as this workspace's, what its white noise turned the
+    // readings the start's means are made of by, a walk over the window of N²·T/3 a side on the
+    // whole, is the most of the start's attitude's variance: a thousand starts at rest have the
+    // mean NEES of a covariance that is right. Counted as N²·T/2, the walk's at its end, they would
+    // be under the band.
+    let settings = RoscopterSettings { gyroscope_noise: 20.0 * 0.00113, ..RoscopterSettings::default() };
+    let nees = mean_starting_nees_with(Flight::still, &settings);
+    assert!(STARTS_BAND.0 < nees && nees < STARTS_BAND.1, "the start's mean NEES is {nees}");
 }

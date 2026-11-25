@@ -284,3 +284,34 @@ fn every_note_of_a_run_is_reported() -> triq::Result {
         std::thread::sleep(Duration::from_millis(1));
     }
 }
+
+#[test]
+fn imu_readings_lost_before_it_could_take_them_are_said() -> triq::Result {
+    // Found and going, the node is held while 300 IMU readings are sent, more than the 256 its
+    // input keeps: the 44 oldest are overwritten before it hears them. When it runs again it says
+    // how many were lost, and crosses them as a gap.
+    let (rt, body, listener) = started("estimator-lost", json!({ "pressure_readings": 10 }))?;
+    for tick in 0..400 {
+        read_at(&body, tick)?;
+        if tick % 40 == 39 {
+            status_of(&listener, tick)?;
+        }
+    }
+    rt.pause("estimator")?;
+    for tick in 400..700 {
+        let time = 1.0 + f64::from(tick) / 400.0;
+        body.imu.send(Imu { time, acceleration: [0.0, 0.0, -GRAVITY], angular_rate: [0.0; 3] })?;
+    }
+    rt.resume("estimator")?;
+    assert!(status_of(&listener, 699)?.located);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let node = rt.inventory().nodes.into_iter().find(|node| node.name == "estimator").expect("the node is there");
+        let error = node.last_error.unwrap_or_default();
+        if error.contains("44 IMU readings") && error.contains("lost") {
+            return Ok(());
+        }
+        assert!(Instant::now() < deadline, "not said within five seconds: {error}");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}

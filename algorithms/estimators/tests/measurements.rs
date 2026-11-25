@@ -79,14 +79,29 @@ fn the_gnss_jacobian_is_the_derivative_of_what_a_fix_reads() {
     }
 }
 
+/// The default origin's height above the sea, in metres.
+const ORIGIN: f64 = 1387.0;
+
 #[test]
-fn the_barometer_reads_the_calibrated_pressure_where_it_was_calibrated_and_less_going_up() {
-    // Calibrated at 85 000 Pa 2 m below the origin, where pressure falls 10 Pa for each metre up.
+fn the_barometer_reads_the_calibrated_pressure_where_it_was_calibrated_and_the_standard_airs_curve_from_there() {
+    // Calibrated at 85 000 Pa 2 m below an origin 1387 m above the sea, where the standard air's
+    // pressure is P₀: at the height h it expects 85 000·P(h)/P₀, the standard air's curve scaled
+    // to what it read, so that weather that scales the air's pressure at every height alike is
+    // read right. 300 m up, the slope where it was calibrated is 4.5 m from the curve.
     let anchor = PressureAnchor { pressure: 85_000.0, down: 2.0, slope: -10.0, time: 0.0, variance: 0.01 };
-    let at = |down: f64| measurements::pressure(&state([0.0, 0.0, down], [0.0; 3], [0.0; 3]), &anchor).reading[0];
+    let at = |down: f64| {
+        measurements::pressure(&state([0.0, 0.0, down], [0.0; 3], [0.0; 3]), &anchor, ORIGIN).unwrap().reading[0]
+    };
+    let standard = |height: f64| earth::air(height).unwrap().pressure;
     assert_eq!(at(2.0), 85_000.0);
-    assert_eq!(at(-8.0), 84_900.0);
-    assert_eq!(at(12.0), 85_100.0);
+    for down in [-298.0, -98.0, -8.0, 12.0, 302.0] {
+        let expected = 85_000.0 * standard(ORIGIN - down) / standard(ORIGIN - 2.0);
+        assert!((at(down) - expected).abs() < 1e-8, "{down} m: {} against {expected}", at(down));
+    }
+    let slope = 85_000.0 / standard(ORIGIN - 2.0) * earth::air(ORIGIN - 2.0).unwrap().pressure_slope;
+    let line = 85_000.0 + slope * 300.0;
+    let off = (line - at(-298.0)) / slope;
+    assert!((off.abs() - 4.5).abs() < 0.1, "{off} m");
 }
 
 #[test]
@@ -104,8 +119,8 @@ fn the_pressure_jacobian_is_the_derivative_of_what_the_barometer_reads() {
     let mut random = Uniform(2);
     for _ in 0..100 {
         let x = random.state();
-        let analytic = measurements::pressure(&x, &anchor).jacobian;
-        let numeric = numerical(x, |x| measurements::pressure(&x, &anchor).reading);
+        let analytic = measurements::pressure(&x, &anchor, ORIGIN).unwrap().jacobian;
+        let numeric = numerical(x, |x| measurements::pressure(&x, &anchor, ORIGIN).unwrap().reading);
         // A difference of two pressures near 85 000 Pa, a few 1e-11 Pa apart in their last digit,
         // over 2e-6 m: good to 1e-5 Pa/m.
         assert!((analytic - numeric).amax() < 1e-4, "at {x}:\n{analytic}\n{numeric}");
