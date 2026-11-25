@@ -401,6 +401,19 @@ fn once_landed() {
 }
 
 #[test]
+fn landed_and_then_in_another_world_it_is_silent() {
+    // The world starts again, two seconds back: it forgets its mission and where it started, and
+    // is silent, saying nothing of a landing in a world that has had none, until it hears a
+    // mission.
+    let mut flight = landed();
+    let time = flight.time() - 2.0;
+    for n in 0..32 {
+        let estimate = Motion { time: time + f64::from(n) * DT, ..flight.vehicle };
+        assert_eq!(flight.route.step(&estimate), Ok(None), "at {}", estimate.time);
+    }
+}
+
+#[test]
 fn before_it_was_told_to_fly() {
     // Told to hold from the start, it keeps the mission it hears and waits, silent; told to return,
     // it goes on waiting. Told to land, it lands from where the estimate is, on the ground: a

@@ -17,23 +17,24 @@ struct Listener {
     wrench: Input<Wrench>,
 }
 
-/// A 20 N vehicle whose roll rate loop only integrates, 1 N m per rad/s each second, and whose
-/// other loops are inert: the roll torque is the integral of the roll rate error, and so says
-/// what time passed between the estimates.
+/// A 20 N vehicle whose roll rate loop only integrates, 1 N m per rad/s each second, so that the
+/// roll torque is the integral of the roll rate error, and says what time passed between the
+/// estimates; whose down velocity loop asks 0.5 g per m/s; and whose other loops are inert.
 fn settings() -> Value {
     let off = json!({ "kp": 0.0, "ki": 0.0, "kd": 0.0, "tau": 0.05, "min": -10.0, "max": 10.0 });
     let learning = json!({ "kp": 0.0, "ki": 1.0, "kd": 0.0, "tau": 0.05, "min": -10.0, "max": 10.0 });
-    json!({ "mass": 2.0, "gravity": 10.0, "rates": [learning, off, off] })
+    let sinking = json!({ "kp": 0.5, "ki": 0.0, "kd": 0.0, "tau": 0.05 });
+    json!({ "mass": 2.0, "gravity": 10.0, "rates": [learning, off, off], "velocity": [off, off, sinking] })
 }
 
 fn roll_at(rate: f64, thrust: f64) -> ControlCommand {
     ControlCommand { time: 0.0, mode: modes::BODY_RATES_THRUST, values: [rate, 0.0, 0.0, thrust], valid: true }
 }
 
-/// Estimates a sixteenth of a second apart in their own time, from 1 s: sent as fast as they go,
-/// so that no wall clock could give these times.
+/// Estimates a sixteenth of a second apart in their own time, from 1 s, of a level vehicle sinking
+/// at 0.4 m/s: sent as fast as they go, so that no wall clock could give these times.
 fn at(n: u32) -> Motion {
-    Motion { time: 1.0 + f64::from(n) / 16.0, ..Motion::ORIGIN }
+    Motion { time: 1.0 + f64::from(n) / 16.0, velocity: [0.0, 0.0, 0.4], ..Motion::ORIGIN }
 }
 
 fn wired(rt: &Runtime) -> triq::Result<(Vehicle, Listener)> {
@@ -78,11 +79,12 @@ fn wait_until_taken(rt: &Runtime, count: u64) {
     }
 }
 
-/// Level, carrying the 20 N vehicle's weight: what it holds when its commands stop coming. Its roll
-/// and pitch loops are the defaults', which ask nothing of a body that is level and still; its yaw
-/// rate loop is inert.
+/// What it holds when its commands stop coming: the vehicle still, at a velocity of nothing. Its
+/// down velocity loop asks 0.5 g per m/s of the 0.4 m/s it sinks at, 0.2 g up, so 1.2 weights,
+/// 24 N; level, as its roll and pitch loops, the defaults', ask nothing of a level body, and its
+/// yaw rate loop is inert. Held level with its weight, it would be asked for 20 N.
 fn held(n: u32) -> Wrench {
-    Wrench { time: at(n).time, force: [0.0, 0.0, -20.0], torque: [0.0; 3] }
+    Wrench { time: at(n).time, force: [0.0, 0.0, -24.0], torque: [0.0; 3] }
 }
 
 /// The node's errors so far, and the last, once it has `count` of them.
@@ -99,7 +101,7 @@ fn errors(rt: &Runtime, count: u64) -> (u64, Option<String>) {
 }
 
 #[test]
-fn a_command_is_followed_with_dt_from_the_estimates_and_once_stale_the_vehicle_is_held_level() -> triq::Result {
+fn a_command_is_followed_with_dt_from_the_estimates_and_once_stale_the_vehicle_is_held_still() -> triq::Result {
     let rt = Runtime::builder(&format!("cascade{}", std::process::id())).start()?;
     triq_algorithm_controllers::offer(&rt)?;
     assert!(rt.inventory().factories.iter().any(|factory| factory.kind == CASCADE));
@@ -122,7 +124,7 @@ fn a_command_is_followed_with_dt_from_the_estimates_and_once_stale_the_vehicle_i
         );
     }
     // Past that the command is stale, and said no goodbye: every estimate is answered, the vehicle
-    // held level with its weight, and the node says so once.
+    // held still, and the node says so once.
     for n in 9..=16 {
         assert_eq!(next_wrench(&listener)?, held(n));
     }

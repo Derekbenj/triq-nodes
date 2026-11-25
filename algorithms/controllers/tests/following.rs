@@ -501,6 +501,28 @@ fn an_estimate_less_than_a_second_older_than_the_last_is_passed_over_and_one_a_s
 }
 
 #[test]
+fn a_step_the_arithmetic_refuses_changes_nothing_and_the_next_is_stepped_from_the_last_it_took() {
+    // Estimates 0.04 s apart, the roll rate loop only integrating 1 N m per rad/s each second: the
+    // 2nd answers 0.04 N m. The 3rd has a position that is not a number, and the cascade refuses
+    // it; the 4th is stepped across the 0.08 s from the 2nd, and answers 0.12 N m.
+    let learning = PidGains { ki: 1.0, ..OFF };
+    let settings = CascadeSettings { rates: [learning, OFF, OFF], ..cascade_settings() };
+    let mut following = Following::new(Cascade::new(settings).unwrap(), 0.5);
+    following.hear(ControlCommand {
+        time: 0.0,
+        mode: modes::BODY_RATES_THRUST,
+        values: [1.0, 0.0, 0.0, 20.0],
+        valid: true,
+    });
+    let level = |n: u32| Motion { time: 1.0 + 0.04 * f64::from(n), ..Motion::ORIGIN };
+    following.answer(&level(0)).unwrap();
+    following.answer(&level(1)).unwrap();
+    near(&following.answer(&level(2)).unwrap().expect("it answers").torque, &[0.04, 0.0, 0.0]);
+    assert!(following.answer(&Motion { position: [f64::NAN, 0.0, 0.0], ..level(3) }).is_err());
+    near(&following.answer(&level(4)).unwrap().expect("it answers").torque, &[0.12, 0.0, 0.0]);
+}
+
+#[test]
 fn a_cascade_sends_nothing_before_its_first_command_nor_after_time_goes_back() {
     let mut following = Following::new(cascade(), 0.5);
     for n in 0..=10 {

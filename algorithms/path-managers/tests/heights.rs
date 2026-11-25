@@ -289,6 +289,26 @@ fn a_hold_from_lower_climbs_no_faster_than_its_takeoff_speed() {
 }
 
 #[test]
+fn a_return_from_lower_climbs_no_faster_than_its_takeoff_speed() {
+    // As the hold above: taking off at 0.25 m/s, told to return 0.21 m up, above where it started,
+    // it climbs to half a metre at no more than 0.25 m/s, where the limits allow 1 m/s.
+    let slow = RouteSettings { takeoff_speed: 0.25, ..settings() };
+    let mut route = Route::new(slow).unwrap();
+    route.hear(&[waypoint([0.0, 0.0, -2.0])], mission(0)).unwrap();
+    for n in 0..=60 {
+        sent(&mut route, f64::from(n) / 16.0);
+    }
+    route.set(RouteSettings { action: Action::Return, ..slow }).unwrap();
+    let mut fastest = 0.0f64;
+    for n in 61..=400 {
+        let (trajectory, _) = sent(&mut route, f64::from(n) / 16.0);
+        fastest = fastest.max(trajectory.velocity[2].abs());
+    }
+    assert!(fastest <= 0.25 * (1.0 + 1e-9) && fastest > 0.2, "{fastest}");
+    near(sent(&mut route, 30.0).0.position, [0.0, 0.0, -0.5]);
+}
+
+#[test]
 fn told_to_fly_or_go_on_from_low_it_takes_off_first() {
     // From the last of a landing, as from a hold there, setting off again climbs to the height it
     // takes off to first, 2 m, as it always has: no lower than the least height.
