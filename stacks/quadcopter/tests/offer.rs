@@ -1,5 +1,6 @@
-//! The kind `quadcopter_truth` on a runtime of the test's, offered by the library's own `offer`:
-//! what it is made of, how it is wired, where its nodes run, and the names it takes.
+//! The kinds `quadcopter_truth` and `quadcopter` on a runtime of the test's, offered by the
+//! library's own `offer`: what each is made of, how it is wired, where its nodes run, and the
+//! names it takes.
 #[path = "support/bench.rs"]
 mod bench;
 
@@ -9,14 +10,21 @@ use std::collections::BTreeMap;
 use triq::PoolInfo;
 use triq::prelude::*;
 use triq_algorithm_controllers::{CASCADE, CascadeSettings, FollowerSettings, TRAJECTORY_FOLLOWER};
+use triq_algorithm_estimators::ROSCOPTER;
 use triq_algorithm_path_managers::{MANAGER, RouteSettings};
 use triq_algorithm_path_planners::{PLANNER, PlannerSettings};
+use triq_algorithm_sensors::{
+    BAROMETER, BarometerSettings, GNSS, GnssSettings, IMU, ImuSettings, MAGNETOMETER, MagnetometerSettings,
+};
 use triq_physics_rapier::{MULTIROTOR, WorldSettings};
-use triq_stack_quadcopter::{BodySettings, POOL, QUADCOPTER_TRUTH, Quadcopter, longest_name, offer, runtime};
+use triq_stack_quadcopter::{
+    BodySettings, POOL, QUADCOPTER, QUADCOPTER_TRUTH, Quadcopter, longest_name, offer, runtime,
+};
 
 /// What a person types to make a quadcopter, and the pool its stack runs in: named here as they
 /// are typed, so that a name changed in the library is a test that fails.
 const KIND: &str = "quadcopter_truth";
+const ON_ESTIMATE: &str = "quadcopter";
 const STACK: &str = "stack";
 
 #[test]
@@ -138,5 +146,123 @@ fn a_runtime_without_the_pool_the_stacks_run_in_is_refused() -> triq::Result {
         panic!("the quadcopters were offered on a runtime with no pool for their stacks");
     };
     assert!(why.contains(STACK), "{why}");
+    Ok(())
+}
+
+#[test]
+fn the_kind_quadcopter_is_offered_beside_the_other_and_one_made_is_its_ten_nodes_wired_to_fly_on_its_estimate()
+-> triq::Result {
+    assert_eq!(QUADCOPTER, ON_ESTIMATE);
+    let runtime = runtime(&unique("estimated"))?;
+    let _world = offer(&runtime, WorldSettings::default())?;
+    let factories = runtime.inventory().factories;
+    let kinds: Vec<&str> = factories.iter().map(|factory| factory.kind.as_str()).collect();
+    for kind in [KIND, ON_ESTIMATE, IMU, GNSS, BAROMETER, MAGNETOMETER, ROSCOPTER] {
+        assert!(kinds.contains(&kind), "{kind} is not among {kinds:?}");
+    }
+    runtime.spawn_kind(ON_ESTIMATE, "alpha", Placement::Dedicated, json!(null))?;
+    let nodes = named(&runtime, "alpha.");
+    let members = ["baro", "body", "cascade", "estimator", "follower", "gnss", "imu", "mag", "manager", "planner"];
+    assert_eq!(nodes, members.map(|member| format!("alpha.{member}")));
+
+    let mut heard: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for name in &nodes {
+        let info = node(&runtime, name).expect("the node is there");
+        assert_eq!(info.group, "alpha", "{name}");
+        // The body is the world's; the sensors, the estimator and the stack run in the pool.
+        let placement = if name == "alpha.body" { None } else { Some(Placement::pool(STACK)) };
+        assert_eq!(info.placement, placement, "{name}");
+        for input in info.inputs {
+            let sources = input.sources.into_iter().map(|source| source.output).collect();
+            heard.insert(format!("{name}/{}", input.port.name), sources);
+        }
+    }
+    let from = |output: &str| vec![format!("{}/alpha.{output}", runtime.name())];
+    let wired = BTreeMap::from([
+        ("alpha.baro/mounts".to_owned(), from("body/mounts")),
+        ("alpha.body/rotors".to_owned(), vec![]),
+        ("alpha.body/wrench".to_owned(), from("cascade/wrench")),
+        ("alpha.cascade/command".to_owned(), from("follower/command")),
+        ("alpha.cascade/estimate".to_owned(), from("estimator/estimate")),
+        ("alpha.estimator/barometer".to_owned(), from("baro/reading")),
+        ("alpha.estimator/gnss".to_owned(), from("gnss/reading")),
+        ("alpha.estimator/imu".to_owned(), from("imu/reading")),
+        ("alpha.estimator/magnetometer".to_owned(), from("mag/reading")),
+        ("alpha.follower/estimate".to_owned(), from("estimator/estimate")),
+        ("alpha.follower/trajectory".to_owned(), from("manager/trajectory")),
+        ("alpha.gnss/mounts".to_owned(), from("body/mounts")),
+        ("alpha.imu/mounts".to_owned(), from("body/mounts")),
+        ("alpha.mag/mounts".to_owned(), from("body/mounts")),
+        ("alpha.manager/estimate".to_owned(), from("estimator/estimate")),
+        ("alpha.manager/mission".to_owned(), from("planner/mission")),
+    ]);
+    assert_eq!(heard, wired);
+    Ok(())
+}
+
+#[test]
+fn each_node_of_a_quadcopter_on_its_estimate_has_the_settings_its_group_gives_it() -> triq::Result {
+    let runtime = runtime(&unique("estimated_settings"))?;
+    let _world = offer(&runtime, WorldSettings::default())?;
+    runtime.spawn_kind(ON_ESTIMATE, "alpha", Placement::Dedicated, json!({ "ignored": true }))?;
+    let shown = |member: &str| node(&runtime, &format!("alpha.{member}")).map(|info| info.params);
+    let quadcopter = Quadcopter::default();
+    // The manager keeps clear of the ground by the margin; the estimator is told its sensors.
+    let margin = quadcopter.height_margin().expect("the default sensors give a margin");
+    let own = RouteSettings::default();
+    let manager = RouteSettings {
+        min_height: own.min_height + margin,
+        takeoff_height: own.takeoff_height + margin,
+        landing_depth: own.landing_depth + margin,
+        ..own
+    };
+    let estimator = quadcopter.estimator().expect("the default sensors make an estimator");
+    let follower = FollowerSettings { induced_drag: 0.05, ..FollowerSettings::default() };
+    let expected: [(&str, Value); 10] = [
+        ("body", serde_json::to_value(BodySettings::default())?),
+        ("planner", serde_json::to_value(PlannerSettings::default())?),
+        ("manager", serde_json::to_value(manager)?),
+        ("follower", serde_json::to_value(follower)?),
+        ("cascade", serde_json::to_value(CascadeSettings::default())?),
+        ("imu", serde_json::to_value(ImuSettings::default())?),
+        ("gnss", serde_json::to_value(GnssSettings::default())?),
+        ("baro", serde_json::to_value(BarometerSettings::default())?),
+        ("mag", serde_json::to_value(MagnetometerSettings::default())?),
+        ("estimator", serde_json::to_value(estimator)?),
+    ];
+    for (member, settings) in expected {
+        assert_eq!(shown(member), Some(settings), "{member}");
+    }
+    Ok(())
+}
+
+#[test]
+fn in_a_world_of_another_rate_a_quadcopters_imu_reads_at_the_worlds() -> triq::Result {
+    let runtime = runtime(&unique("rate"))?;
+    let _world = offer(&runtime, WorldSettings { rate_hz: 250.0 })?;
+    runtime.spawn_kind(ON_ESTIMATE, "alpha", Placement::Dedicated, json!(null))?;
+    let imu = node(&runtime, "alpha.imu").map(|info| info.params);
+    assert_eq!(imu, Some(serde_json::to_value(ImuSettings { hz: 250.0, ..ImuSettings::default() })?));
+    Ok(())
+}
+
+#[test]
+fn on_its_estimate_a_name_one_longer_than_the_longest_is_refused_and_says_why() -> triq::Result {
+    // triq's 32 characters for a node's whole name, less `.estimator`.
+    let longest_on_estimate = longest_name(&Quadcopter::default().on_estimate()?);
+    assert_eq!(longest_on_estimate, 22);
+    let runtime = runtime(&unique("estimated_names"))?;
+    let mut test = Test::new(&runtime)?;
+    let longest = "q".repeat(longest_on_estimate);
+    test.spawn_on_estimate(&longest)?;
+    let longer = "q".repeat(longest_on_estimate + 1);
+    let Err(Error::Name(why)) = runtime.spawn_kind(ON_ESTIMATE, &longer, Placement::Dedicated, json!(null)) else {
+        panic!("a quadcopter called {longer} was made");
+    };
+    assert!(why.contains(&format!("{longer}.estimator")) && why.contains("32"), "{why}");
+    assert_eq!(named(&runtime, &format!("{longer}.")), Vec::<String>::new());
+    test.step()?;
+    assert!(test.heard.listed(&format!("{longest}.body")).is_some(), "{:?}", test.heard.bodies);
+    assert_eq!(test.heard.bodies.len(), 1, "{:?}", test.heard.bodies);
     Ok(())
 }

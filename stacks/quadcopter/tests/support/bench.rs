@@ -1,13 +1,17 @@
 //! What the tests over triq share: a node the test holds, which hears the quadcopters it is told
 //! to and the world's list of bodies, a world the test steps, and waits with deadlines. Included
 //! with `#[path]`; each test uses some of it.
+//!
+//! Each step waits for every quadcopter that answered the step before: its cascade's wrench, and
+//! on its estimate its estimator's status, which it sends for every IMU reading from the first,
+//! so that a world stepped by a test does not run ahead of the IMU's readings and lose them.
 #![allow(dead_code)]
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 use triq::NodeInfo;
 use triq::prelude::*;
-use triq_message_types::{self as wire, Navigation};
+use triq_message_types::{self as wire, EstimatorStatus, Navigation};
 use triq_physics_rapier::{Physics, WorldSettings};
 
 /// A runtime name no other test process uses, with `tag` for the test within this one.
@@ -31,6 +35,8 @@ pub struct Bench {
     pub wrench: Input<wire::Wrench>,
     pub navigation: Input<Navigation>,
     pub bodies: Input<[wire::Body], wire::World>,
+    pub estimate: Input<wire::Motion>,
+    pub status: Input<EstimatorStatus>,
 }
 
 /// What the bench has heard of each quadcopter, by its name, and the world's newest list.
@@ -53,6 +59,9 @@ pub struct Heard {
     /// For each body 2 mm or more above where it rests, how fast it was going down then.
     aloft: BTreeMap<String, f64>,
     pub bodies: Vec<wire::Body>,
+    /// Each estimator's newest estimate, and its newest status.
+    pub estimate: BTreeMap<String, wire::Motion>,
+    pub status: BTreeMap<String, EstimatorStatus>,
 }
 
 /// A world on the test's runtime, stepped by the test, and the bench that hears it.
@@ -63,6 +72,8 @@ pub struct Test<'r> {
     pub heard: Heard,
     /// The quadcopters whose cascade answered the last step: the next step waits for them.
     answering: BTreeSet<String>,
+    /// The quadcopters whose estimator answered the last step: the next step waits for them too.
+    estimating: BTreeSet<String>,
 }
 
 /// The quadcopter a sample came from: `runtime/alpha.cascade/wrench` is from `alpha`, and
@@ -83,7 +94,8 @@ impl<'r> Test<'r> {
         let world = triq_stack_quadcopter::offer(runtime, WorldSettings::default())?;
         let bench: Bench = runtime.attach("bench")?;
         runtime.connect("world/bodies", "bench/bodies")?;
-        Ok(Self { runtime, world, bench, heard: Heard::default(), answering: BTreeSet::new() })
+        let (answering, estimating) = (BTreeSet::new(), BTreeSet::new());
+        Ok(Self { runtime, world, bench, heard: Heard::default(), answering, estimating })
     }
 
     /// A quadcopter called `name`, which the bench hears.
@@ -93,6 +105,22 @@ impl<'r> Test<'r> {
         self.runtime.connect(&format!("{name}.body/state"), "bench/state")?;
         self.runtime.connect(&format!("{name}.cascade/wrench"), "bench/wrench")?;
         self.runtime.connect(&format!("{name}.manager/navigation"), "bench/navigation")
+    }
+
+    /// A quadcopter on its estimate called `name`, which the bench hears, its estimator too.
+    pub fn spawn_on_estimate(&mut self, name: &str) -> triq::Result {
+        let kind = triq_stack_quadcopter::QUADCOPTER;
+        self.runtime.spawn_kind(kind, name, Placement::Dedicated, json!(null))?;
+        for (output, input) in [
+            ("body/state", "state"),
+            ("cascade/wrench", "wrench"),
+            ("manager/navigation", "navigation"),
+            ("estimator/estimate", "estimate"),
+            ("estimator/status", "status"),
+        ] {
+            self.runtime.connect(&format!("{name}.{output}"), &format!("bench/{input}"))?;
+        }
+        Ok(())
     }
 
     /// Give `name` a mission, as `triq set <runtime>/<name>.planner` does, and wait until its
@@ -119,8 +147,11 @@ impl<'r> Test<'r> {
             self.listen()?;
             let late: BTreeSet<String> =
                 self.answering.iter().filter(|name| self.heard.wrench[*name] < time).cloned().collect();
-            if late.is_empty() || Instant::now() > deadline {
+            let lagging: BTreeSet<String> =
+                self.estimating.iter().filter(|name| self.heard.status[*name].time < time).cloned().collect();
+            if (late.is_empty() && lagging.is_empty()) || Instant::now() > deadline {
                 self.answering.retain(|name| !late.contains(name));
+                self.estimating.retain(|name| !lagging.contains(name));
                 break;
             }
             std::thread::sleep(Duration::from_micros(20));
@@ -128,6 +159,11 @@ impl<'r> Test<'r> {
         for (name, sent) in &self.heard.wrench {
             if *sent == time {
                 self.answering.insert(name.clone());
+            }
+        }
+        for (name, status) in &self.heard.status {
+            if status.time == time {
+                self.estimating.insert(name.clone());
             }
         }
         Ok(())
@@ -176,6 +212,12 @@ impl<'r> Test<'r> {
         if let Some(list) = self.bench.bodies.latest()? {
             heard.bodies = list.to_vec();
         }
+        while let Some(estimate) = self.bench.estimate.recv()? {
+            heard.estimate.insert(quadcopter(estimate.source()), *estimate);
+        }
+        while let Some(status) = self.bench.status.recv()? {
+            heard.status.insert(quadcopter(status.source()), *status);
+        }
         Ok(())
     }
 }
@@ -185,6 +227,12 @@ impl Heard {
     pub fn off(&self, name: &str, place: [f64; 3]) -> f64 {
         let Some(state) = self.state.get(name) else { return f64::INFINITY };
         state.position.iter().zip(place).map(|(at, to)| (at - to).powi(2)).sum::<f64>().sqrt()
+    }
+
+    /// How far `name`'s estimate is from `place`.
+    pub fn estimate_off(&self, name: &str, place: [f64; 3]) -> f64 {
+        let Some(estimate) = self.estimate.get(name) else { return f64::INFINITY };
+        estimate.position.iter().zip(place).map(|(at, to)| (at - to).powi(2)).sum::<f64>().sqrt()
     }
 
     /// Whether `name`'s manager is in `phase` at `waypoint`.

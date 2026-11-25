@@ -1,14 +1,14 @@
-//! Quadcopters of the kind `quadcopter_truth` flown over triq, in a world the test steps. Each
-//! step waits until every quadcopter that answered the step before has answered it
-//! (`tests/support/bench.rs`), so that a flight does not hang on how busy the machine is. What
-//! a flight does is proven in `tests/flights.rs`; these show that the kind, made and wired as it
+//! Quadcopters of the kinds `quadcopter_truth` and `quadcopter` flown over triq, in a world the
+//! test steps. Each step waits until every quadcopter that answered the step before has answered
+//! it (`tests/support/bench.rs`), so that a flight does not hang on how busy the machine is. What
+//! a flight does is proven in `tests/flights.rs`; these show that each kind, made and wired as it
 //! is, flies in rapier's world, lands on its ground, and that quadcopters do not hear each other.
 #[path = "support/bench.rs"]
 mod bench;
 
 use bench::*;
 use serde_json::json;
-use triq_message_types::phases::{HOLDING, LANDED};
+use triq_message_types::phases::{HOLDING, LANDED, TAKING_OFF};
 use triq_stack_quadcopter::{Quadcopter, runtime};
 
 /// Within this of where it holds: the flights' 5 cm.
@@ -113,5 +113,106 @@ fn one_removed_is_gone_from_the_world_and_its_nodes_are_gone() -> triq::Result {
     assert!(test.heard.listed("bravo.body").is_none(), "{:?}", test.heard.bodies);
     assert!(test.heard.listed("alpha.body").is_some(), "{:?}", test.heard.bodies);
     assert_eq!(named(&runtime, "alpha.").len(), members.len());
+    Ok(())
+}
+
+/// On its estimate a quadcopter takes off to 13.32 m, from its estimate of where it stands, at
+/// 0.5 m/s: some 50 s, and up to 92 s when its height reads 11.32 m low. It holds 1 s, flies to
+/// its waypoint, and is still at it some 10 s later. Two minutes of world time is more than that.
+const ON_ESTIMATE_SECONDS: f64 = 120.0;
+
+/// How far its estimate may be from where it holds: three deviations of what the estimate's
+/// wander leaves, and 5 cm (`tests/flights.rs`, `STAYED`).
+const STAYED: f64 = 0.4;
+
+/// How far the truth may be from where it holds: three deviations of the receiver's slow error
+/// north and east, and the margin of its height, √(2·(3 × 1.5575)² + 11.32²) = 13.11 m, and
+/// `STAYED`.
+const SENSED: f64 = 13.6;
+
+/// A place at the least height a quadcopter on its estimate flies at, 11.82 m.
+fn at_the_least_height(north: f64, east: f64) -> [f64; 3] {
+    let least = Quadcopter::default().manager_on_estimate().expect("the default sensors give a margin").min_height;
+    [north, east, -least]
+}
+
+#[test]
+fn on_its_estimate_one_finds_itself_takes_off_and_holds_where_its_sensors_put_it() -> triq::Result {
+    let runtime = runtime(&unique("estimated"))?;
+    let mut test = Test::new(&runtime)?;
+    test.spawn_on_estimate("alpha")?;
+    // Its estimator finds itself a second after its first readings when they come in order, as
+    // the plain flights have them, and a fix or so later when a busy machine holds one back past
+    // the IMU's reading after it, which the estimator then refuses. Three seconds of world time is
+    // some twenty fixes more. Until then it sends a status for every reading, which says it has
+    // not, and nothing flies.
+    assert!(test.until(3.0, |heard| heard.estimate.contains_key("alpha"))?, "{:?}", test.heard.status.get("alpha"));
+    let found = test.heard.estimate["alpha"].time - test.heard.first["alpha"].time;
+    println!("it found itself {found:.3} s after its first readings");
+    assert!(test.heard.status["alpha"].located);
+    assert_eq!(test.heard.wrench.get("alpha"), None);
+    let here = at_the_least_height(5.0, 3.0);
+    test.mission("alpha", json!([{ "position": here }]))?;
+    let held = |heard: &bench::Heard| heard.in_phase("alpha", HOLDING, 0) && heard.estimate_off("alpha", here) < STAYED;
+    assert!(
+        test.until(ON_ESTIMATE_SECONDS, held)?,
+        "{:?}, {:?}",
+        test.heard.estimate.get("alpha"),
+        test.heard.phases.get("alpha")
+    );
+    // Five seconds on it holds there, by its estimate; the truth is where its sensors put it.
+    test.until(5.0, |_| false)?;
+    let (estimated, truly) = (test.heard.estimate_off("alpha", here), test.heard.off("alpha", here));
+    println!("five seconds into its hold, its estimate {estimated:.3} m and the truth {truly:.3} m from its waypoint");
+    assert!(
+        estimated < STAYED && truly < SENSED,
+        "{:?}, {:?}",
+        test.heard.estimate["alpha"],
+        test.heard.state["alpha"]
+    );
+    // What it refused depends on how busy the machine was: it is said, not promised.
+    let status = test.heard.status["alpha"];
+    let refused = [status.rejected_gnss, status.rejected_barometer, status.rejected_magnetometer];
+    println!("its estimator refused {refused:?} fixes, pressures and fields");
+    assert!(status.located, "{status:?}");
+    Ok(())
+}
+
+#[test]
+fn one_of_each_kind_in_one_world_do_not_hear_each_other() -> triq::Result {
+    let runtime = runtime(&unique("each"))?;
+    let mut test = Test::new(&runtime)?;
+    test.spawn("alpha")?;
+    test.spawn_on_estimate("bravo")?;
+    // The one on its estimate finds itself within 3 s, as above.
+    assert!(test.until(3.0, |heard| heard.estimate.contains_key("bravo") && heard.state.len() == 2)?);
+    let alpha = test.heard.first["alpha"];
+    // The one on its estimate is given a mission: it takes off, and the other stands unmoved,
+    // sending nothing.
+    let there = at_the_least_height(4.0, 4.0);
+    test.mission("bravo", json!([{ "position": there }]))?;
+    assert!(test.until(5.0, |heard| heard.in_phase("bravo", TAKING_OFF, -1))?, "{:?}", test.heard.phases.get("bravo"));
+    let held =
+        |heard: &bench::Heard| heard.in_phase("bravo", HOLDING, 0) && heard.estimate_off("bravo", there) < STAYED;
+    assert!(
+        test.until(ON_ESTIMATE_SECONDS, held)?,
+        "{:?}, {:?}",
+        test.heard.estimate.get("bravo"),
+        test.heard.phases.get("bravo")
+    );
+    assert!(test.heard.off("alpha", alpha.position) < 1e-6, "{:?}", test.heard.state["alpha"]);
+    assert_eq!(test.heard.wrench.get("alpha"), None);
+    // The one on the truth is given one: it flies to it, and the other holds where it was sent.
+    let here = [-3.0, -3.0, -3.0];
+    test.mission("alpha", json!([{ "position": here }]))?;
+    let flown = |heard: &bench::Heard| heard.in_phase("alpha", HOLDING, 0) && heard.off("alpha", here) < HELD;
+    assert!(
+        test.until(FLIGHT_SECONDS, flown)?,
+        "{:?}, {:?}",
+        test.heard.state.get("alpha"),
+        test.heard.phases.get("alpha")
+    );
+    assert!(test.heard.in_phase("bravo", HOLDING, 0) && test.heard.estimate_off("bravo", there) < STAYED);
+    assert!(test.heard.listed("alpha.body").is_some() && test.heard.listed("bravo.body").is_some());
     Ok(())
 }
