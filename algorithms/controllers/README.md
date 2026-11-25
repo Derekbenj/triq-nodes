@@ -805,8 +805,14 @@ every yaw loop takes the short way (the C++ wrapped yaw in the position modes on
 **A loop that sat out a mode.** Each loop keeps its last measurement however long it sits out, so
 in the reference a loop a new mode starts using differentiates across all the time it was idle:
 held over the origin, flown 100 m by velocity and asked to hold position again, the position loops
-differentiate 100 m in one step. Here a change of mode starts every loop's history again, and keeps
-what each has learned.
+differentiate 100 m in one step. Here a change of mode starts every loop's history again. A loop
+the new mode uses keeps what it has learned; **a loop out of use forgets**: one a step does not use
+starts again, and remembers nothing of an earlier use. A loop learns for the mode it serves, and
+what it learned there is wrong for the next use. The second review found the velocity loops, which
+on the first track a hold uses and nothing else, beginning a second hold with what the first had
+learned: a follower paused 2 s in a 3 m/s leg, resumed, and paused again in a still hover flew the
+vehicle 2.72 m back and kept it there, where with no hold before it stayed (`tests/tracks.rs`,
+`tests/cascade.rs`).
 
 **Euler angles and ±90°.** The angles come from the rotation matrix, pitch as the atan2 of how far
 the front axis points down over how far it points level, which is well conditioned near ±90°.
