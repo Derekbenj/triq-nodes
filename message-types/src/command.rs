@@ -171,9 +171,10 @@ pub struct ControlCommand {
     pub values: [f64; 4],
     /// Whether to follow it. One that is not valid tells the controller there is nothing to
     /// hold: it lets go at once, and what it drives stops. That is how whoever sends commands
-    /// says the flying is over, as after a landing. A sender that goes quiet without it has
-    /// failed with the vehicle in the air, and the controller then holds the vehicle level,
-    /// carrying its weight, for as long as it takes.
+    /// says the flying is over, as after a landing, and it goes on saying so while that is so.
+    /// A sender that goes quiet has failed with the vehicle in the air, and the controller then
+    /// brings the vehicle to rest as well as it can by itself and keeps it aloft, for as long
+    /// as it takes.
     pub valid: bool,
 }
 
