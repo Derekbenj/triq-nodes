@@ -185,6 +185,12 @@ pub fn app(runtime: Runtime, headless: bool, fps: f64) -> triq::Result<App> {
     Ok(app)
 }
 
+/// The runtime a program built by [`app`] keeps, for whatever the program offers on it once the
+/// scene's own kinds are there: a group of them, which can only be made of kinds already offered.
+pub fn runtime(app: &App) -> &Runtime {
+    &app.world().non_send::<Requests>().runtime
+}
+
 /// Do what other programs asked for since the last frame.
 fn serve_requests(world: &mut World) {
     let requests = world.non_send::<Requests>();

@@ -3,8 +3,8 @@
 //! A program asks this crate for two things, and each is one call:
 //!
 //! - [`offer`] puts `stereo_depth_cpu` nodes on the program's runtime. Each
-//!   takes the pictures of two cameras, `u8[] + Frame`, and sends metres as
-//!   `f32[] + Depth`.
+//!   takes the pictures of two cameras, `u8[] + Frame`, and the `Mounts` they
+//!   ride, and sends metres as `f32[] + Depth`.
 //! - [`views`] adds the views of those messages to the program's window of
 //!   views: `depth_view`, and `frame_view` for the pictures a depth map came
 //!   from. It needs the `views` feature.
@@ -14,9 +14,10 @@
 //! `node.rs` is the node: it takes a picture from each camera, pairs the two
 //! by when they were sent (`pairing.rs`), has a [`Matcher`] find every left
 //! pixel in the right picture (`matcher.rs` and its folder), cleans up what
-//! came of it (`post.rs`), and sends metres (`geometry.rs`). `synthetic.rs`
-//! is a spoofed stereo rig to test all of it against, and `metrics.rs` how
-//! good an answer is. The messages and their views are in
+//! came of it (`post.rs`), and sends metres (`geometry.rs`) by the baseline
+//! that [`baseline_m`], here, takes from the mounts the cameras ride.
+//! `synthetic.rs` is a spoofed stereo rig to test all of it against, and
+//! `metrics.rs` how good an answer is. The messages and their views are in
 //! `triq-message-types`, where whoever hears a depth map finds them.
 mod geometry;
 pub mod grey;
@@ -31,7 +32,9 @@ pub use geometry::{depth_m, disparity_px, focal_px, metres, nearest_m};
 pub use matcher::{CpuMatcher, CpuStereo};
 pub use node::{Matched, Matcher, Stage, Stereo, StereoPorts};
 
+use glam::{DQuat, DVec3};
 use serde::{Deserialize, Serialize};
+use triq_message_types::{MOUNTS, Mounts};
 
 /// The kind of node this crate offers.
 pub const KIND: &str = "stereo_depth_cpu";
@@ -115,8 +118,17 @@ impl MatchParams {
 pub struct StereoParams {
     /// The cameras' vertical field of view. The default is that of triq-simulator-bevy's cameras.
     pub fov_degrees: f32,
-    /// How far apart the two cameras are: the rig's `spacing` times the mounts between them.
+    /// How far apart the two cameras are until the node hears mounts: from when it is made, and
+    /// from when it is given new settings, which forget the mounts it heard. Mounts that stop
+    /// coming are kept, as cameras that ride nothing stay where they were. With nothing wired to
+    /// `mounts`, as for cameras that ride nothing that sends them, it is always this. The default
+    /// is triq-simulator-bevy's rig's `spacing`.
     pub baseline_m: f32,
+    /// Which of the mounts it hears the left camera rides, and which the right one: the cameras'
+    /// own `mount` settings, typed here once more. While mounts are heard, the distance between
+    /// these two is the baseline.
+    pub left_mount: u32,
+    pub right_mount: u32,
     /// Two pictures pair when they were sent at most this far apart: under half a frame at
     /// 120 frames a second, so that pictures of neighbouring frames never pair.
     pub pair_within_ms: f32,
@@ -135,6 +147,8 @@ impl Default for StereoParams {
         Self {
             fov_degrees: 60.0,
             baseline_m: 0.24,
+            left_mount: 0,
+            right_mount: 1,
             pair_within_ms: 4.0,
             matching: MatchParams::default(),
             median: true,
@@ -142,4 +156,89 @@ impl Default for StereoParams {
             speckle_px: 0,
         }
     }
+}
+
+impl StereoParams {
+    /// Why these settings cannot be used, if they cannot.
+    pub fn check(&self) -> Result<(), String> {
+        let (left, right) = (self.left_mount, self.right_mount);
+        if left == right {
+            Err(format!("left_mount and right_mount are both {left}: the two cameras ride two mounts"))
+        } else if left.max(right) as usize >= MOUNTS {
+            Err(format!("left_mount is {left} and right_mount {right}: mounts are numbered 0 to {}", MOUNTS - 1))
+        } else {
+            self.matching.check()
+        }
+    }
+}
+
+/// How far two mounts may be from side by side: what moves a point of the picture half a pixel
+/// at the default camera, 320 x 240 and sixty degrees, whose focal length is 207.8 pixels, with 64
+/// disparities searched. Off the row by a share of the distance between them, a point moves off
+/// its row by that share of its disparity, which is at most 63 pixels: 8e-3 x 63 = 0.50. Turned
+/// apart, a point moves by about the focal length times the turn, or by its distance from the
+/// middle times a roll, which is at most 200 pixels: 2.4e-3 x 207.8 = 0.50.
+const OFF_ROW: f64 = 8e-3;
+const TURNED_RAD: f64 = 2.4e-3;
+
+/// What the mounts' own numbers cannot tell off the row. A rig places its mounts in `f32`, each
+/// coordinate within half of the step an `f32` takes there: a step is at most `f32::EPSILON`
+/// times the number, which at 10 km is a millimetre and at 100 km a centimetre. As many as four
+/// such steps at the mounts' distance from the origin are allowed off the row as well.
+const F32_STEPS: f64 = 4.0;
+
+/// Why the mounts heard give no baseline.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Unusable {
+    /// They do not say how far apart the two cameras are: one of the two mounts is not there, a
+    /// number is not finite, or the two are in one place.
+    NoDistance(String),
+    /// They say the two cameras are not as the matching takes them to be, the right one beside
+    /// the left one along the left one's own right, both facing the same way. What two cameras
+    /// placed otherwise see cannot be matched.
+    NotSideBySide(String),
+}
+
+/// How far apart, in metres, two cameras are that ride mounts `left` and `right` of `mounts`: the
+/// distance between the two mounts, if the right one is beside the left one along its own right
+/// and they face the same way. The world's axes are north, east and down, a mount's own front,
+/// right and down.
+pub fn baseline_m(mounts: &Mounts, left: u32, right: u32) -> Result<f32, Unusable> {
+    let mount = |index: u32| {
+        let missing = format!("mount {index} is not there: the mounts heard have a count of {}", mounts.count);
+        let mount = mounts.get(index).ok_or(Unusable::NoDistance(missing))?;
+        let (at, facing) = (DVec3::from_array(mount.position), DQuat::from_array(mount.attitude));
+        if !at.is_finite() || !facing.is_finite() || facing.length() == 0.0 {
+            let (at, facing) = (mount.position, mount.attitude);
+            let problem = format!("mount {index} is not a place and a turn: at {at:?}, facing {facing:?}");
+            return Err(Unusable::NoDistance(problem));
+        }
+        // A quaternion of any length is the turn of the unit one it is a multiple of.
+        Ok((at, facing.normalize()))
+    };
+    let ((from, facing), (to, facing_too)) = (mount(left)?, mount(right)?);
+    let apart = to - from;
+    let distance = apart.length();
+    let baseline = distance as f32;
+    if baseline == 0.0 {
+        return Err(Unusable::NoDistance(format!("mounts {left} and {right} are in one place")));
+    }
+    if !baseline.is_finite() {
+        return Err(Unusable::NoDistance(format!("mounts {left} and {right} are {distance} m apart: not a distance")));
+    }
+    // Where the right mount is, along the left one's own front, right and down.
+    let DVec3 { x: ahead, y: across, z: below } = facing.inverse() * apart;
+    let unsure = F32_STEPS * f64::from(f32::EPSILON) * from.abs().max(to.abs()).max_element();
+    if across <= 0.0 || ahead.hypot(below) > OFF_ROW * distance + unsure {
+        return Err(Unusable::NotSideBySide(format!(
+            "mount {right} is not beside mount {left} along its right: it is {ahead:.3} m ahead of it, \
+             {across:.3} m to its right and {below:.3} m below it"
+        )));
+    }
+    // A quaternion and its negative are one turn, and no turn apart.
+    let turned = facing.angle_between(facing_too);
+    if turned > TURNED_RAD {
+        return Err(Unusable::NotSideBySide(format!("mounts {left} and {right} face {turned:.4} rad apart")));
+    }
+    Ok(baseline)
 }

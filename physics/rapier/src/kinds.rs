@@ -14,13 +14,12 @@ pub mod unicycle;
 use crate::Settings;
 use crate::held::Now;
 use crate::world::{self, Handle, Start, World};
-use glam::DVec3;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use std::collections::BTreeMap;
 use triq::{Local, LocalFactory, Output, Ports, Runtime};
 use triq_message_types::{self as wire, MOUNTS, Mounts};
-use triq_models::mount::{self, Mount};
+use triq_models::mount::Mount;
 use triq_models::{Actuation, Blueprint, Motion};
 
 /// A kind of body: its model, and how what it hears drives the model.
@@ -176,11 +175,12 @@ impl<K: Kind> Bodies for BodiesOf<K> {
         let time = world.time();
         for (name, node) in &mut self.nodes {
             let Some(handle) = node.made.as_ref().map(|(handle, _)| *handle) else { continue };
-            let (Some(motion), Some(spin_up)) = (world.motion(handle), world.angular_acceleration(handle)) else {
+            let (Some(motion), Some(mounts)) = (world.motion(handle), mounted(&node.places, world, handle, time))
+            else {
                 node.take_out(name, world, runtime);
                 continue;
             };
-            let (state, mounts) = (on_the_wire(&motion, time), mounted(&node.places, &motion, spin_up, time));
+            let state = on_the_wire(&motion, time);
             if !is_a_number(&state) || !mounts.mount.iter().all(is_a_number) {
                 node.take_out(name, world, runtime);
                 continue;
@@ -256,14 +256,13 @@ impl<K: Kind> Node<K> {
     }
 }
 
-/// How each of `places` moves, on a body that moves as `motion` says and spins up at `spin_up`,
-/// as the message, at `time`.
-fn mounted(places: &[Mount], motion: &Motion, spin_up: DVec3, time: f64) -> Mounts {
+/// How each of `places` on `body` moves, as the message, at `time`.
+fn mounted(places: &[Mount], world: &World, body: Handle, time: f64) -> Option<Mounts> {
     let mut mounts = Mounts { count: places.len().min(MOUNTS) as u32, ..Mounts::default() };
     for (sent, place) in mounts.mount.iter_mut().zip(places) {
-        *sent = on_the_wire(&mount::at(place, motion, spin_up), time);
+        *sent = on_the_wire(&world.mount(body, place)?, time);
     }
-    mounts
+    Some(mounts)
 }
 
 /// Whether every part of `sent` but its time is a number.
