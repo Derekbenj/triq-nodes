@@ -6,7 +6,8 @@
 //! what it was sending, which takes no time from rest, and then flies one leg, from where the
 //! brake stops. A leg takes the time it takes, and a stay begins the moment its leg ends, whether
 //! or not the vehicle has kept up: keeping up is the follower's work. So what it sends goes on by
-//! the estimates' time alone, and never jumps in position or velocity.
+//! the estimates' time alone, and never jumps in position or velocity. A leg that ends short of its
+//! goal heads on for it from where it ends, at rest.
 //!
 //! A brake keeps the profile and limits of what it brakes out of, so that it always starts from a
 //! state they made; the leg after it is planned with the settings of the moment.
@@ -17,7 +18,10 @@
 //! The ground is not a place to hold: it holds and flies no lower than `min_height` above the
 //! ground. A mission with a waypoint lower is refused when it is heard; whatever a leg or a stay
 //! is planned for lower, as under settings that came after the mission, is planned at that
-//! height, and so a hold or a return from lower climbs there first. Landing is the one way down.
+//! height, and so a hold or a return from lower climbs there first, straight up. A leg ends no
+//! lower, and stops there by itself; a brake from it goes on further than its own stop, so where
+//! a brake would come down lower, there is none: the leg is let finish, and what it is told is done
+//! from its end. Landing is the one way down.
 mod node;
 
 pub use node::{ManagerNode, ManagerPorts};
@@ -266,18 +270,38 @@ struct Planned {
 enum Step {
     /// Braking from what it was sending, as that was planned, and then on a leg from where the
     /// brake stops, since `began`, in seconds of the estimates' time. A leg is boxed, as it is
-    /// large, so that a stay does not take its room.
-    Going { brake: Box<Leg>, braked: Planned, leg: Box<Leg>, planned: Planned, began: f64 },
+    /// large, so that a stay does not take its room. The leg ends at its goal, or, `short`, short of
+    /// it: a return from lower than `min_height` climbs first, and a leg let finish ends where it was
+    /// going before.
+    Going { brake: Box<Leg>, braked: Planned, leg: Box<Leg>, planned: Planned, began: f64, short: bool },
     /// At rest at its goal since `since`.
     Staying { at: Pose, since: f64 },
 }
 
-/// What follows a step that ends: a stay where its leg ended, a waypoint, from a stay, or the way
-/// home from where a return from low climbed to.
+/// What follows a step that ends: a stay where its leg ended, the way on to `goal` from where a leg
+/// short of it ended, or a waypoint, from a stay.
 enum Next {
     Stay(Pose),
+    On { goal: Goal, from: Pose },
     Waypoint { number: usize, from: Pose },
-    Home { from: Pose },
+}
+
+/// How it comes to rest before it heads anywhere.
+enum Stop {
+    /// A brake, planned as what it brakes out of was; boxed, as a leg is large.
+    Brake(Box<Leg>, Planned),
+    /// None: the leg in flight is let finish, and ends here.
+    Finish(Pose),
+}
+
+impl Stop {
+    /// Where it comes to rest.
+    fn rests(&self) -> Pose {
+        match self {
+            Stop::Brake(brake, _) => brake.finish(),
+            Stop::Finish(end) => *end,
+        }
+    }
 }
 
 /// How an estimate's time stands to the last's.
@@ -486,42 +510,61 @@ impl Route {
     /// Sets off from `from` for the waypoint the mission is at: lower than the height it takes off
     /// to, by way of that height, straight up.
     fn set_off(&mut self, from: &Trajectory, at: f64) -> Result<(), Error> {
-        let brake = self.brake(from, at)?;
-        let lower = brake.0.finish().position[2] > self.settings.ground - self.settings.takeoff_height;
-        self.go(if lower { Goal::Takeoff } else { Goal::Waypoint }, brake, at)
+        let stop = self.stop(from, at)?;
+        let lower = stop.rests().position[2] > self.settings.ground - self.settings.takeoff_height;
+        self.go(if lower { Goal::Takeoff } else { Goal::Waypoint }, stop, at)
     }
 
-    /// Heads from `from` for `goal`, from `at`: a brake, and then a leg from where it stops.
+    /// Heads from `from` for `goal`, from `at`: it comes to rest, and then a leg from there.
     fn head_for(&mut self, goal: Goal, from: &Trajectory, at: f64) -> Result<(), Error> {
-        let brake = self.brake(from, at)?;
-        self.go(goal, brake, at)
+        let stop = self.stop(from, at)?;
+        self.go(goal, stop, at)
     }
 
-    /// A brake from `from`, which was sent at `at`, planned as what was sent then was.
-    fn brake(&self, from: &Trajectory, at: f64) -> Result<(Leg, Planned), Error> {
-        let braked = match self.doing.as_ref().map(|doing| &doing.step) {
-            Some(Step::Going { brake, braked, planned, began, .. }) => {
-                if at - began < brake.duration() {
-                    *braked
-                } else {
-                    *planned
-                }
+    /// How it comes to rest from `from`, which was sent at `at`: a brake, planned as what was sent
+    /// then was. Where that brake would take it down to lower than `min_height`, and the leg in
+    /// flight ends no lower, as every leg but a landing's does, there is none: the leg is let
+    /// finish. A brake from a climb, as from a takeoff low, goes up, and is taken.
+    fn stop(&self, from: &Trajectory, at: f64) -> Result<Stop, Error> {
+        let (braked, ends) = match self.doing.as_ref().map(|doing| &doing.step) {
+            Some(Step::Going { brake, braked, leg, planned, began, .. }) => {
+                (if at - began < brake.duration() { *braked } else { *planned }, Some(leg.finish()))
             }
             // At rest, or from the estimate before it sent anything.
-            _ => Planned { profile: self.settings.profile, limits: self.settings.limits },
+            _ => (Planned { profile: self.settings.profile, limits: self.settings.limits }, None),
         };
-        Ok((Leg::brake(braked.profile, from, braked.limits)?, braked))
+        let brake = Leg::brake(braked.profile, from, braked.limits)?;
+        let down = brake.finish().position[2];
+        if let Some(end) = ends
+            && down > self.least()
+            && down > from.position[2]
+            && end.position[2] <= self.least()
+        {
+            return Ok(Stop::Finish(end));
+        }
+        Ok(Stop::Brake(Box::new(brake), braked))
     }
 
-    /// Heads for `goal` after `brake`, from `at`, on a leg from where the brake stops, planned with
-    /// the settings of the moment.
-    fn go(&mut self, goal: Goal, (brake, braked): (Leg, Planned), at: f64) -> Result<(), Error> {
+    /// Heads for `goal` from where it comes to rest, from `at`: on a leg from where a brake stops,
+    /// planned with the settings of the moment; or, the leg in flight let finish, from its end.
+    fn go(&mut self, goal: Goal, stop: Stop, at: f64) -> Result<(), Error> {
+        let (brake, braked) = match stop {
+            Stop::Brake(brake, braked) => (brake, braked),
+            Stop::Finish(_) => {
+                if let Some(Doing { goal: heading, step: Step::Going { short, .. } }) = &mut self.doing {
+                    (*heading, *short) = (goal, true);
+                }
+                return Ok(());
+            }
+        };
         let start = brake.finish();
-        let (finish, limits) = self.target(goal, start);
+        // From lower than min_height, a return climbs there first, straight up, as a hold does.
+        let short = goal == Goal::Home && start.position[2] > self.least();
+        let (finish, limits) = self.target(if short { Goal::Here } else { goal }, start);
         let profile = self.settings.profile;
         let leg = Leg::new(profile, start, finish, limits)?;
-        let (brake, leg, planned) = (Box::new(brake), Box::new(leg), Planned { profile, limits });
-        self.doing = Some(Doing { goal, step: Step::Going { brake, braked, leg, planned, began: at } });
+        let (leg, planned) = (Box::new(leg), Planned { profile, limits });
+        self.doing = Some(Doing { goal, step: Step::Going { brake, braked, leg, planned, began: at, short } });
         Ok(())
     }
 
@@ -546,14 +589,13 @@ impl Route {
     }
 
     /// Where a leg to `goal` from `start` ends, and the limits it keeps. Nothing but a landing ends
-    /// lower than `min_height`: from lower, a hold climbs there straight up, as a takeoff does, and
-    /// so does a return, before it goes home at that height.
+    /// lower than `min_height`, which a waypoint may be under settings that came after its mission:
+    /// from lower, a hold climbs there straight up, as a takeoff does, at no more than its speed.
     fn target(&self, goal: Goal, start: Pose) -> (Pose, Limits) {
         let RouteSettings { limits, ground, .. } = self.settings;
         let [north, east, down] = start.position;
         let slower = |speed: f64| Limits { max_speed: limits.max_speed.min(speed), ..limits };
-        let climbed = Pose { position: [north, east, down.min(self.least())], ..start };
-        match goal {
+        let (finish, limits) = match goal {
             Goal::Takeoff => {
                 let height = ground - self.settings.takeoff_height;
                 (Pose { position: [north, east, height], ..start }, slower(self.settings.takeoff_speed))
@@ -563,25 +605,24 @@ impl Route {
                 Some(waypoint) => self.toward(waypoint),
                 None => (start, limits),
             },
-            Goal::Here | Goal::Stuck(_) => (climbed, slower(self.settings.takeoff_speed)),
-            Goal::Home if down > self.least() => (climbed, slower(self.settings.takeoff_speed)),
+            Goal::Here | Goal::Stuck(_) => (start, slower(self.settings.takeoff_speed)),
             Goal::Home => {
                 let [north, east, _] = self.home.position;
                 (Pose { position: [north, east, down], yaw: self.home.yaw }, limits)
             }
             Goal::Ground => {
                 let below = ground + self.settings.landing_depth;
-                (Pose { position: [north, east, below], ..start }, slower(self.settings.landing_speed))
+                return (Pose { position: [north, east, below], ..start }, slower(self.settings.landing_speed));
             }
-        }
+        };
+        let [north, east, down] = finish.position;
+        (Pose { position: [north, east, down.min(self.least())], ..finish }, limits)
     }
 
-    /// Where a leg to `waypoint` ends, and the limits it keeps: no faster than its speed, and no
-    /// lower than `min_height`, which a mission heard is not, but may be under later settings.
+    /// Where a leg to `waypoint` ends, and the limits it keeps: no faster than its speed.
     fn toward(&self, waypoint: &Waypoint) -> (Pose, Limits) {
         let limits = Limits { max_speed: self.settings.limits.max_speed.min(waypoint.speed), ..self.settings.limits };
-        let [north, east, down] = waypoint.position;
-        (Pose { position: [north, east, down.min(self.least())], yaw: waypoint.yaw }, limits)
+        (Pose { position: waypoint.position, yaw: waypoint.yaw }, limits)
     }
 
     /// Why `heard` cannot be flown as the route would fly it now, if it cannot: a leg from one
@@ -616,14 +657,14 @@ impl Route {
                         doing.step = Step::Staying { at, since: end };
                     }
                 }
-                Next::Waypoint { number, from } => {
-                    self.waypoint = number;
-                    if !self.hand_over(Goal::Waypoint, from, end) {
+                Next::On { goal, from } => {
+                    if !self.hand_over(goal, from, end) {
                         return;
                     }
                 }
-                Next::Home { from } => {
-                    if !self.hand_over(Goal::Home, from, end) {
+                Next::Waypoint { number, from } => {
+                    self.waypoint = number;
+                    if !self.hand_over(Goal::Waypoint, from, end) {
                         return;
                     }
                 }
@@ -647,11 +688,9 @@ impl Route {
     fn ends(&self) -> Option<(f64, Next)> {
         let doing = self.doing.as_ref()?;
         match &doing.step {
-            Step::Going { brake, leg, began, .. } => {
+            Step::Going { brake, leg, began, short, .. } => {
                 let (end, at) = (began + brake.duration() + leg.duration(), leg.finish());
-                // A return from low has climbed, and goes home now.
-                let climbed = doing.goal == Goal::Home && at.position[..2] != self.home.position[..2];
-                Some((end, if climbed { Next::Home { from: at } } else { Next::Stay(at) }))
+                Some((end, if *short { Next::On { goal: doing.goal, from: at } } else { Next::Stay(at) }))
             }
             Step::Staying { at, since } => {
                 let (hold, number) = match doing.goal {
