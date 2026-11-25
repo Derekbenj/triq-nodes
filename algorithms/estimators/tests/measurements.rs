@@ -3,7 +3,7 @@
 use nalgebra::{SMatrix, SVector, Vector3};
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 use triq_algorithm_estimators::measurements::{self, PressureAnchor};
-use triq_algorithm_estimators::model::{STATES, State, rotation};
+use triq_algorithm_estimators::model::{BAROMETER_ERROR, POSITION, RECEIVER_ERROR, STATES, State, rotation};
 use triq_models::earth::{self, Origin, Place};
 
 fn state(position: [f64; 3], velocity: [f64; 3], angles: [f64; 3]) -> State {
@@ -231,4 +231,41 @@ fn a_field_with_nothing_level_gives_no_heading() {
     // Pitched up 90° less a hair, a field along the body's front is all but straight down.
     let field = rotation(&Vector3::new(0.0, FRAC_PI_2 - 1e-9, 0.0)).transpose() * Vector3::new(0.0, 0.0, 5e-5);
     assert!(measurements::compass(&field, 0.0, FRAC_PI_2 - 1e-9, 0.0).is_err());
+}
+
+#[test]
+fn with_its_error_a_state_the_barometer_reads_the_pressure_at_its_own_account_of_down() {
+    // The barometer's account of down is the state's down and the barometer's error: 5 m down
+    // with an account 1.5 m further down, it expects what the plain barometer expects 6.5 m down,
+    // whatever the receiver's error is. A metre of the error changes it as a metre of down does.
+    let anchor = PressureAnchor { pressure: 85_000.0, down: 2.0, slope: -10.0, time: 0.0, variance: 0.01 };
+    let mut with_error = state([0.0, 0.0, 5.0], [0.0; 3], [0.0; 3]);
+    (with_error[BAROMETER_ERROR], with_error[RECEIVER_ERROR]) = (1.5, -7.0);
+    let plain = measurements::pressure(&state([0.0, 0.0, 6.5], [0.0; 3], [0.0; 3]), &anchor, ORIGIN).unwrap();
+    let expected = measurements::pressure_with_error(&with_error, &anchor, ORIGIN).unwrap();
+    assert_eq!(expected.reading, plain.reading);
+    let mut random = Uniform(5);
+    for _ in 0..100 {
+        let mut x = random.state();
+        (x[BAROMETER_ERROR], x[RECEIVER_ERROR]) = (random.next(-30.0, 30.0), random.next(-30.0, 30.0));
+        let analytic = measurements::pressure_with_error(&x, &anchor, ORIGIN).unwrap().jacobian;
+        let numeric = numerical(x, |x| measurements::pressure_with_error(&x, &anchor, ORIGIN).unwrap().reading);
+        // As good as the plain barometer's finite differences are: to 1e-4 Pa/m.
+        assert!((analytic - numeric).amax() < 1e-4, "{analytic} against {numeric}");
+        assert_eq!(analytic[(0, BAROMETER_ERROR)], analytic[(0, POSITION + 2)]);
+        assert!(analytic[(0, BAROMETER_ERROR)] > 10.0 && analytic[(0, RECEIVER_ERROR)] == 0.0, "{analytic}");
+    }
+}
+
+#[test]
+fn the_receivers_altitude_reads_down_and_the_receivers_own_error() {
+    // As a down from the origin: 5 m down with a receiver that reads 2 m high, it reads 3 m, and
+    // changes with each of the two alike and with nothing else, the barometer's error least of all.
+    let mut x = state([1.0, 2.0, 5.0], [0.3, 0.2, 0.1], [0.1, 0.2, 0.3]);
+    (x[BAROMETER_ERROR], x[RECEIVER_ERROR]) = (9.0, -2.0);
+    let expected = measurements::altitude(&x);
+    assert_eq!(expected.reading[0], 3.0);
+    let mut jacobian = SMatrix::<f64, 1, STATES>::zeros();
+    (jacobian[(0, POSITION + 2)], jacobian[(0, RECEIVER_ERROR)]) = (1.0, 1.0);
+    assert_eq!(expected.jacobian, jacobian);
 }

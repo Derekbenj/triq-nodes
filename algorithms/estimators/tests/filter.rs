@@ -3,7 +3,9 @@
 use nalgebra::{SMatrix, SVector, Vector3};
 use std::f64::consts::PI;
 use triq_algorithm_estimators::filter::{Considered, Filter, ProcessNoise, Refusal};
-use triq_algorithm_estimators::model::{Covariance, ImuReading, PITCH, PITCH_LIMIT, ROLL, STATES, State, YAW};
+use triq_algorithm_estimators::model::{
+    BAROMETER_ERROR, Covariance, ImuReading, PITCH, PITCH_LIMIT, RECEIVER_ERROR, ROLL, STATES, State, YAW,
+};
 
 const G: f64 = 9.81;
 
@@ -13,7 +15,14 @@ fn still() -> ImuReading {
 
 /// No noise at all: a prediction moves the covariance by the motion alone.
 fn quiet() -> ProcessNoise {
-    ProcessNoise { states: State::zeros(), accelerometer: 0.0, gyroscope: 0.0, jerk: 0.0, angular_acceleration: 0.0 }
+    ProcessNoise {
+        states: State::zeros(),
+        accelerometer: 0.0,
+        gyroscope: 0.0,
+        jerk: 0.0,
+        angular_acceleration: 0.0,
+        receiver_time_constant: f64::INFINITY,
+    }
 }
 
 /// ROScopter's noise at 400 Hz, as densities: each variance per step divided by 1/400 s.
@@ -469,4 +478,33 @@ fn roscopters_noise_as_densities_is_roscopters_covariance_step_at_400_hz() {
         let got = filter.covariance()[(index, index)];
         assert!((got / expected - 1.0).abs() < 1e-6, "state {index}: {got} against {expected}");
     }
+}
+
+#[test]
+fn the_receivers_slow_error_forgets_itself_over_its_time_constant_and_the_barometers_keeps_all_of_its() {
+    // Still and level. The receiver's slow error is 2 m, unsure by 9 m², and goes with the
+    // barometer's, 3 m and unsure by 4 m², by 1 m². With a time constant of 100 s, half a second
+    // keeps e^(−0.005) of it: of its 2 m, and of what it goes with the barometer's by; and
+    // e^(−0.01) of its variance, which gains half of the 0.18 m² a second it is given. The
+    // barometer's error keeps all it had. With no time constant, so does the receiver's.
+    let mut state = State::zeros();
+    (state[BAROMETER_ERROR], state[RECEIVER_ERROR]) = (3.0, 2.0);
+    let mut covariance = Covariance::identity() * 1e-6;
+    (covariance[(BAROMETER_ERROR, BAROMETER_ERROR)], covariance[(RECEIVER_ERROR, RECEIVER_ERROR)]) = (4.0, 9.0);
+    (covariance[(BAROMETER_ERROR, RECEIVER_ERROR)], covariance[(RECEIVER_ERROR, BAROMETER_ERROR)]) = (1.0, 1.0);
+    let mut states = State::zeros();
+    states[RECEIVER_ERROR] = 0.18;
+    let forgetting = ProcessNoise { states, receiver_time_constant: 100.0, ..quiet() };
+    let mut filter = Filter::new(state, covariance).unwrap();
+    filter.predict(&still(), 0.5, &forgetting).unwrap();
+    let (kept, after) = ((-0.005f64).exp(), filter.covariance());
+    assert!((filter.state()[RECEIVER_ERROR] - 2.0 * kept).abs() < 1e-14, "{}", filter.state());
+    assert_eq!(filter.state()[BAROMETER_ERROR], 3.0);
+    assert!((after[(RECEIVER_ERROR, RECEIVER_ERROR)] - (9.0 * kept * kept + 0.09)).abs() < 1e-13, "{after}");
+    assert!((after[(BAROMETER_ERROR, RECEIVER_ERROR)] - kept).abs() < 1e-14, "{after}");
+    assert!((after[(BAROMETER_ERROR, BAROMETER_ERROR)] - 4.0).abs() < 1e-14, "{after}");
+    let mut filter = Filter::new(state, covariance).unwrap();
+    filter.predict(&still(), 0.5, &ProcessNoise { states, ..quiet() }).unwrap();
+    assert_eq!(filter.state()[RECEIVER_ERROR], 2.0);
+    assert!((filter.covariance()[(RECEIVER_ERROR, RECEIVER_ERROR)] - 9.09).abs() < 1e-13, "{}", filter.covariance());
 }

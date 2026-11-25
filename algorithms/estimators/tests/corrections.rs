@@ -1,11 +1,14 @@
 //! Each sensor's correction, from its message to the filter corrected, worked by hand where the
 //! states it moves are independent of the rest.
 use nalgebra::Vector3;
-use triq_algorithm_estimators::corrections::{self, SensorNoise};
+use triq_algorithm_estimators::corrections::{self, Frame, SensorNoise};
 use triq_algorithm_estimators::filter::Filter;
-use triq_algorithm_estimators::measurements::PressureAnchor;
-use triq_algorithm_estimators::model::{Covariance, GYRO_BIAS, PITCH, ROLL, State, VELOCITY, YAW, rotation};
-use triq_message_types::{Gnss, Magnetometer, fixes};
+use triq_algorithm_estimators::measurements::{self, PressureAnchor};
+use triq_algorithm_estimators::model::{
+    BAROMETER_ERROR, Covariance, Down, GYRO_BIAS, PITCH, RECEIVER_ERROR, ROLL, State, VELOCITY, YAW, rotation,
+};
+use triq_algorithm_estimators::readings::Reading;
+use triq_message_types::{Barometer, Gnss, Magnetometer, fixes};
 use triq_models::earth::{self, Origin};
 
 fn noise() -> SensorNoise {
@@ -198,4 +201,159 @@ fn the_barometer_anchored_again_is_off_by_what_down_was_and_the_new_mean_pressur
     let covariance = filter.covariance();
     assert!((covariance[(2, 2)] - own).abs() < 1e-12 && covariance[(2, 5)] == 0.0, "{covariance}");
     assert_eq!(filter.state()[2], 3.0);
+}
+
+/// A fix at the origin's latitude and longitude, `up` metres above it, still.
+fn fix_above(origin: &Origin, up: f64) -> Gnss {
+    Gnss {
+        time: 0.0,
+        latitude: origin.latitude,
+        longitude: origin.longitude,
+        altitude: origin.altitude + up,
+        velocity: [0.0; 3],
+        fix: fixes::FULL,
+    }
+}
+
+/// A filter at the origin, still and level, unsure of down by `down` m², of the barometer's error
+/// by `barometers` and of the receiver's by `receivers`, and of the rest by next to nothing.
+fn unsure_of_down(down: f64, barometers: f64, receivers: f64) -> Filter {
+    let mut covariance = Covariance::identity() * 1e-12;
+    (covariance[(2, 2)], covariance[(BAROMETER_ERROR, BAROMETER_ERROR)]) = (down, barometers);
+    covariance[(RECEIVER_ERROR, RECEIVER_ERROR)] = receivers;
+    Filter::new(State::zeros(), covariance).unwrap()
+}
+
+/// An anchor at the origin, where the standard air has 85 000 Pa.
+fn anchor() -> PressureAnchor {
+    PressureAnchor { pressure: 85_000.0, down: 0.0, slope: -10.0, time: 0.0, variance: 0.0 }
+}
+
+#[test]
+fn a_fixs_altitude_is_read_where_down_is_from_both_and_corrects_down_and_the_receivers_error_together() {
+    // Unsure of down by 4 m² and of the receiver's slow error by 9, a fix 2.65 m above the origin
+    // reads a down of −2.65 where 0 was expected, with a fix's 0.25 m² of noise: the innovation's
+    // variance is 4 + 9 + 0.25. Down takes 4/13.25 of it and the receiver's error 9/13.25, and
+    // the two then go together by −4·9/13.25. The barometer's error, which a fix says nothing of,
+    // stays. Where down is the barometer's, the altitude is not read, and nothing moves.
+    let (origin, earths) = (Origin::default(), earths());
+    let anchor = anchor();
+    let frame = |down| Frame { origin: &origin, anchor: &anchor, declination: 0.0, field: &earths, down };
+    let fix = Reading::Gnss(fix_above(&origin, 2.65));
+    let mut filter = unsure_of_down(4.0, 2.0, 9.0);
+    corrections::put_in(&mut filter, &fix, &frame(Down::Both), &noise()).unwrap();
+    let (state, covariance) = (filter.state(), filter.covariance());
+    assert!((state[2] + 2.65 * 4.0 / 13.25).abs() < 1e-9, "{state}");
+    assert!((state[RECEIVER_ERROR] + 2.65 * 9.0 / 13.25).abs() < 1e-9, "{state}");
+    assert!((covariance[(2, 2)] - (4.0 - 16.0 / 13.25)).abs() < 1e-9, "{covariance}");
+    assert!((covariance[(RECEIVER_ERROR, RECEIVER_ERROR)] - (9.0 - 81.0 / 13.25)).abs() < 1e-9, "{covariance}");
+    assert!((covariance[(2, RECEIVER_ERROR)] + 36.0 / 13.25).abs() < 1e-9, "{covariance}");
+    assert_eq!((state[BAROMETER_ERROR], covariance[(BAROMETER_ERROR, BAROMETER_ERROR)]), (0.0, 2.0));
+    let mut barometers = unsure_of_down(4.0, 2.0, 9.0);
+    corrections::put_in(&mut barometers, &fix, &frame(Down::Barometer), &noise()).unwrap();
+    assert_eq!((barometers.state()[2], barometers.state()[RECEIVER_ERROR]), (0.0, 0.0));
+    assert!((barometers.covariance()[(2, 2)] - 4.0).abs() < 1e-12, "{}", barometers.covariance());
+}
+
+#[test]
+fn a_fix_whose_altitude_is_refused_is_refused_whole() {
+    // Unsure of north by 4 m² and of down and the receiver's error by next to nothing, a fix a
+    // metre north and 50 m up: its north is half a deviation off, and its altitude a hundred.
+    // Where the altitude is read the fix is refused, and its north is not put in either: the
+    // filter is as it was. Where it is not read, north moves 4/4.25 of the way.
+    let (origin, earths) = (Origin::default(), earths());
+    let anchor = anchor();
+    let frame = |down| Frame { origin: &origin, anchor: &anchor, declination: 0.0, field: &earths, down };
+    let mut covariance = Covariance::identity() * 1e-12;
+    covariance[(0, 0)] = 4.0;
+    let before = Filter::new(State::zeros(), covariance).unwrap();
+    let place = origin.place(glam::DVec3::new(1.0, 0.0, -50.0)).unwrap();
+    let fix = Gnss { latitude: place.latitude, longitude: place.longitude, ..fix_above(&origin, 50.0) };
+    let mut filter = before.clone();
+    let refused = corrections::put_in(&mut filter, &Reading::Gnss(fix), &frame(Down::Both), &noise());
+    assert!(refused.is_err(), "{refused:?}");
+    assert_eq!((filter.state(), filter.covariance()), (before.state(), before.covariance()));
+    corrections::put_in(&mut filter, &Reading::Gnss(fix), &frame(Down::Barometer), &noise()).unwrap();
+    assert!((filter.state()[0] - 4.0 / 4.25).abs() < 1e-6, "{}", filter.state());
+}
+
+#[test]
+fn with_its_error_a_state_a_pressure_corrects_down_and_the_barometers_error_as_sure_as_each_was() {
+    // Unsure of down by 4 m² and of the barometer's error by 12, a pressure 30 Pa over what the
+    // anchor expects at the origin, read to 10 Pa. A metre of either changes the pressure by the
+    // same s, so the innovation's variance is 16·s² + 100: down takes 4·s of every 16·s² + 100 of
+    // the 30 Pa, and the barometer's error three times that. The receiver's error stays.
+    let (origin, earths) = (Origin::default(), earths());
+    let anchor = anchor();
+    let frame = Frame { origin: &origin, anchor: &anchor, declination: 0.0, field: &earths, down: Down::Both };
+    let mut filter = unsure_of_down(4.0, 12.0, 9.0);
+    let expected = measurements::pressure_with_error(filter.state(), &anchor, origin.altitude).unwrap();
+    let slope = expected.jacobian[(0, 2)];
+    let pressure = Barometer { time: 0.0, pressure: expected.reading[0] + 30.0, temperature: 288.0 };
+    corrections::put_in(&mut filter, &Reading::Barometer(pressure), &frame, &noise()).unwrap();
+    let innovations = 16.0 * slope * slope + 100.0;
+    let (state, covariance) = (filter.state(), filter.covariance());
+    assert!((state[2] - 30.0 * 4.0 * slope / innovations).abs() < 1e-9, "{state}");
+    assert!((state[BAROMETER_ERROR] - 3.0 * state[2]).abs() < 1e-9 && state[RECEIVER_ERROR] == 0.0, "{state}");
+    assert!((covariance[(2, 2)] - (4.0 - 16.0 * slope * slope / innovations)).abs() < 1e-9, "{covariance}");
+    assert!((covariance[(2, BAROMETER_ERROR)] + 48.0 * slope * slope / innovations).abs() < 1e-9, "{covariance}");
+    assert_eq!(covariance[(RECEIVER_ERROR, RECEIVER_ERROR)], 9.0);
+}
+
+#[test]
+fn a_fix_taken_for_how_high_it_is_leaves_the_barometers_account_of_down_where_it_was() {
+    // The filter has down at 3 m, the barometer's account half a metre further down and the
+    // receiver's a metre higher; it is unsure of them by 4, 2 and 9 m². A fix 17 m above the
+    // origin is taken: down is its −17 less the receiver's −1, −16 m, off by a fix's 0.25 m² and
+    // by all of the receiver's error's 9, the other way. The barometer's account of down, 3.5 m,
+    // is not the fix's to move: the barometer's error is the 19.5 m that leaves it there, and
+    // down and it together are as unsure as they were, by 4 + 2.
+    let origin = Origin::default();
+    let mut filter = unsure_of_down(4.0, 2.0, 9.0);
+    let mut state = *filter.state();
+    (state[2], state[BAROMETER_ERROR], state[RECEIVER_ERROR]) = (3.0, 0.5, -1.0);
+    filter = Filter::new(state, *filter.covariance()).unwrap();
+    corrections::take_fix_with_altitude(&mut filter, &fix_above(&origin, 17.0), &origin, &noise()).unwrap();
+    let (state, covariance) = (filter.state(), filter.covariance());
+    assert!((state[2] + 16.0).abs() < 1e-9 && (state[BAROMETER_ERROR] - 19.5).abs() < 1e-9, "{state}");
+    assert_eq!(state[RECEIVER_ERROR], -1.0);
+    assert!((covariance[(2, 2)] - 9.25).abs() < 1e-9, "{covariance}");
+    assert!((covariance[(2, RECEIVER_ERROR)] + 9.0).abs() < 1e-9, "{covariance}");
+    assert!((covariance[(BAROMETER_ERROR, BAROMETER_ERROR)] - 15.25).abs() < 1e-9, "{covariance}");
+    let together =
+        covariance[(2, 2)] + 2.0 * covariance[(2, BAROMETER_ERROR)] + covariance[(BAROMETER_ERROR, BAROMETER_ERROR)];
+    assert!((together - 6.0).abs() < 1e-9, "{together}");
+    // North, east and the velocity are the fix's, as when a fix is taken without its altitude.
+    assert!((covariance[(0, 0)] - 0.25).abs() < 1e-12, "{covariance}");
+}
+
+#[test]
+fn the_barometers_error_taken_from_its_pressures_is_what_they_say_less_the_filters_down() {
+    // The filter has down at 3 m, sinking at 0.5 m/s, unsure of down by 0.02 m², and the
+    // barometer's error at 0.2 m, unsure by 5. At 6 s that error is taken from the mean of a
+    // hundred pressures from 5 s to 5.99 s, which the anchor's curve has 30 m and more below the
+    // origin: it is that down less the filter's at their mean time, 5.495 s, 3 − 0.5·0.505 m.
+    // It is off by the mean pressure's noise, 10 Pa/√100 over the slope there, and the walk since
+    // 5.99 − 0.99/3 s, and by all the filter's down is, the other way: down itself stays.
+    let mut covariance = Covariance::identity() * 1e-6;
+    (covariance[(2, 2)], covariance[(BAROMETER_ERROR, BAROMETER_ERROR)]) = (0.02, 5.0);
+    let mut state = State::zeros();
+    (state[2], state[5], state[BAROMETER_ERROR]) = (3.0, 0.5, 0.2);
+    let mut filter = Filter::new(state, covariance).unwrap();
+    let pressures: Vec<(f64, f64)> =
+        (0..100).map(|tick| (5.0 + f64::from(tick) / 100.0, 85_330.0 + f64::from(tick % 3) - 1.0)).collect();
+    let origin = Origin::default();
+    corrections::take_pressures(&mut filter, &anchor(), &pressures, 6.0, origin.altitude, &noise()).unwrap();
+    let mean = pressures.iter().map(|(_, pressure)| pressure).sum::<f64>() / 100.0;
+    let scale = 85_000.0 / earth::air(origin.altitude).unwrap().pressure;
+    let account = origin.altitude - earth::pressure_altitude(mean / scale).unwrap();
+    assert!(account > 30.0 && account < 35.0, "{account}");
+    let down = 3.0 - 0.5 * (6.0 - 5.495);
+    let (state, covariance) = (filter.state(), filter.covariance());
+    assert!((state[BAROMETER_ERROR] - (account - down)).abs() < 1e-9 && state[2] == 3.0, "{state}");
+    let slope = earth::air(origin.altitude - account).unwrap().pressure_slope;
+    let own = (10.0 / (10.0 * slope)).powi(2) + (1.0 / slope).powi(2) * (6.0 - (5.99 - 0.99 / 3.0));
+    assert!((covariance[(BAROMETER_ERROR, BAROMETER_ERROR)] - (0.02 + own)).abs() < 1e-12, "{covariance}");
+    assert!((covariance[(2, BAROMETER_ERROR)] + 0.02).abs() < 1e-15, "{covariance}");
+    assert!((covariance[(2, 2)] - 0.02).abs() < 1e-15, "{covariance}");
 }
