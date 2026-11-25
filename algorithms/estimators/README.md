@@ -603,6 +603,10 @@ the root mean square of 32 runs, with what each reports as its deviation after i
 | `estimator_gps_height` | 3.29 m, 2.88 | 3.02 m, 2.63 | 2.43 m, 2.20 | 2.09 m, 1.83 |
 | `estimator_roscopter` | 4.00 m, 3.16 | 4.49 m, 3.79 | 6.25 m, 5.02 | 6.36 m, 6.45 |
 
+How far that error moved from where it was ten seconds in, which is what a height measured from
+where a vehicle stood would be off by: 0.87, 1.24, 2.09 and 2.48 m at those times, where
+ROScopter's own moved 1.11, 2.42, 4.87 and 5.35 m.
+
 Those 32 runs' draws of the GPS's vertical error are large, 3.66 m where 256 runs' are 3.03 m: over
 the 256, down's error squared over its reported variance is 1.05 at 10 s and 1.04 two minutes on,
 and ROScopter's own 1.05 and 1.09. Neither kind refused one fix or one pressure in the hour. With

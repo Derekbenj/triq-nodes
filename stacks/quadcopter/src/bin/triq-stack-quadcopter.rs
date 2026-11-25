@@ -31,7 +31,7 @@ fn main() -> triq::Result {
     println!("  triq spawn {name} {QUADCOPTER} alpha");
     println!("  triq spawn {name} {QUADCOPTER_TRUTH} bravo");
     println!(
-        "  triq change {name}/alpha.planner '{{\"waypoints\": [{{\"position\": [10, 0, -12], \"hold_seconds\": 5}}, {{\"position\": [10, 10, -12]}}]}}'"
+        "  triq change {name}/alpha.planner '{{\"waypoints\": [{{\"position\": [10, 0, -13], \"hold_seconds\": 5}}, {{\"position\": [10, 10, -13]}}]}}'"
     );
     println!(
         "  triq change {name}/bravo.planner '{{\"waypoints\": [{{\"position\": [5, 0, -3], \"hold_seconds\": 5}}, {{\"position\": [5, 5, -3]}}]}}'"
