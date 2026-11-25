@@ -17,13 +17,13 @@
 use crate::POOL;
 use triq::{Error, Group, Placement};
 use triq_algorithm_controllers::{CASCADE, CascadeSettings, FollowerSettings, TRAJECTORY_FOLLOWER};
-use triq_algorithm_estimators::{ROSCOPTER, RoscopterSettings};
+use triq_algorithm_estimators::{GPS_HEIGHT, RoscopterSettings};
 use triq_algorithm_path_managers::{MANAGER, RouteSettings};
 use triq_algorithm_path_planners::{PLANNER, PlannerSettings};
 use triq_algorithm_sensors::{
     BAROMETER, BarometerSettings, GNSS, GnssSettings, IMU, ImuSettings, MAGNETOMETER, MagnetometerSettings,
 };
-use triq_models::{earth, multirotor};
+use triq_models::multirotor;
 use triq_physics_rapier::MULTIROTOR;
 
 /// A multirotor body's settings: where it starts, its timeout and mounts, and its model's own.
@@ -32,11 +32,10 @@ pub type BodySettings = triq_physics_rapier::Settings<multirotor::Settings>;
 /// The most characters triq gives the whole name of a node.
 const NODE_NAME: usize = 32;
 
-/// Seconds: how long a flight the margin of an estimate's height is worked out for.
-const FLIGHT: f64 = 600.0;
-
-/// How many deviations of the height's error the margin is.
-const DEVIATIONS: f64 = 3.0;
+/// How many deviations of the height's error the margin is. A receiver's altitude is more than
+/// three deviations off for one vehicle in 370, and one of the sixteen this crate's tests fly
+/// draws 3.7; it is more than four off for one in 16 000.
+const DEVIATIONS: f64 = 4.0;
 
 /// The most characters the name of a quadcopter of `kind` may have: triq's 32 for the whole name
 /// of a node, less a dot and the name of the kind's longest node. A quadcopter called `alpha` is
@@ -104,18 +103,20 @@ impl Quadcopter {
 
     /// A quadcopter whose stack hears how its body moves from an estimator, which hears an IMU, a
     /// satellite receiver, a barometer and a magnetometer on the body's mount. The estimator is
-    /// told what its sensors are ([`Quadcopter::estimator`]), and the path manager keeps clear of
-    /// the ground by how far the estimate's height may be off ([`Quadcopter::manager_on_estimate`]).
+    /// the one that reads the receiver's altitude all the way, `estimator_gps_height`; ROScopter's
+    /// own, `estimator_roscopter`, takes the same settings and may be put in its place. It is told
+    /// what its sensors are ([`Quadcopter::estimator`]), and the path manager keeps clear of the
+    /// ground by how far the estimate's height may be off ([`Quadcopter::manager_on_estimate`]).
     pub fn on_estimate(&self) -> triq::Result<Group> {
         let estimator = self.estimator().map_err(Error::Mismatch)?;
-        let manager = self.manager_on_estimate().map_err(Error::Mismatch)?;
+        let manager = self.manager_on_estimate();
         let pool = || Placement::pool(POOL);
         let sensed = Group::new()
             .spawn(IMU, "imu", pool(), serde_json::to_value(self.imu)?)
             .spawn(GNSS, "gnss", pool(), serde_json::to_value(self.gnss)?)
             .spawn(BAROMETER, "baro", pool(), serde_json::to_value(self.barometer)?)
             .spawn(MAGNETOMETER, "mag", pool(), serde_json::to_value(self.magnetometer)?)
-            .spawn(ROSCOPTER, "estimator", pool(), serde_json::to_value(&estimator)?)
+            .spawn(GPS_HEIGHT, "estimator", pool(), serde_json::to_value(&estimator)?)
             .connect("body/mounts", "imu/mounts")
             .connect("body/mounts", "gnss/mounts")
             .connect("body/mounts", "baro/mounts")
@@ -210,30 +211,31 @@ impl Quadcopter {
         Ok(settings)
     }
 
-    /// How far the estimate's height may be off from the truth, in metres: three deviations of its
-    /// error over a flight of ten minutes. The estimator anchors its barometer at the receiver's
-    /// altitude as it starts, which is off by the receiver's slow vertical error, of deviation
-    /// `vertical_sigma`, and from then on the barometer's bias walks, `bias_walk`·√t pascals, over
-    /// the air's slope at the origin. Nothing in the stack knows the ground's height better.
-    pub fn height_margin(&self) -> Result<f64, String> {
-        let slope = earth::air(self.barometer.origin.altitude)?.pressure_slope.abs();
-        let walked = self.barometer.bias_walk / slope;
-        let variance = self.gnss.vertical_sigma.powi(2) + walked.powi(2) * FLIGHT;
-        Ok(DEVIATIONS * variance.sqrt())
+    /// How far the estimate's height may be off from the truth, in metres: four deviations of the
+    /// receiver's slow vertical error, `vertical_sigma`. The estimator starts at the receiver's
+    /// altitude, which is off by that error, and reads the altitude of every fix after, weighed
+    /// against the barometer: its height is never less sure than the receiver's altitude is,
+    /// however long it flies. Nothing in the stack knows the ground's height better.
+    ///
+    /// ROScopter's own estimator, put in the group's place, has its height from the barometer
+    /// alone once it has started, whose bias walks without end: this margin holds its height for
+    /// the first minutes of a flight, and not for an hour (the estimators' README has both).
+    pub fn height_margin(&self) -> f64 {
+        DEVIATIONS * self.gnss.vertical_sigma
     }
 
     /// The path manager of a quadcopter flown on its estimate: this one's, with its least height,
     /// the height it takes off to and how far below the ground it lands to each raised by
     /// [`Quadcopter::height_margin`]. Its own are for a height known to a tenth of a metre.
-    pub fn manager_on_estimate(&self) -> Result<RouteSettings, String> {
-        let margin = self.height_margin()?;
+    pub fn manager_on_estimate(&self) -> RouteSettings {
+        let margin = self.height_margin();
         let RouteSettings { min_height, takeoff_height, landing_depth, .. } = self.manager;
-        Ok(RouteSettings {
+        RouteSettings {
             min_height: min_height + margin,
             takeoff_height: takeoff_height + margin,
             landing_depth: landing_depth + margin,
             ..self.manager
-        })
+        }
     }
 
     /// `others`, with the body and the stack that flies it, which hears how the body moves on
