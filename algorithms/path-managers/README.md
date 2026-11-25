@@ -56,7 +56,10 @@ its own brake, where a spline's brake from that state ran to 12.8 m/s and 88.8 m
 
 For each estimate it takes it sends one `Trajectory` and one `Navigation`, both with the
 estimate's `time`, while it has something to send. **It is silent** before it flies its first
-mission, and once it has landed. In between it sends for every estimate, in the air or not, but
+mission, and once it has landed. **Its end is said:** the trajectory it sends with `LANDED` says it
+has `landed`, and no other does, so that whoever follows it lets go at once; a manager that goes
+quiet without it, paused or dead in the air, has failed, and its follower holds the place it was
+told last. In between it sends for every estimate, in the air or not, but
 these: one of the same time as the last, or less than a second before it, which is passed over;
 one that is not a number, which is refused; and one a second or more before the last, of another
 world, after which it is silent until it hears a mission. It has landed by the vehicle's stopping,
@@ -87,7 +90,8 @@ landed, and silent, that much less 0.48 m up (see Landing below).
   below the ground (`LANDING`), so that a vehicle whose estimate reads it lower than it is still
   comes down. It has landed once its reference has reached the ground and the estimate has moved
   slower than `settle_speed` for `settle_seconds`: not by a height. Then it sends `LANDED` with
-  that trajectory, and nothing after: the follower stops, and so does the vehicle. Read high, the
+  that trajectory, which says it has `landed`, and nothing after: the follower lets go at once,
+  and the controller after it, and the body stops its rotors. Read high, the
   vehicle meets the ground before its reference does, stops, and has landed a second after its
   reference reaches the ground. Read low, it comes down to the ground if by no more than about
   0.48 m with the defaults: the depth, less the 1.7 cm its reference still has to go when the
@@ -466,6 +470,15 @@ The route is ported from flightstack's `crates/navigation/src/mission.rs` and RO
   no hold, which would go round in no time, is refused when it is heard, as is any repeating
   mission whose waypoints are all one place, facing one way, with no holds. ROScopter repeats unless
   `hold_last` is set (`:112-117`); here a mission repeats only if it says so.
+
+- **A silence is not a goodbye.** Landed, the first port went quiet, and that was all it had to say
+  the flying was over; a manager paused, or whose program died, in the air said the same, and its
+  follower, then the controller, let go, and the vehicle fell: silent for 2 s at 3 m up, it hit the
+  ground at about 7 m/s. Now the trajectory sent with `LANDED` says it has `landed`, and the
+  followers let go at once on it, and hold the place they were told last on a silence
+  (`triq-algorithm-controllers`' README says what a vehicle then does). A manager paused in the
+  last half metre of a landing leaves the vehicle hovering a few decimetres up, or on the ground
+  with its rotors turning, until it is resumed: from the ground it cannot be told apart.
 
 ### Left out of the route
 
