@@ -126,50 +126,86 @@ position after 5 s to 7 s), the filter is the one that is wrong, not the receive
 newest fix for where it is and how it moves. North, east and the velocity become the fix's, with the
 variances a start gives them, and what the filter held of how they go with the rest is let go
 (`take_fix`). When every field has been refused for as long, it takes the compass's heading for its
-yaw in the same way (`take_heading`). The note says which. At rest, a receiver that steps 10 m has
+yaw in the same way, with the variance one heading has and what the tilt's uncertainty makes of the
+compass (`take_heading`). The note says which. At rest, a receiver that steps 10 m has
 its fixes refused from 3 s to 7.9 s, fifty of them, and the fix of 8 s taken; from then on the
 fixes agree with it. A declination changed by 0.3 rad has every field refused for 5 s and then the
 compass's heading taken. Pressures have no way back: their anchor is the start's.
 
 ### Finding itself
 
-It sends a status for every IMU reading from the first, and an estimate once it has found itself:
-when it has `pressure_readings` pressures, two fixes, the newest since the last IMU reading, and an
-IMU reading and a field between them. The vehicle may be moving, turning or climbing.
+It sends a status for every IMU reading from the first, and an estimate once it has found itself.
+The vehicle may be moving, turning or climbing. Every mean it starts from is over one window of
+time: the window begins with the first fix once every kind of reading has been heard, from which
+the IMU's readings come without a gap, and has the pressure and the field of that fix's time; it
+ends with the first fix after it has `pressure_readings` pressures, and the estimator starts at the
+IMU reading that follows that fix. The IMU's readings in it are those after its first fix, each
+the mean of its own interval. Were the windows apart, a sensor that came late would make the means
+tell of different motions: with the pressures from 3 s in a 27° turn, means from the first fix
+started 0.16 rad off in pitch and 3.6 m/s off.
 
 - **The attitude** turns two pairs of vectors, each known in the body's axes and in the world's:
-  the specific force, the accelerometer's mean since the first fix in the body and the fixes'
-  change of velocity over the same time, less gravity, in the world; and the magnetic field, the
-  magnetometer's mean and the earth's at the origin on `date`, turned to the declination. TRIAD
-  (Black, 1964) matches the specific force exactly and takes the turn about it from the field. That
-  is the attitude at the middle of that time, as the means are; it is carried to the start's time
-  by the gyroscope's mean. For a vehicle that is still, that is the tilt that turns gravity into
-  what the accelerometer reads, with the compass's heading; a vehicle that accelerates does not tilt
-  it, as it would tilt an attitude taken from the accelerometer alone.
+  the specific force, the accelerometer's mean over the window in the body and the fixes' change of
+  velocity over it, less gravity, in the world; and the magnetic field, the magnetometer's mean and
+  the earth's at the origin on `date`, turned to the declination. TRIAD (Black, 1964) matches the
+  specific force exactly and takes the turn about it from the field. Before they are averaged, each
+  body reading is turned into the body's axes at the start, by what the gyroscope says the body
+  turned from the reading's time to then: an IMU reading from the middle of its interval, along
+  whose axes it is, and a field from its time. The world's mean specific force is the mean of the
+  body's turned into the world by its attitude at each moment, which is the start's attitude times
+  the mean of the body's readings so turned, exactly; and a field so turned is the start's own. So
+  TRIAD gives the attitude at the start, and for a vehicle that turns, as for one that is still.
+  Means not turned so, of vectors that turn with the body, lean from it by (rT)²/24 across the turn
+  and more, 7 mrad at 0.5 rad/s over a second and 43 mrad at 1 rad/s: so did this estimator's start
+  before, which took its attitude at the window's middle and carried it on by the mean rate.
 - **North and east** are the newest fix's, carried to the start's time by its velocity; **the
   velocity** is the fix's, turned into the body's axes.
-- **Down** is the origin's altitude less the fixes' mean altitude, carried by their mean climb to
-  the pressures' mean time; there the barometer's mean pressure is anchored, with the standard air's
-  slope at that height. Down is then carried on to the start's time.
+- **Down.** The fixes give down at their times, the origin's altitude less theirs, and its rate,
+  their velocity down. A line fitted to their velocities, c + a·(t − t̄), carries their mean down to
+  any time t by c·(t − t̄) + a·((t − t̄)² − v)/2, v the variance of their times. The barometer's mean
+  pressure is anchored at the fixes' mean down carried to the pressures' times, with the standard
+  air's slope there, and the start's down is it carried to the start's time. Carried by the mean
+  climb alone, as before, a vehicle climbing at a steady acceleration a started 0.075·a·T² low,
+  0.15 m at 2 m/s² for a window of a second; carried by the line it starts within a millimetre.
 - **The gyroscope's bias** is zero: its mean reading is its bias only if the vehicle is not turning.
 
-Its covariance is that of the start's errors against the receiver's and the barometer's accounts
-(see What its covariance is of), J·E·Jᵀ: E has each thing the start was made from with its own
-deviation, `gnss_position_noise` for north and east; for down the mean pressure's noise, the
-barometer's walk since the anchor's time, and the fixes' mean climb carried from the pressures'
-mean time; `gnss_velocity_noise` for the fix's velocity, `tilt_deviation` for roll and pitch,
-`heading_deviation` for the heading's own error and `bias_deviation` for the bias; J is how the
-start follows each. The fixes' altitude is not among them: what it is off by is the barometer's
-account's own, which the anchor carries. So the yaw's error goes with the
-tilt's as the compass's slope in the tilt says, the body's velocity's with the attitude's as turning
-the fix's velocity says, and the attitude's with the bias's, since the gyroscope carried it.
+It does not start, and says why, from a window that ran more than twice as long as its pressures
+and its first two fixes needed (a sensor stalled in it), from a fall, where the mean specific force
+is under half a g by either account and so says nothing of the tilt, from a field along the specific
+force, or at a pitch past the filter's limit. The window then begins again from its last fix. A gap
+in the IMU's readings ends a window, and the next begins at a fix after the gap.
 
-**A start in a hard turn.** The mean of a vector that turns at r for T is the middle one's, short by
-(rT)²/24 across the turn, and so is the attitude TRIAD gives. Banked 27° at 10 m/s turning at
-0.5 rad/s, read exactly, it starts within 0.25/24 = 0.010 rad of the truth and a millimetre of where
-the fixes put it, refuses no fix, and the corrections have the attitude within 0.1 mrad from 9 s
-on. A vehicle whose acceleration changes over the second the means span leans from them: by about
-1° for 2 m/s², which is what the default `tilt_deviation` of 0.02 rad allows.
+**Its covariance** is that of the start's errors against the receiver's and the barometer's
+accounts (see What its covariance is of), worked out from the noise of every reading it starts from
+and not typed: J·E·Jᵀ, with E the variances of 21 errors, each independent of the rest, and J how
+the start follows each (`starting.rs`, `Errors`). They are the newest fix's white noise on north and
+east; down's (below); the velocity noise of the newest fix and of the first; the mean specific
+force's, of the accelerometer's density over the window, N²/T; the mean field's, a reading's over
+the number of them; the gyroscope's bias; and what the gyroscope's white noise turned the readings
+by, N_g²·T/3 on each axis, the mean of a walk over T. TRIAD's attitude follows them as a turn of the
+body's axes δθ (R̂ = R·exp([δθ]×)): square to the specific force f it turns by f̂ × Δ/|f|, for Δ the
+world's specific force's error, turned into the body's axes, less the body's; about f by
+−((m·f̂)·(t·Δ)/|f| + t·ε_m)/|m⊥|, for t the unit vector along f × m, m⊥ the field square to f and ε_m
+the field's error, the first part the tilt's, which the field's dip magnifies, and the second the
+field's own. A test checks these slopes against finite differences of TRIAD at 200 attitudes. The
+bias turns the readings by b times their age, b·T/2 on the whole. The angles follow δθ as S·δθ and
+the body's velocity Rᵀ·v as Rᵀ·δv + [v]×·δθ: the velocity goes with the tilt through the newest
+fix's velocity, which both are made of, and through the attitude.
+
+At the defaults, still, over a window of a second, the tilt's deviation is
+√(N²/T + 2σ_v²/T²)/g = √(1e-4 + 2e-4)/9.81 = 1.77 mrad, and the heading's own
+σ_m/(√n·|m⊥|) = 4.59e-7/(√51·21.2e-6) = 3.0 mrad; with what the tilt makes of the compass,
+tan 65.2° = 2.2 times it, the yaw's is near 5 mrad. Down's, against the barometer's account, is the
+mean pressure's noise, the bias's walk since the anchor and the line's errors carrying the fixes'
+mean down from the pressures' mean time to the start's, of the fixes' velocity noise: σ²/n in c and
+σ²/Σ(t − t̄)² in a. The fixes' altitude is not among them: what it is off by is the barometer's
+account's own, which the anchor carries.
+
+A thousand starts each on sensors as the settings say, the start's own NEES against the accounts
+at the reading it starts at has a mean of 12.11 at rest, 12.11 cruising at 5 m/s, 12.12 rising at
+1 m/s and accelerating up at 2 m/s², and 12.12 turning at 0.5 rad/s at 10 m/s, banked 27°: a right
+covariance's mean of a thousand is between 11.50 and 12.52 but one time in a thousand. Read
+exactly, the 27° turn starts within 2e-8 rad of the truth, and at 1 rad/s within 1.3e-7.
 
 ### The heading's gain
 
@@ -321,8 +357,6 @@ converted here to the density that gives the same covariance step at 400 Hz.
 | `barometer_bias_walk` | 1 Pa per √s | `bias_walk` | none |
 | `magnetometer_noise` | 4.589e-7 T on each axis | `error_sigma` 1.2141e-7 T of time constant `error_time_constant` 1/7 s, as the white noise it amounts to at 50 Hz: σ·√(2τ·f) | `sigma_mag` 0.004, a fraction of the field: 2.025e-7 T, for the C++ divides the reading by its length first (`ecd.cpp:170`, `:345`), and the field at the default origin on the default date is 50.624 µT |
 | `heading_noise` | 0 rad | nothing besides the field moves the heading | `sigma_tilt_mag` 0.0035 rad |
-| `tilt_deviation` | 0.02 rad | chosen: what a second's means lean from a vehicle whose acceleration changes by 2 m/s² | |
-| `heading_deviation` | 1 rad | | `psi_initial_cov` 1, square-rooted |
 | `bias_deviation` | 2.887e-3 rad/s | `gyroscope_bias_range` 0.005 rad/s, drawn evenly: over √3 | `bias_x_initial_cov` 1e-4: 0.01 rad/s |
 
 Velocity and attitude have no process noise: they move as the IMU says, and the IMU's noise is
@@ -402,9 +436,9 @@ pressure may move the height (`baro_measurement_gate`, 1.35 m a reading).
   workspace's sensors with it, the IMU at 400 Hz, five minutes into the swaying flight, the rms
   errors of roll and pitch are 2.7 and 2.6 mrad where the filter says 1.25, of the yaw 5.5 mrad
   where it says 2.3, and of the velocity 1.2 to 1.5 cm/s where it says 0.7 to 0.9; without it they
-  are 0.8, 1.4 and 1.6 mrad and 0.7 to 0.8 cm/s. The mean NEES against the truth is 25 to 29.5 over the first five
-  minutes, where without it it is 12.6 to 15.4. The consistency tests on this workspace's sensors
-  leave the accelerometer's bias out.
+  are 0.8, 1.4 and 1.6 mrad and 0.7 to 0.8 cm/s. The mean NEES against the truth is 25 to 29.5
+  over the first five minutes, where without it it is 12.6 to 15.4. The consistency tests on this
+  workspace's sensors leave the accelerometer's bias out.
 - **The IMU is at the body's origin, along its axes**, and the receiver's antenna there too. The
   estimate is of whatever the IMU rides.
 
@@ -427,6 +461,7 @@ tests/model.rs           the motion against rigid-body kinematics, and its Jacob
 tests/measurements.rs    each sensor's expectation against its geometry, and its Jacobian against finite differences
 tests/filter.rs          a correction, a prediction and a gap held by hand, refusals, the covariance at two rates
 tests/corrections.rs     a heading's and a fix's correction by hand
+tests/triad.rs           the start's attitude from two vectors, and its slopes against finite differences
 tests/roscopter/         the estimator flown by a source of readings made as this workspace's
                          sensors make theirs: starting, estimating, consistency, timing, refusing
 tests/offer.rs           the node over triq: a status from the first reading, a backlog, refusals
@@ -507,9 +542,12 @@ sensor makes its fixes with, so the two agree exactly. The C++ checks only a fix
 number (`ros.cpp:219`); here every number of every reading is checked.
 
 **Starting** (`ecd.cpp:63-72`, `ros.cpp:223-240`): the C++ starts level, still, at zero bias, at the
-first fix, with the heading of the untilted field. Here, as above, the attitude is TRIAD's from the
-specific force and the field, the velocity and position are the fixes', and the covariance is what
-those errors make of the start.
+first fix, with the heading of the untilted field, and its starting covariance is settings. Here, as
+above, every mean is over one window, the attitude is TRIAD's from the specific force and the field,
+each body reading turned into the body's axes at the start, the velocity and position are the
+fixes', down is carried by a line fitted to their climb, and the covariance is worked out from what
+those readings' noises make of the start, which a Monte Carlo of a thousand starts in each of four
+flights checks.
 
 **What it sends.** The C++ low-passes the gyroscope at 20 Hz for its rates (`ecd.cpp:78-80`); here
 the rates are the reading less the bias. The C++ resets a state that is not a number to the last

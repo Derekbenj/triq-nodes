@@ -139,18 +139,20 @@ pub fn take_fix(filter: &mut Filter, fix: &Gnss, origin: &Origin, noise: &Sensor
     filter.replace(VELOCITY, &(turn.transpose() * velocity), &velocity_covariance)
 }
 
-/// Take the compass's heading for the yaw, with the variance a start gives it: `deviation`
-/// squared, and what the tilt's uncertainty makes of the compass. What the filter held of how the
-/// yaw goes with the rest is let go. For when every field has been refused for long enough.
+/// Take the compass's heading for the yaw, with the variance of one heading: the field's noise
+/// across its level part and the heading's own, and what the tilt's uncertainty makes of the
+/// compass. What the filter held of how the yaw goes with the rest is let go. For when every field
+/// has been refused for long enough.
 pub fn take_heading(
     filter: &mut Filter,
     magnetometer: &Magnetometer,
     declination: f64,
-    deviation: f64,
+    noise: &SensorNoise,
 ) -> Result<(), String> {
     let heading = measurements::heading(filter.state(), &Vector3::from(magnetometer.field), declination)?;
+    let field = noise.magnetometer * heading.field_sensitivity;
     let slope = heading.jacobian.fixed_columns::<2>(ROLL).into_owned();
     let tilt = filter.covariance().fixed_view::<2, 2>(ROLL, ROLL).into_owned();
-    let variance = deviation * deviation + (slope * tilt * slope.transpose())[0];
+    let variance = field * field + noise.heading.powi(2) + (slope * tilt * slope.transpose())[0];
     filter.replace(YAW, &SVector::<f64, 1>::new(heading.heading), &SMatrix::<f64, 1, 1>::new(variance))
 }

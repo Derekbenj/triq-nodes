@@ -92,11 +92,6 @@ pub struct RoscopterSettings {
     pub magnetometer_noise: f64,
     /// Radians: the heading's noise besides what the field's makes of it.
     pub heading_noise: f64,
-    /// Radians: how far the roll and the pitch it starts with may be off.
-    pub tilt_deviation: f64,
-    /// Radians: how far the heading it starts with may be off, besides what the tilt's error makes
-    /// of the compass.
-    pub heading_deviation: f64,
     /// Rad/s: how far the gyroscope's bias may be from zero, about each axis, when it starts.
     pub bias_deviation: f64,
 }
@@ -143,12 +138,6 @@ impl Default for RoscopterSettings {
             // follows its fields over seconds, far longer than the error takes to wander.
             magnetometer_noise: 1.2141e-7 * (2.0 * 50.0 / 7.0f64).sqrt(),
             heading_noise: 0.0,
-            // Still, the start's tilt is good to a few milliradians. A vehicle that turns or
-            // accelerates steadily is matched by the means it starts from; one whose acceleration
-            // changes by 2 m/s² over the second they span leans 0.02 rad, about 1°, from them.
-            tilt_deviation: 0.02,
-            // `psi_initial_cov` 1, square-rooted.
-            heading_deviation: 1.0,
             // The gyroscope's bias is drawn evenly from ±0.005 rad/s: its deviation is that over √3.
             bias_deviation: 0.005 / 3f64.sqrt(),
         }
@@ -168,8 +157,6 @@ impl RoscopterSettings {
             ("lost_after".to_string(), self.lost_after),
             ("gnss_error_time_constant".to_string(), self.gnss_error_time_constant),
             ("gnss_position_noise".to_string(), self.gnss_position_noise),
-            ("tilt_deviation".to_string(), self.tilt_deviation),
-            ("heading_deviation".to_string(), self.heading_deviation),
             ("bias_deviation".to_string(), self.bias_deviation),
         ];
         let indexed = |name: &str, values: &[f64]| -> Vec<(String, f64)> {
@@ -278,8 +265,9 @@ impl RoscopterSettings {
             gnss_velocity: self.gnss_velocity_noise,
             barometer: self.barometer_noise,
             barometer_walk: self.barometer_bias_walk,
-            tilt: self.tilt_deviation,
-            heading: self.heading_deviation,
+            accelerometer: self.accelerometer_noise,
+            gyroscope: self.gyroscope_noise,
+            magnetometer: self.magnetometer_noise,
             bias: self.bias_deviation,
         }
     }
@@ -482,6 +470,9 @@ impl Roscopter {
             Some(clock) => self.usual = Some(self.usual.map_or(time - clock, |usual| usual.min(time - clock))),
             None => self.clock = Some(time),
         }
+        if let Phase::Starting(starting) = &mut self.phase {
+            starting.imu(time, &reading, self.usual);
+        }
         let crossing = Crossing::new(self.clock.unwrap_or(time), self.last, self.usual, time, reading);
         let reached = self.held.partition_point(|held| held.time() <= time);
         for held in self.held.drain(..reached).collect::<Vec<_>>() {
@@ -499,7 +490,6 @@ impl Roscopter {
         notes.extend(self.move_to(time, &crossing).err());
         self.last = Some(reading);
         if let Phase::Starting(starting) = &mut self.phase {
-            starting.imu(&reading);
             match starting.found(time, &self.settings.start(self.declination, self.field)) {
                 Ok(Some(start)) => self.phase = Phase::Located(Box::new(start)),
                 Ok(None) => {}
@@ -552,7 +542,7 @@ impl Roscopter {
                 "it takes the fix for where it is and how it moves"
             }
             Reading::Magnetometer(field) => {
-                corrections::take_heading(&mut moved, field, self.declination, self.settings.heading_deviation)?;
+                corrections::take_heading(&mut moved, field, self.declination, &self.sensors)?;
                 "it takes the compass's heading for its own"
             }
             Reading::Barometer(_) => return Err(refusal),
