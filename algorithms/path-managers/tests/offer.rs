@@ -200,7 +200,8 @@ fn the_trajectory_it_sends_as_it_lands_says_so_and_is_the_last() -> triq::Result
     vehicle.estimate.send(at(0))?;
     assert_eq!(next(&listener)?.1.phase, phases::TAKING_OFF);
     rt.set_params("manager", json!({ "action": "land" }))?;
-    for n in 1..=40 {
+    // Fewer than the 32 an input keeps waiting: none is lost.
+    for n in 1..=24 {
         vehicle.estimate.send(at(n))?;
     }
     let mut landed = None;
@@ -209,9 +210,9 @@ fn the_trajectory_it_sends_as_it_lands_says_so_and_is_the_last() -> triq::Result
         assert_eq!(trajectory.landed, navigation.phase == phases::LANDED, "{navigation:?}");
         landed = trajectory.landed.then_some(navigation.time);
     }
-    wait_until_taken(&rt, "estimate", 41);
-    vehicle.estimate.send(at(41))?;
-    wait_until_taken(&rt, "estimate", 42);
+    wait_until_taken(&rt, "estimate", 25);
+    vehicle.estimate.send(at(25))?;
+    wait_until_taken(&rt, "estimate", 26);
     assert!(listener.trajectory.recv()?.is_none() && listener.navigation.recv()?.is_none(), "landed at {landed:?}");
     Ok(())
 }
