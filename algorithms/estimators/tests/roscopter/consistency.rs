@@ -1,7 +1,9 @@
 //! Whether the estimator is as sure as it says: its errors against the covariance it reports, and
 //! the filter's own against the sensors' own accounts, averaged over sixteen runs with different
 //! errors, on sensors with white noise alone and on sensors made as this workspace's are.
-use crate::source::{Errors, Flight, Run, Sensors, Truth, attitude, cruising, manoeuvring, swaying, tossing, turning};
+use crate::source::{
+    Errors, Flight, Run, Sensors, Truth, attitude, circling, climbing, cruising, manoeuvring, swaying, tossing, turning,
+};
 use glam::DVec3;
 use std::sync::OnceLock;
 use triq_algorithm_estimators::{Answer, RoscopterSettings};
@@ -23,24 +25,13 @@ const ONE_STATE_BAND: (f64, f64) = (0.221, 2.582);
 
 /// The settings of an estimator whose sensors have white noise alone, as the first trials' do:
 /// the defaults, with no slow error of the receiver and no walk of the barometer's bias or the
-/// gyroscope's. What has a deviation of its own is set to what such a start, of a second at
-/// 400 Hz, finds:
-///
-/// - roll and pitch, from the mean of 400 accelerometer readings of 0.2 m/s² each, 0.01 m/s²,
-///   against the change of velocity of two fixes of 0.01 m/s a second apart, √2·0.01 m/s²: in
-///   all 0.0173 m/s², or 1.77e-3 rad of g; and the gyroscope's noise over the half second the
-///   attitude is carried by their mean rate, 0.0226 rad/s a reading, of which the mean of 400
-///   over half a second is 5.7e-4 rad: 1.85e-3 rad in all;
-/// - the heading's own error, from the mean of 50 fields of 4.6e-7 T on each axis, across the
-///   level 21.2 µT of the field, 3.1e-3 rad, and the same 5.7e-4 rad of carrying: 3.1e-3 rad.
+/// gyroscope's.
 fn for_white_sensors() -> RoscopterSettings {
     RoscopterSettings {
         gnss_horizontal_sigma: 0.0,
         gnss_vertical_sigma: 0.0,
         barometer_bias_walk: 0.0,
         gyroscope_bias_walk: 0.0,
-        tilt_deviation: 1.85e-3,
-        heading_deviation: 3.1e-3,
         ..RoscopterSettings::default()
     }
 }
@@ -138,10 +129,11 @@ fn at_rest_when_the_fixes_stop_the_errors_are_still_what_the_covariance_says() {
     }
 }
 
-/// What sixteen runs measure, each ten minutes of the swaying flight with the default settings, on sensors made as the sensors crate makes them at its defaults: at each minute, the
-/// mean over the runs of the NEES of the covariance it reports, against the truth; of the
-/// filter's own, against the receiver's and the barometer's own accounts; and of down's error
-/// squared over the variance it reports for down, against the truth.
+/// What sixteen runs measure, each ten minutes of the swaying flight with the default settings,
+/// on sensors made as the sensors crate makes them at its defaults: at each minute, the mean over
+/// the runs of the NEES of the covariance it reports, against the truth; of the filter's own,
+/// against the receiver's and the barometer's own accounts; and of down's error squared over the
+/// variance it reports for down, against the truth.
 struct OnTheSensors {
     times: Vec<f64>,
     reported: Vec<f64>,
@@ -319,5 +311,53 @@ fn a_gap_just_over_the_longest_starts_it_again_and_it_finds_itself_refusing_noth
                 assert_eq!(answer.status.rejected_gnss, after.status.rejected_gnss, "{name}");
             }
         }
+    }
+}
+
+/// A thousand times the mean of a thousand draws of χ² with twelve degrees of freedom is χ² with
+/// 12 000: its 0.05% and 99.95% points, over a thousand.
+const STARTS_BAND: (f64, f64) = (11.497, 12.516);
+
+/// The mean, over a thousand starts on sensors as the default settings say, of the start's own
+/// NEES: of its covariance against its error from the receiver's and the barometer's accounts, at
+/// the IMU reading it finds itself at.
+fn mean_starting_nees(flight: Flying) -> f64 {
+    let each: Vec<f64> = std::thread::scope(|scope| {
+        let threads: Vec<_> = (0..10u64)
+            .map(|thread| {
+                scope.spawn(move || {
+                    (0..100u64)
+                        .map(|run| {
+                            let settings = RoscopterSettings::default();
+                            let errors = Errors::as_settings_say(&settings, 400.0);
+                            let sensors = Sensors::noisy(Origin::default(), errors, 100 * thread + run + 1);
+                            let mut run = Run::new(settings, sensors, flight(standing()), 400);
+                            while run.step().estimate.is_none() {}
+                            run.own_nees()
+                        })
+                        .sum::<f64>()
+                })
+            })
+            .collect();
+        threads.into_iter().map(|thread| thread.join().unwrap()).collect()
+    });
+    each.iter().sum::<f64>() / 1000.0
+}
+
+#[test]
+fn a_starts_covariance_is_what_its_errors_are_at_rest_cruising_climbing_and_in_a_turn() {
+    // Its covariance is worked out from the noise of every reading it starts from, the window
+    // they span and the bias, and is not typed: still, flying at 5 m/s, rising at 1 m/s and
+    // accelerating up at 2 m/s², or turning at 0.5 rad/s at 10 m/s, banked 27°, the start's NEES
+    // over a thousand starts is what a covariance that is right gives.
+    let flights: [(&str, Flying); 4] = [
+        ("at rest", Flight::still),
+        ("cruising", |start| cruising(start, 5.0)),
+        ("climbing", |start| climbing(start, 2.0)),
+        ("turning", |start| circling(start, 10.0, 0.5)),
+    ];
+    for (name, flight) in flights {
+        let nees = mean_starting_nees(flight);
+        assert!(STARTS_BAND.0 < nees && nees < STARTS_BAND.1, "{name}: the start's mean NEES is {nees}");
     }
 }

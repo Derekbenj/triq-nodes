@@ -126,9 +126,10 @@ fn readings_of_one_time_are_put_in_the_field_first_and_the_fix_after() {
 #[test]
 fn time_going_back_starts_it_again_as_a_new_estimator() {
     // At 3 s the world starts again from 0.5 s. That IMU reading starts the estimator again as a
-    // new one: what it had refused is forgotten, and a pressure it held from the old world, of
-    // 3.05 s, is dropped. It finds itself again at the first fix after its hundredth pressure
-    // from then, at 1.5 s.
+    // new one: what it had refused is forgotten, and what it held is dropped, a pressure from the
+    // old world, of 3.05 s, and the readings of 0.5 s that came before the IMU reading that showed
+    // the world had started again. Its means begin with the next fix, of 0.6 s, and end with the
+    // first fix after a hundred pressures from then, of 1.6 s, when it finds itself again.
     let mut run = found();
     let fix = run.sensors.gnss(&Truth { time: 3.0, ..standing() });
     run.estimator.gnss(&Gnss { latitude: f64::NAN, ..fix });
@@ -138,7 +139,7 @@ fn time_going_back_starts_it_again_as_a_new_estimator() {
     assert!(flown[0].1.estimate.is_none());
     assert_eq!((flown[0].1.status.rejected_gnss, flown[0].1.status.rejected_barometer), (0, 0));
     let first = flown.iter().position(|(_, answer)| answer.estimate.is_some()).unwrap();
-    assert!((flown[first].0.time - 1.5).abs() < 1e-12, "{}", flown[first].0.time);
+    assert!((flown[first].0.time - 1.6).abs() < 1e-12, "{}", flown[first].0.time);
     assert_eq!(flown.last().unwrap().1.status.rejected_barometer, 0);
 }
 

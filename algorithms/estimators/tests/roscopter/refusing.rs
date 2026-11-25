@@ -242,8 +242,6 @@ fn settings_that_make_no_estimator_are_refused_by_name() {
         (RoscopterSettings { gnss_horizontal_sigma: -1.0, ..Default::default() }, "gnss_horizontal_sigma"),
         (RoscopterSettings { gnss_vertical_sigma: f64::INFINITY, ..Default::default() }, "gnss_vertical_sigma"),
         (RoscopterSettings { gnss_error_time_constant: 0.0, ..Default::default() }, "gnss_error_time_constant"),
-        (RoscopterSettings { tilt_deviation: 0.0, ..Default::default() }, "tilt_deviation"),
-        (RoscopterSettings { heading_deviation: f64::NAN, ..Default::default() }, "heading_deviation"),
         (RoscopterSettings { bias_deviation: -0.01, ..Default::default() }, "bias_deviation"),
         (RoscopterSettings { longest_gap: 0.0, ..Default::default() }, "longest_gap"),
         (RoscopterSettings { lost_after: -1.0, ..Default::default() }, "lost_after"),

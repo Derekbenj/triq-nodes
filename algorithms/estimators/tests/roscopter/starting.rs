@@ -1,5 +1,5 @@
 //! How the estimator finds itself: what it waits for, and where it starts.
-use crate::source::{Flight, Run, Sensors, Truth, attitude};
+use crate::source::{Errors, Flight, Run, Sensors, Truth, attitude, circling, climbing};
 use glam::{DQuat, DVec3};
 use triq_algorithm_estimators::model::Covariance;
 use triq_algorithm_estimators::{Roscopter, RoscopterSettings};
@@ -81,16 +81,22 @@ fn without_a_fix_or_a_field_it_does_not_find_itself_until_one_comes() {
             let answer = estimator.step(&sensors.imu(&truth)).unwrap().unwrap();
             assert!(answer.estimate.is_none(), "{missing} missing at {} s", truth.time);
         }
-        // The missing one comes, and with the next fix it finds itself: the first fix and that
-        // one give the specific force in the world.
-        for time in [2.0, 2.0025, 2.005, 2.0075, 2.01] {
-            truth.time = time;
-            if time == 2.0 || time == 2.01 {
+        // The missing one comes from 2 s on. Every mean is over one window, which begins with the
+        // first fix once every kind of reading has been heard, at 2 s, and ends with the first fix
+        // after it has a hundred pressures, at 3 s: then it finds itself.
+        for tick in 800..1300 {
+            truth.time = tick as f64 / 400.0;
+            if tick % 4 == 0 {
+                estimator.barometer(&sensors.barometer(&truth));
+            }
+            if tick % 40 == 0 {
                 estimator.gnss(&sensors.gnss(&truth));
+            }
+            if tick % 8 == 0 {
                 estimator.magnetometer(&sensors.magnetometer(&truth));
             }
             let found = estimator.step(&sensors.imu(&truth)).unwrap().unwrap().estimate.is_some();
-            assert_eq!(found, missing == "field" || time == 2.01, "{missing} came at 2 s, at {time} s");
+            assert_eq!(found, truth.time >= 3.0, "{missing} came at 2 s, at {} s", truth.time);
         }
     }
 }
@@ -142,16 +148,21 @@ fn it_reports_the_filters_variances_and_what_the_receiver_and_the_barometer_are_
     // √s. The mean of pressures read evenly over a span is as far from the walk's value at the
     // last of them as the walk goes in a third of the span, so the walk is from 1 − 1/3 s.
     //
-    // At the start the filter is as unsure of down as the mean pressure and that walk make it,
-    // and as the fixes' mean climb, carried for half a second, makes it, 0.01/√11 m/s: but that
-    // is a twentieth of a percent of it.
+    // At the start the filter is as unsure of down, against the barometer's account, as the mean
+    // pressure and that walk make it, and as the line fitted to its eleven fixes' velocities down,
+    // of 0.01 m/s each, carries their mean down from the pressures' mean time, 0.5 s, to 1 s: its
+    // mean climb's error over that half second, and its slope's, times half the square of the
+    // second from the fixes' mean time less the pressures' mean of that square, 0.085 s², over
+    // the fixes' spread in time, Σ(t − t̄)² = 1.1 s².
     let mut run = exact(standing(), 400);
     let estimates = run.estimates(30.0);
     let slope = earth::air(Origin::default().altitude + 5.0).unwrap().pressure_slope;
     let (pressures, walk) = (16.0 / (101.0 * slope * slope), 1.0 / (slope * slope));
     let starting = estimates[0].2.variance[2] - 2.9666f64.powi(2) - pressures - walk * (1.0 - 2.0 / 3.0);
-    let own = pressures + walk * (1.0 - 2.0 / 3.0);
-    assert!((starting / own - 1.0).abs() < 1e-3, "{starting} against {own}");
+    let squares = (0..=100).map(|tick| (f64::from(tick) / 100.0 - 0.5).powi(2)).sum::<f64>() / 101.0;
+    let line = 0.01f64.powi(2) * (0.5f64.powi(2) / 11.0 + ((0.25 - squares) / 2.0).powi(2) / 1.1);
+    let own = pressures + walk * (1.0 - 2.0 / 3.0) + line;
+    assert!((starting / own - 1.0).abs() < 1e-9, "{starting} against {own}");
     let (truth, _, status) = estimates[estimates.len() - 1];
     let covariance = run.estimator.filter().unwrap().covariance();
     let down = 2.9666f64.powi(2) + pressures + walk * (truth.time - 2.0 / 3.0);
@@ -232,35 +243,122 @@ fn it_starts_with_no_bias_and_finds_a_constant_one() {
 #[test]
 fn starting_in_a_turn_banked_27_degrees_it_is_right_from_the_first_and_refuses_no_fix() {
     // At 10 m/s turning at 0.5 rad/s, a coordinated turn banks atan(5/9.81) = 27°, and the
-    // accelerometer reads level: its specific force is along the body's down. The fixes' change
-    // of velocity says how the world sees that force, and the start takes its attitude from the
-    // two, as means over the second since the first fix. The mean of a vector that turns at r for
-    // T is the middle one's, short by (rT)²/24 across the turn, and so is the attitude: 0.25/24 =
-    // 0.010 rad. Read exactly, it starts within that and a millimetre of where the fix puts it,
-    // every fix is taken, and the corrections take the start's error out: from 9 s on it is
-    // within 0.1 mrad, a third of a percent of what it started with. What the step itself leaves
-    // of a steady turn, of the order of the rate cubed times dt³/12 a step, is 7e-8 rad a second.
-    let (speed, rate) = (10.0f64, 0.5f64);
-    let bank = (speed * rate / GRAVITY).atan();
-    let start = Truth { velocity: DVec3::new(speed, 0.0, 0.0), ..Truth::still(DVec3::ZERO, attitude(bank, 0.0, 0.0)) };
-    let turning = Flight::new(start, move |t| {
-        let heading = rate * t;
-        let toward = DVec3::new(-heading.sin(), heading.cos(), 0.0) * speed * rate;
-        (toward, DVec3::new(0.0, bank.sin() * rate, bank.cos() * rate))
-    });
-    let mut run = Run::new(RoscopterSettings::default(), Sensors::exact(Origin::default()), turning, 400);
+    // accelerometer reads level: its specific force is along the body's down. The fixes' change of
+    // velocity says how the world sees that force, as its mean over the window; each body reading
+    // is turned into the body's axes at the start by what the gyroscope says, so that their mean
+    // is that mean in those axes. Read exactly, it starts with the truth's attitude, a turn of the
+    // body's axes the steps' rounding leaves, under a microradian; without the turning the means
+    // of a turning body would lean (rT)²/24 = 0.010 rad. It stays so, and takes every fix.
+    let mut run =
+        Run::new(RoscopterSettings::default(), Sensors::exact(Origin::default()), circling(standing(), 10.0, 0.5), 400);
     let estimates = run.estimates(11.0);
-    let (truth, first, _) = estimates[0];
-    let bound = (rate * 1.0f64).powi(2) / 24.0;
-    assert!((DVec3::from_array(first.position) - truth.position).length() < 1e-3, "{first:?}\n{truth:?}");
-    assert!(DQuat::from_array(first.attitude).angle_between(truth.attitude) < bound, "{first:?}\n{truth:?}");
     for (truth, motion, status) in &estimates {
-        assert!((DVec3::from_array(motion.position) - truth.position).length() < 0.02, "{motion:?}\n{truth:?}");
-        if truth.time >= 9.0 {
-            assert!(DQuat::from_array(motion.attitude).angle_between(truth.attitude) < 1e-4, "{motion:?}\n{truth:?}");
-        }
+        assert!((DVec3::from_array(motion.position) - truth.position).length() < 1e-5, "{motion:?}\n{truth:?}");
+        assert!(DQuat::from_array(motion.attitude).angle_between(truth.attitude) < 1e-6, "{motion:?}\n{truth:?}");
         assert_eq!(status.rejected_gnss, 0);
     }
+}
+
+#[test]
+fn every_mean_it_starts_from_is_over_one_window_whichever_sensor_comes_late() {
+    // In the same turn, the barometer is silent until 3 s, or the magnetometer until 2 s. The
+    // means begin with the first fix once every kind of reading has been heard, and end with the
+    // first fix after a hundred pressures: the specific force, the fields, the fixes' change of
+    // velocity and the pressures are of one window, and it starts with the truth. Had the IMU's
+    // mean run from the first fix and the pressures from 3 s, it would start 0.16 rad off in
+    // pitch and 3.6 m/s off.
+    for (late, from, found) in [("pressures", 3.0, 4.0), ("fields", 2.0, 3.0)] {
+        let mut run = Run::new(
+            RoscopterSettings::default(),
+            Sensors::exact(Origin::default()),
+            circling(standing(), 10.0, 0.5),
+            400,
+        );
+        (run.pressures, run.fields) = (late != "pressures", late != "fields");
+        run.fly(from);
+        (run.pressures, run.fields) = (true, true);
+        let (truth, first, _) = run.estimates(2.0)[0];
+        assert!((truth.time - found).abs() < 1e-9, "{late}: found at {} s", truth.time);
+        let off = DQuat::from_array(first.attitude).angle_between(truth.attitude);
+        assert!(off < 1e-6, "{late}: {off} rad");
+        assert!((DVec3::from_array(first.velocity) - truth.velocity).length() < 1e-6, "{late}: {first:?}");
+    }
+}
+
+#[test]
+fn accelerating_more_and_more_with_the_pressures_late_it_starts_with_the_truth() {
+    // From rest it accelerates north at 0.5 m/s² more each second, and the barometer is silent
+    // until 2 s: the means are of the window from the fix of 2 s to the fix of 3 s, over which
+    // it accelerates at 1.25 m/s² on the whole, as the fixes say, where from 0 s it would have
+    // been 0.75 m/s², 0.05 rad of tilt from it.
+    let ramp = Flight::new(standing(), |t| (DVec3::new(0.5 * t, 0.0, 0.0), DVec3::ZERO));
+    let mut run = Run::new(RoscopterSettings::default(), Sensors::exact(Origin::default()), ramp, 400);
+    run.pressures = false;
+    run.fly(2.0);
+    run.pressures = true;
+    let (truth, first, _) = run.estimates(2.0)[0];
+    assert!((truth.time - 3.0).abs() < 1e-9, "found at {} s", truth.time);
+    assert!(DQuat::from_array(first.attitude).angle_between(truth.attitude) < 1e-6, "{first:?}\n{truth:?}");
+}
+
+#[test]
+fn a_gap_in_the_imus_readings_while_it_starts_begins_its_means_again() {
+    // In the turn, the IMU's readings from 0.4 s to 0.5 s are lost: the means would miss the
+    // twentieth of a radian it turned in the gap, so they begin again with the fix of 0.5 s, and
+    // it finds itself a second later with the truth.
+    let mut run =
+        Run::new(RoscopterSettings::default(), Sensors::exact(Origin::default()), circling(standing(), 10.0, 0.5), 400);
+    run.fly(0.4);
+    run.lose_imu_readings(39);
+    let (truth, first, _) = run.estimates(2.0)[0];
+    assert!((truth.time - 1.5).abs() < 1e-9, "found at {} s", truth.time);
+    assert!(DQuat::from_array(first.attitude).angle_between(truth.attitude) < 1e-6, "{first:?}\n{truth:?}");
+}
+
+#[test]
+fn a_window_that_runs_more_than_twice_what_its_pressures_needed_begins_again() {
+    // Its pressures are complete at 0.99 s, a second after the window's first fix, but the
+    // receiver is silent from 0.95 s to 3.05 s: the next fix, of 3.1 s, would end a window of
+    // 3.1 s, more than twice the second it needed. It says so, and its means begin again from that
+    // fix, to find itself with the first fix after a hundred pressures more, at 4.1 s.
+    let mut run = exact(standing(), 400);
+    run.fly(0.95);
+    run.fixes = false;
+    run.fly(2.1);
+    run.fixes = true;
+    let flown = run.fly(2.0);
+    let notes: Vec<(f64, &String)> =
+        flown.iter().flat_map(|(truth, answer)| answer.notes.iter().map(move |note| (truth.time, note))).collect();
+    assert!(notes.iter().any(|(time, note)| (time - 3.1).abs() < 1e-9 && note.contains("begin again")), "{notes:?}");
+    let first = flown.iter().position(|(_, answer)| answer.estimate.is_some()).unwrap();
+    assert!((flown[first].0.time - 4.1).abs() < 1e-9, "{}", flown[first].0.time);
+}
+
+#[test]
+fn falling_it_does_not_find_itself_and_says_why() {
+    // In free fall the accelerometer reads its noise alone, which turns any way: it gives no tilt.
+    // While the mean specific force is under half a g it does not start, and says why.
+    let settings = RoscopterSettings::default();
+    let errors = Errors::as_settings_say(&settings, 400.0);
+    let high = Truth::still(DVec3::new(0.0, 0.0, -200.0), attitude(0.0, 0.0, 0.7));
+    let falling = Flight::new(high, |_| (DVec3::new(0.0, 0.0, GRAVITY), DVec3::ZERO));
+    let mut run = Run::new(settings, Sensors::noisy(Origin::default(), errors, 3), falling, 400);
+    let flown = run.fly(3.0);
+    assert!(flown.iter().all(|(_, answer)| answer.estimate.is_none()));
+    let notes: Vec<&String> = flown.iter().flat_map(|(_, answer)| &answer.notes).collect();
+    assert!(notes.iter().any(|note| note.contains("half a g")), "{notes:?}");
+}
+
+#[test]
+fn climbing_faster_and_faster_it_starts_at_the_down_it_is_at() {
+    // Rising at 1 m/s and accelerating up at 2 m/s², read exactly. The fixes' velocities down,
+    // fitted with a line, carry their mean down to the pressures' times and to the start's: it
+    // starts within a millimetre of where it is. Carried by their mean climb alone it would start
+    // 0.075·a·T² = 0.15 m low, for a window of a second.
+    let mut run =
+        Run::new(RoscopterSettings::default(), Sensors::exact(Origin::default()), climbing(standing(), 2.0), 400);
+    let (truth, first, _) = run.estimates(1.5)[0];
+    assert!((first.position[2] - truth.position.z).abs() < 1e-3, "{} against {}", first.position[2], truth.position.z);
 }
 
 #[test]

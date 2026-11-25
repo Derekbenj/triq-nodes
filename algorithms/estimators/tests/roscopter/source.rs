@@ -202,6 +202,27 @@ pub fn cruising(start: Truth, speed: f64) -> Flight {
     Flight::still(Truth { velocity: DVec3::new(yaw.cos(), yaw.sin(), 0.0) * speed, ..start })
 }
 
+/// Turning right at `rate` rad/s at `speed` m/s from where it starts, banked as a coordinated turn
+/// is, atan(speed·rate/g), so that the accelerometer reads level.
+pub fn circling(start: Truth, speed: f64, rate: f64) -> Flight {
+    let bank = (speed * rate / GRAVITY).atan();
+    let yaw = start.angles().z;
+    let velocity = DVec3::new(yaw.cos(), yaw.sin(), 0.0) * speed;
+    let since = start.time;
+    let start = Truth { velocity, attitude: attitude(bank, 0.0, yaw), ..start };
+    Flight::new(start, move |t| {
+        let heading = yaw + rate * (t - since);
+        let toward = DVec3::new(-heading.sin(), heading.cos(), 0.0) * speed * rate;
+        (toward, DVec3::new(0.0, bank.sin() * rate, bank.cos() * rate))
+    })
+}
+
+/// Rising at 1 m/s from where it starts, and accelerating upward at `acceleration` m/s².
+pub fn climbing(start: Truth, acceleration: f64) -> Flight {
+    let start = Truth { velocity: DVec3::new(0.0, 0.0, -1.0), ..start };
+    Flight::new(start, move |_| (DVec3::new(0.0, 0.0, -acceleration), DVec3::ZERO))
+}
+
 /// Flying level along its front at `speed` m/s, and from 2 s easing over 2 s into turning right at
 /// `rate` rad/s, banked as a coordinated turn is, atan(speed·rate/g), so that the accelerometer
 /// reads level: its specific force is along the body's down. Its angles are set and its rates
@@ -582,8 +603,10 @@ pub struct Run {
     pub hz: u64,
     /// The next IMU reading's number, from 0 at the flight's start.
     pub tick: u64,
-    /// Whether the receiver gives fixes.
+    /// Whether the receiver gives fixes, the barometer pressures, and the magnetometer fields.
     pub fixes: bool,
+    pub pressures: bool,
+    pub fields: bool,
     /// Whether the IMU's readings reach the estimator. Lost, each is still the mean over its own
     /// interval: the one after them is the mean over its own alone.
     pub imu: bool,
@@ -591,7 +614,8 @@ pub struct Run {
 
 impl Run {
     pub fn new(settings: RoscopterSettings, sensors: Sensors, flight: Flight, hz: u64) -> Self {
-        Self { estimator: Roscopter::new(settings).unwrap(), sensors, flight, hz, tick: 0, fixes: true, imu: true }
+        let estimator = Roscopter::new(settings).unwrap();
+        Self { estimator, sensors, flight, hz, tick: 0, fixes: true, pressures: true, fields: true, imu: true }
     }
 
     /// The time of IMU reading `tick`.
@@ -610,11 +634,11 @@ impl Run {
         let (tick, hz) = (self.tick, self.hz);
         self.flight.to(self.time(tick));
         let truth = self.flight.truth;
-        if tick % (hz / 50) == 0 {
+        if self.fields && tick % (hz / 50) == 0 {
             let reading = self.sensors.magnetometer(&truth);
             self.estimator.magnetometer(&reading);
         }
-        if tick % (hz / 100) == 0 {
+        if self.pressures && tick % (hz / 100) == 0 {
             let reading = self.sensors.barometer(&truth);
             self.estimator.barometer(&reading);
         }

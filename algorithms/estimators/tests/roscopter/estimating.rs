@@ -1,6 +1,6 @@
 //! What the estimator says at rest and in flight: a bias and wrong starts put right, the way back
 //! from refusing every reading, the step's own error, and how sure it is at two rates.
-use crate::source::{Flight, Run, Sensors, Truth, answer, attitude, manoeuvring};
+use crate::source::{Errors, Flight, Run, Sensors, Truth, answer, attitude, manoeuvring};
 use glam::{DQuat, DVec3};
 use std::f64::consts::{PI, TAU};
 use triq_algorithm_estimators::RoscopterSettings;
@@ -25,69 +25,36 @@ fn yaw(estimate: &Motion) -> f64 {
 fn a_gyroscope_bias_that_comes_after_it_starts_is_found() {
     // 2 s in, a second after it has found itself, the gyroscope's bias steps to 0.005 rad/s about
     // two axes, the most this workspace's calibrated gyroscope has, and to twice that about down.
-    // Twenty seconds on, it has found it to within 2%.
+    // Sure by then that it was nothing, the filter is moved from that slowly: a minute on, it has
+    // found it to within 2%.
     let bias = DVec3::new(0.005, -0.005, 0.01);
     let mut run =
         Run::new(RoscopterSettings::default(), Sensors::exact(Origin::default()), Flight::still(standing()), 400);
     run.fly(2.0);
     run.sensors.gyroscope_bias = bias;
-    let flown = run.fly(20.0);
+    let flown = run.fly(60.0);
     let found = DVec3::from_array(flown.last().unwrap().1.status.gyro_bias);
     assert!((found - bias).abs().max_element() < 2e-4, "{found} against {bias}");
 }
 
 #[test]
-fn a_wrong_starting_heading_is_put_right_the_short_way() {
-    // While it starts, its magnetometer is disturbed: the field it reads is turned 1 rad west
-    // about down, so that it starts facing 1 rad east of the truth. Facing 3 rad, it starts at
-    // 4 rad, which is −2.28: the short way back to 3 is across ±π. From the first reading of the
-    // undisturbed field it turns back that way, never further from the truth than it started,
-    // and in a few readings is within 0.01 rad.
-    let mut run = Run::new(
-        RoscopterSettings::default(),
-        Sensors::exact(Origin::default()),
-        Flight::still(Truth::still(DVec3::ZERO, attitude(0.0, 0.0, 3.0))),
-        400,
-    );
-    let field = run.sensors.field;
-    run.sensors.field = DQuat::from_rotation_z(-1.0) * field;
-    let started = run.estimates(1.0025);
-    let (_, first, _) = started[started.len() - 1];
-    assert!((wrapped(yaw(&first) - 3.0) - 1.0).abs() < 1e-9, "{}", yaw(&first));
-    run.sensors.field = field;
-    let flown = run.estimates(1.0);
-    for (_, estimate, _) in &flown {
-        assert!(wrapped(yaw(estimate) - 3.0).abs() <= 1.0 + 1e-9);
+fn facing_south_its_headings_are_taken_the_short_way_round() {
+    // Still and facing due south, π, with sensors as noisy as the settings say: its yaw and the
+    // compass's headings, each from −π to π, are on either side of π as the noise has them, 2π
+    // apart in name and hundredths of a radian apart in fact. Each heading's innovation is taken
+    // the short way round, and none is refused; taken the long way, half would be 2π off, past
+    // the gate.
+    let settings = RoscopterSettings::default();
+    let errors = Errors::as_settings_say(&settings, 400.0);
+    let south = Truth::still(DVec3::ZERO, attitude(0.0, 0.0, PI));
+    let mut run = Run::new(settings, Sensors::noisy(Origin::default(), errors, 5), Flight::still(south), 400);
+    let flown = run.estimates(10.0);
+    for (truth, estimate, status) in &flown {
+        assert!(wrapped(yaw(estimate) - PI).abs() < 0.02, "at {} s the yaw is {}", truth.time, yaw(estimate));
+        assert_eq!(status.rejected_magnetometer, 0, "at {} s", truth.time);
     }
-    let (_, last, _) = flown[flown.len() - 1];
-    assert!(wrapped(yaw(&last) - 3.0).abs() < 0.01, "{}", yaw(&last));
-}
-
-#[test]
-fn a_heading_correction_that_goes_part_of_the_way_goes_the_short_way() {
-    // The same start, 1 rad east of the truth across ±π, with a magnetometer trusted to 0.8 rad,
-    // so that the first correction moves the yaw only part of the way: P/(P + R), with P the
-    // heading's deviation squared, 1, and what the tilt's 0.02 rad makes of the compass, tan 65.2°
-    // times that, squared, 0.002; and R 0.64, and the field's 4.7e-4. That is 0.61. The short way it
-    // is 0.61 rad back, to 0.39 rad from the truth. The long way, 0.61 of 2π − 1 = 5.28 rad forward,
-    // would put it 2.06 rad from the truth, further than it started.
-    let settings = RoscopterSettings { heading_noise: 0.8, ..RoscopterSettings::default() };
-    let mut run = Run::new(
-        settings,
-        Sensors::exact(Origin::default()),
-        Flight::still(Truth::still(DVec3::ZERO, attitude(0.0, 0.0, 3.0))),
-        400,
-    );
-    let field = run.sensors.field;
-    run.sensors.field = DQuat::from_rotation_z(-1.0) * field;
-    run.fly(1.0025);
-    run.sensors.field = field;
-    let flown = run.estimates(4.0);
-    for (_, estimate, _) in &flown {
-        assert!(wrapped(yaw(estimate) - 3.0).abs() <= 1.0 + 1e-9, "{}", yaw(estimate));
-    }
-    let (_, last, _) = flown[flown.len() - 1];
-    assert!(wrapped(yaw(&last) - 3.0).abs() < 0.03, "{}", yaw(&last));
+    let crossed = flown.iter().filter(|(_, estimate, _)| yaw(estimate) < 0.0).count();
+    assert!(crossed > 0 && crossed < flown.len(), "{crossed} of {} past π", flown.len());
 }
 
 #[test]
@@ -189,10 +156,11 @@ fn in_flight_with_exact_readings_the_estimate_follows_the_truth_in_the_worlds_ax
     // rad and 9e-9 m/s. The heading and the fixes hold the angles to what about a second of
     // steps leaves, 4e-7 rad, and the velocity to a tenth of a second's, 4e-7 m/s; the bounds are
     // a few times that. The fixes hold the level position closer still, and down is off by the
-    // barometer's straight line, half of 1e-4 of the climb squared, at the furthest it has been from
-    // where the barometer was calibrated, as the filter follows the barometer back. The velocity it sends is along the world's axes, and its
-    // attitude a quaternion of the body's: either sent along the body's, or the wrong way round,
-    // would be off by metres a second and tenths of a radian.
+    // barometer's straight line, half of 1e-4 of the climb squared, at the furthest it has been
+    // from where the barometer was calibrated, as the filter follows the barometer back. The
+    // velocity it sends is along the world's axes, and its attitude a quaternion of the body's:
+    // either sent along the body's, or the wrong way round, would be off by metres a second and
+    // tenths of a radian.
     let mut run =
         Run::new(RoscopterSettings::default(), Sensors::exact(Origin::default()), manoeuvring(standing()), 400);
     let (mut start, mut furthest) = (None, 0.0f64);
