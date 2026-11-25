@@ -24,7 +24,7 @@ A waypoint is typed as its place alone: the rest takes its default.
 
 | Field | Default | Unit | Must be |
 | --- | --- | --- | --- |
-| `position` | `[0, 0, 0]` | metres north, east and down from the world's origin | finite |
+| `position` | `[0, 0, -2]`, 2 m over the origin | metres north, east and down from the world's origin | finite |
 | `yaw` | 0, north | radians, positive to the right seen from above | finite |
 | `speed` | 3, flightstack's speed for the waypoints it loads | metres per second | more than zero |
 | `hold_seconds` | 0 | seconds | 0 or more |
