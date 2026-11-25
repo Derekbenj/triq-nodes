@@ -9,10 +9,13 @@
 //!   `magnetometer`, sends `estimate` and `status`.
 //!
 //! The arithmetic is in plain modules an estimator is built of: [`model`] is the state and how
-//! it moves with an IMU reading, [`measurements`] what each other sensor should read, and
-//! [`filter`] the prediction and the correction; [`report`] is what an estimator sends, and how
-//! sure it is against the truth. [`Roscopter`] is ROScopter's estimator made of them, as a plain
-//! struct.
+//! it moves with an IMU reading, [`measurements`] what each other sensor should read, [`filter`]
+//! the prediction and the correction, and [`corrections`] each sensor's; [`starting`] is how an
+//! estimator finds itself, and [`report`] what it sends, and how sure it is against the truth. What
+//! an estimator of this filter does with time is in [`gap`], the time between IMU readings,
+//! [`readings`], the readings held until the IMU reaches them, and [`lockout`], the way back when
+//! every reading of a kind is refused; [`settings`] are what every such estimator takes.
+//! [`Roscopter`] is ROScopter's estimator made of them, as a plain struct.
 pub mod corrections;
 pub mod filter;
 pub mod gap;
@@ -22,6 +25,7 @@ pub mod model;
 pub mod readings;
 pub mod report;
 mod roscopter;
+pub mod settings;
 pub mod starting;
 
 pub use roscopter::{Answer, Roscopter, RoscopterNode, RoscopterPorts, RoscopterSettings};

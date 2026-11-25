@@ -14,266 +14,21 @@ mod node;
 pub use node::{RoscopterNode, RoscopterPorts};
 
 use crate::corrections::{self, Frame, SensorNoise};
-use crate::filter::{Filter, ProcessNoise};
+use crate::filter::Filter;
 use crate::gap::{self, Crossing};
 use crate::lockout::LockOut;
 use crate::measurements::PressureAnchor;
 use crate::model::{ANGLES, Covariance, ImuReading, POSITION, State, VELOCITY, YAW, rotation, wrapped};
-use crate::readings::{Reading, Refused};
-use crate::report::{self, Accounts};
-use crate::starting::{Start, StartSettings, Starting};
-use nalgebra::{Rotation3, Vector3};
-use serde::{Deserialize, Serialize};
-use std::f64::consts::PI;
+use crate::readings::{Held, Reading};
+use crate::report;
+use crate::settings::Settings;
+use crate::starting::{Start, Starting};
+use nalgebra::Vector3;
 use triq_message_types::{Barometer, EstimatorStatus, Gnss, Imu, Magnetometer, Motion, fixes};
-use triq_models::earth::{self, Origin, Place};
 
-/// How far ahead of the newest IMU reading heard a reading of another sensor may be held, in
-/// seconds. The sensors read a body at the same times and send at once, so the IMU readings up
-/// to a reading come with it; one further ahead of every IMU reading heard is left over from a
-/// world that started again, and would otherwise be put in when the new world's time reached it.
-/// It is refused.
-const FURTHEST_AHEAD: f64 = 0.1;
-
-/// The estimator's settings: where it is on the earth, how it starts, and how its sensors err.
-///
-/// The defaults are this workspace's sensors at theirs (`algorithms/sensors`), so that the
-/// estimator is as sure as it should be of a vehicle whose sensors are those, with nothing set.
-/// Every white noise is a deviation a reading, in the unit of what it is the noise of, but for
-/// the IMU's, which are densities; a walk is a density per √s.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct RoscopterSettings {
-    /// Where on the earth the world's origin is: the satellite receiver's own setting, so that
-    /// a fix and the estimate are measured from the same place.
-    pub origin: Origin,
-    /// The decimal year whose magnetic field at the origin gives the declination.
-    pub date: f64,
-    /// The magnetic declination in radians, positive east of north. Left out, or `null`, it is
-    /// the field's at the origin on `date`.
-    pub declination: Option<f64>,
-    /// How many barometer readings it averages, at least, to calibrate the barometer as it starts.
-    pub pressure_readings: u32,
-    /// How far a reading may be from what the filter expects, in standard deviations of its
-    /// innovation, √(νᵀS⁻¹ν). One further is refused.
-    pub gate: f64,
-    /// Seconds without an IMU reading it predicts across. A longer gap starts it again.
-    pub longest_gap: f64,
-    /// How fast the specific force may change, on each axis, in m/s³, as a deviation: what a
-    /// reading held across a gap misses of the vehicle's acceleration and of its turning.
-    pub jerk: f64,
-    /// How fast the rates may change, about each axis, in rad/s², as a deviation.
-    pub angular_acceleration: f64,
-    /// Seconds for which every fix, or every field, may be refused before the estimator takes the
-    /// newest for where it is and how it moves, or for its heading: the filter, not the sensor, is
-    /// then the one that is wrong.
-    pub lost_after: f64,
-    /// The accelerometer's white noise: m/s² per √Hz.
-    pub accelerometer_noise: f64,
-    /// The gyroscope's white noise: rad/s per √Hz.
-    pub gyroscope_noise: f64,
-    /// How fast the gyroscope's bias walks: rad/s per √s.
-    pub gyroscope_bias_walk: f64,
-    /// The steady deviation of the receiver's slow error on north and on east, in metres: a
-    /// first-order Gauss–Markov error on each, which wanders over `gnss_error_time_constant`.
-    pub gnss_horizontal_sigma: f64,
-    /// The same, down.
-    pub gnss_vertical_sigma: f64,
-    /// Seconds.
-    pub gnss_error_time_constant: f64,
-    /// A fix's north and east besides the receiver's slow error, in metres: its white noise.
-    pub gnss_position_noise: f64,
-    /// A fix's velocity north, east and down, in m/s.
-    pub gnss_velocity_noise: [f64; 3],
-    /// Pascals.
-    pub barometer_noise: f64,
-    /// How fast the barometer's bias walks: Pa per √s.
-    pub barometer_bias_walk: f64,
-    /// Tesla, along each of the magnetometer's axes.
-    pub magnetometer_noise: f64,
-    /// Radians: the heading's noise besides what the field's makes of it.
-    pub heading_noise: f64,
-    /// Rad/s: how far the gyroscope's bias may be from zero, about each axis, when it starts.
-    pub bias_deviation: f64,
-}
-
-impl Default for RoscopterSettings {
-    /// Each sensor's numbers are the sensors crate's at its defaults, and its rates: the IMU at
-    /// 400 Hz, the receiver at 10, the barometer at 100 and the magnetometer at 50. The README
-    /// sets them beside ROScopter's.
-    fn default() -> Self {
-        Self {
-            origin: Origin::default(),
-            // The magnetometer's own default: WMM2025's epoch.
-            date: 2025.0,
-            declination: None,
-            // `baro_calibration_count`.
-            pressure_readings: 100,
-            gate: 10.0,
-            // Two fixes' time. What a held reading misses grows as the square of the gap, and past
-            // this it starts again sooner than it would put right what the hold had missed.
-            longest_gap: 0.2,
-            // The reference vehicle's legs keep their jerk under 20 m/s³ and their snap under
-            // 100 m/s⁴; a multirotor tilts its thrust with its acceleration, so its tilt turns at
-            // up to the snap over g, 10 rad/s². A body turning at 1 rad/s turns the 9.81 m/s² it
-            // feels by 9.81 m/s³, within the jerk.
-            jerk: 20.0,
-            angular_acceleration: 10.0,
-            // PX4 takes a fix for its position after 5 s to 7 s of refusing them.
-            lost_after: 5.0,
-            accelerometer_noise: 0.01,
-            gyroscope_noise: 0.00113,
-            gyroscope_bias_walk: 2e-5,
-            gnss_horizontal_sigma: 1.5575,
-            gnss_vertical_sigma: 2.9666,
-            gnss_error_time_constant: 1100.0,
-            // The receiver has none; a centimetre, so that a fix is not taken for exact.
-            gnss_position_noise: 0.01,
-            // 0.0031623 m/s per √Hz, read at 10 Hz.
-            gnss_velocity_noise: [0.01; 3],
-            // 0.4 Pa per √Hz, read at 100 Hz.
-            barometer_noise: 4.0,
-            barometer_bias_walk: 1.0,
-            // An error of steady deviation 1.2141e-7 T on each axis and time constant 1/7 s, read at
-            // 50 Hz, as the white noise it amounts to: 1.2141e-7·√(2·50/7). A filter's heading
-            // follows its fields over seconds, far longer than the error takes to wander.
-            magnetometer_noise: 1.2141e-7 * (2.0 * 50.0 / 7.0f64).sqrt(),
-            heading_noise: 0.0,
-            // The gyroscope's bias is drawn evenly from ±0.005 rad/s: its deviation is that over √3.
-            bias_deviation: 0.005 / 3f64.sqrt(),
-        }
-    }
-}
-
-impl RoscopterSettings {
-    /// Why these settings make no estimator, if they do not.
-    pub fn check(&self) -> Result<(), String> {
-        self.origin.check()?;
-        if self.pressure_readings == 0 {
-            return Err("pressure_readings is 0: it must be 1 or more".into());
-        }
-        let mut positive = vec![
-            ("gate".to_string(), self.gate),
-            ("longest_gap".to_string(), self.longest_gap),
-            ("lost_after".to_string(), self.lost_after),
-            ("gnss_error_time_constant".to_string(), self.gnss_error_time_constant),
-            ("gnss_position_noise".to_string(), self.gnss_position_noise),
-            ("bias_deviation".to_string(), self.bias_deviation),
-        ];
-        let indexed = |name: &str, values: &[f64]| -> Vec<(String, f64)> {
-            values.iter().enumerate().map(|(index, value)| (format!("{name}[{index}]"), *value)).collect()
-        };
-        positive.extend(indexed("gnss_velocity_noise", &self.gnss_velocity_noise));
-        for (name, value) in positive {
-            if !(value.is_finite() && value > 0.0) {
-                return Err(format!("{name} is {value}: it must be more than 0"));
-            }
-        }
-        let noises = [
-            ("accelerometer_noise", self.accelerometer_noise),
-            ("gyroscope_noise", self.gyroscope_noise),
-            ("gyroscope_bias_walk", self.gyroscope_bias_walk),
-            ("jerk", self.jerk),
-            ("angular_acceleration", self.angular_acceleration),
-            ("gnss_horizontal_sigma", self.gnss_horizontal_sigma),
-            ("gnss_vertical_sigma", self.gnss_vertical_sigma),
-            ("barometer_noise", self.barometer_noise),
-            ("barometer_bias_walk", self.barometer_bias_walk),
-            ("magnetometer_noise", self.magnetometer_noise),
-            ("heading_noise", self.heading_noise),
-        ];
-        for (name, value) in noises {
-            if !(value.is_finite() && value >= 0.0) {
-                return Err(format!("{name} is {value}: it must be 0 or more"));
-            }
-        }
-        if let Some(declination) = self.declination
-            && (declination.is_nan() || declination.abs() > PI)
-        {
-            return Err(format!("declination is {declination} rad: it must be from -π to π"));
-        }
-        earth::magnetic_field(Place::from(self.origin), self.date)
-            .map(|_| ())
-            .map_err(|problem| format!("date is {}: {problem}", self.date))
-    }
-
-    /// The process noise as the filter takes it, variances per second, where the barometer's
-    /// pressure changes by `slope` pascals for each metre up.
-    ///
-    /// The filter's north and east are the receiver's account of where the vehicle is, which
-    /// wanders from the truth as the receiver's slow error does: for a Gauss–Markov error of steady
-    /// σ and time constant τ, σ·√(2/τ) per √s. Its down is the barometer's account, which wanders
-    /// as the barometer's bias walks, over the slope. The gyroscope's bias walks at its own rate.
-    /// Velocity and attitude move as the IMU says, and nothing else moves them.
-    pub fn process(&self, slope: f64) -> ProcessNoise {
-        let receivers = 2.0 * self.gnss_horizontal_sigma.powi(2) / self.gnss_error_time_constant;
-        let barometers = (self.barometer_bias_walk / slope).powi(2);
-        let bias = self.gyroscope_bias_walk.powi(2);
-        let states = [receivers, receivers, barometers].into_iter().chain([0.0; 6]).chain([bias; 3]);
-        ProcessNoise {
-            states: State::from_iterator(states),
-            accelerometer: self.accelerometer_noise * self.accelerometer_noise,
-            gyroscope: self.gyroscope_noise * self.gyroscope_noise,
-            jerk: self.jerk * self.jerk,
-            angular_acceleration: self.angular_acceleration * self.angular_acceleration,
-        }
-    }
-
-    /// The noise of the sensors besides the IMU, and the gate, as the corrections take them.
-    pub fn sensors(&self) -> SensorNoise {
-        SensorNoise {
-            gnss_position: self.gnss_position_noise,
-            gnss_velocity: self.gnss_velocity_noise,
-            barometer: self.barometer_noise,
-            barometer_walk: self.barometer_bias_walk,
-            magnetometer: self.magnetometer_noise,
-            heading: self.heading_noise,
-            gate: self.gate,
-        }
-    }
-
-    /// What the receiver's and the barometer's own accounts of where the vehicle is are off by,
-    /// with the barometer anchored at `anchor`.
-    fn accounts<'a>(&self, anchor: &'a PressureAnchor) -> Accounts<'a> {
-        Accounts { horizontal: self.gnss_horizontal_sigma.powi(2), anchor, walk: self.barometer_bias_walk }
-    }
-
-    /// The declination: the setting's, or the field's at the origin on `date`. For settings that
-    /// have been checked.
-    pub fn declination(&self) -> Result<f64, String> {
-        match self.declination {
-            Some(declination) => Ok(declination),
-            None => earth::magnetic_field(Place::from(self.origin), self.date).map(earth::declination),
-        }
-    }
-
-    /// The earth's field at the origin on `date`, north, east and down in tesla, turned about
-    /// down to the declination when the settings give one. For settings that have been checked.
-    pub fn field(&self) -> Result<Vector3<f64>, String> {
-        let field = earth::magnetic_field(Place::from(self.origin), self.date)?;
-        let turn = self.declination()? - earth::declination(field);
-        Ok(Rotation3::from_axis_angle(&Vector3::z_axis(), turn) * Vector3::new(field.x, field.y, field.z))
-    }
-
-    /// What a start needs, with the declination and the field worked out.
-    fn start(&self, declination: f64, field: Vector3<f64>) -> StartSettings<'_> {
-        StartSettings {
-            origin: &self.origin,
-            pressure_readings: self.pressure_readings,
-            declination,
-            field,
-            gnss_position: self.gnss_position_noise,
-            gnss_vertical: self.gnss_vertical_sigma,
-            gnss_velocity: self.gnss_velocity_noise,
-            barometer: self.barometer_noise,
-            barometer_walk: self.barometer_bias_walk,
-            accelerometer: self.accelerometer_noise,
-            gyroscope: self.gyroscope_noise,
-            magnetometer: self.magnetometer_noise,
-            bias: self.bias_deviation,
-        }
-    }
-}
+/// ROScopter's estimator takes the settings every estimator of this filter shares, and has none
+/// of its own.
+pub type RoscopterSettings = Settings;
 
 /// What it answers an IMU reading with.
 #[derive(Debug, Clone, PartialEq)]
@@ -298,21 +53,15 @@ pub struct Roscopter {
     /// The earth's field at the origin, as the declination turns it.
     field: Vector3<f64>,
     sensors: SensorNoise,
-    /// The time it has reached: of the last IMU reading, or of a correction made since.
+    /// The time it has reached, once it has had an IMU reading: of the last, or of a correction
+    /// made since.
     clock: Option<f64>,
     /// The last IMU reading, held across a gap.
     last: Option<ImuReading>,
     /// The IMU's usual interval: the shortest it has had, in seconds.
     usual: Option<f64>,
-    /// The time of the newest IMU reading heard, stepped to or not.
-    newest: Option<f64>,
     phase: Phase,
-    /// Readings of the other sensors, in time order, waiting for an IMU reading that reaches them.
-    held: Vec<Reading>,
-    /// The time of the last reading of each kind taken, to pass over one that comes twice: the
-    /// magnetometer's, the barometer's and the receiver's, at each kind's place in [`Kind`].
-    taken: [Option<f64>; 3],
-    refused: Refused,
+    held: Held,
     lockout: LockOut,
 }
 
@@ -320,6 +69,15 @@ pub struct Roscopter {
 enum Phase {
     Starting(Box<Starting>),
     Located(Box<Start>),
+}
+
+/// What became of a reading put in.
+enum Put {
+    /// Gathered by the start, or corrected by.
+    In,
+    Refused,
+    /// The lock-out's way back was taken with it, as the note says.
+    Back(String),
 }
 
 impl Roscopter {
@@ -333,11 +91,8 @@ impl Roscopter {
             clock: None,
             last: None,
             usual: None,
-            newest: None,
             phase: Phase::Starting(Box::default()),
-            held: Vec::new(),
-            taken: [None; 3],
-            refused: Refused::default(),
+            held: Held::default(),
             lockout: LockOut::default(),
         })
     }
@@ -382,48 +137,28 @@ impl Roscopter {
         }
     }
 
-    /// Hear of an IMU reading before stepping to it, as a node that takes several at once does: a
-    /// reading of another sensor held up to [`FURTHEST_AHEAD`] past it is not refused while the
-    /// estimator steps through the readings before it.
+    /// Hear of an IMU reading before stepping to it, as a node that takes several at once does:
+    /// see [`Held::heard`].
     pub fn heard(&mut self, imu: &Imu) {
-        if imu.time.is_finite() {
-            self.newest = Some(self.newest.map_or(imu.time, |newest| newest.max(imu.time)));
-        }
+        self.held.heard(imu.time);
     }
 
     /// Hold a satellite fix for the IMU reading that reaches its time. One without a height,
     /// whose `fix` is not [`fixes::FULL`], is passed over, as ROScopter passes it over.
     pub fn gnss(&mut self, reading: &Gnss) {
         if reading.fix == fixes::FULL {
-            self.hold(Reading::Gnss(*reading));
+            self.held.hold(Reading::Gnss(*reading));
         }
     }
 
     /// Hold a barometer reading for the IMU reading that reaches its time.
     pub fn barometer(&mut self, reading: &Barometer) {
-        self.hold(Reading::Barometer(*reading));
+        self.held.hold(Reading::Barometer(*reading));
     }
 
     /// Hold a magnetometer reading for the IMU reading that reaches its time.
     pub fn magnetometer(&mut self, reading: &Magnetometer) {
-        self.hold(Reading::Magnetometer(*reading));
-    }
-
-    /// Hold a reading in time order. One that cannot be a reading is refused; one of the same
-    /// time as the last of its kind is passed over.
-    fn hold(&mut self, reading: Reading) {
-        let kind = reading.kind();
-        if !reading.is_usable() {
-            self.refused.one(kind);
-            return;
-        }
-        let taken = &mut self.taken[kind as usize];
-        if *taken == Some(reading.time()) {
-            return;
-        }
-        *taken = Some(reading.time());
-        let place = self.held.partition_point(|held| (held.time(), held.kind()) <= (reading.time(), kind));
-        self.held.insert(place, reading);
+        self.held.hold(Reading::Magnetometer(*reading));
     }
 
     /// Start again: find itself again from the readings of this time on. What it refused stays
@@ -452,10 +187,11 @@ impl Roscopter {
         let reading =
             ImuReading { specific_force: Vector3::from(imu.acceleration), rates: Vector3::from(imu.angular_rate) };
         let mut notes = Vec::new();
-        match self.clock {
+        // The time reached before this reading, and from which it is crossed.
+        let mut reached = match self.clock {
             Some(clock) if time < clock => {
                 *self = Self::new(self.settings.clone())?;
-                self.clock = Some(time);
+                time
             }
             Some(clock) if gap::longer(time - clock, self.settings.longest_gap) => {
                 notes.push(format!(
@@ -464,30 +200,27 @@ impl Roscopter {
                     self.settings.longest_gap
                 ));
                 self.start_again();
-                self.clock = Some(time);
+                time
             }
-            Some(clock) => self.usual = Some(self.usual.map_or(time - clock, |usual| usual.min(time - clock))),
-            None => self.clock = Some(time),
-        }
+            Some(clock) => {
+                self.usual = Some(self.usual.map_or(time - clock, |usual| usual.min(time - clock)));
+                clock
+            }
+            None => time,
+        };
         if let Phase::Starting(starting) = &mut self.phase {
             starting.imu(time, &reading, self.usual);
         }
-        let crossing = Crossing::new(self.clock.unwrap_or(time), self.last, self.usual, time, reading);
-        let reached = self.held.partition_point(|held| held.time() <= time);
-        for held in self.held.drain(..reached).collect::<Vec<_>>() {
-            match self.put_in(&held, &crossing) {
-                Ok(note) => notes.extend(note),
-                Err(_) => self.refused.one(held.kind()),
+        let crossing = Crossing::new(reached, self.last, self.usual, time, reading);
+        for held in self.held.reached(time) {
+            match self.put_in(&held, &mut reached, &crossing) {
+                Put::In => {}
+                Put::Refused => self.held.refused.one(held.kind()),
+                Put::Back(note) => notes.push(note),
             }
         }
-        let newest = self.newest.map_or(time, |newest| newest.max(time));
-        self.newest = Some(newest);
-        let beyond = self.held.partition_point(|held| held.time() <= newest + FURTHEST_AHEAD);
-        for held in self.held.drain(beyond..).collect::<Vec<_>>() {
-            self.refused.one(held.kind());
-        }
-        notes.extend(self.move_to(time, &crossing).err());
-        self.last = Some(reading);
+        notes.extend(self.move_to(reached, time, &crossing).err());
+        (self.clock, self.last) = (Some(time), Some(reading));
         if let Phase::Starting(starting) = &mut self.phase {
             match starting.found(time, &self.settings.start(self.declination, self.field)) {
                 Ok(Some(start)) => self.phase = Phase::Located(Box::new(start)),
@@ -498,76 +231,82 @@ impl Roscopter {
         Ok(Some(self.answer(imu, notes)))
     }
 
-    /// Put in a held reading at its time: while starting, into what the start gathers; once
-    /// located, as a correction, with the filter predicted to the reading's time.
+    /// Put in a held reading at its time, from the time `reached`: while starting, into what the
+    /// start gathers; once located, as a correction, with the filter predicted to the reading's
+    /// time, which it then has reached.
     ///
-    /// A reading older than the time the filter has reached cannot be put in where it belongs.
-    /// A refused reading leaves the filter as it was: the prediction to its time is kept only
-    /// with its correction. When every reading of a kind has been refused for `lost_after`, the
+    /// A reading older than the time reached cannot be put in where it belongs, and is refused. A
+    /// refused reading leaves the filter as it was: the prediction to its time is kept only with
+    /// its correction. When every reading of a kind has been refused for `lost_after`, the
     /// lock-out's way back is taken (see [`lockout`](crate::lockout)), and the note says so.
-    fn put_in(&mut self, held: &Reading, crossing: &Crossing) -> Result<Option<String>, String> {
+    fn put_in(&mut self, held: &Reading, reached: &mut f64, crossing: &Crossing) -> Put {
         let time = held.time();
-        let clock = self.clock.unwrap_or(time);
-        if time < clock {
-            return Err(format!("a reading of {time} s is older than the {clock} s the estimator has reached"));
+        if time < *reached {
+            return Put::Refused;
         }
         let start = match &mut self.phase {
-            Phase::Starting(starting) => return starting.take(held, &self.settings.origin).map(|()| None),
+            Phase::Starting(starting) => {
+                return if starting.take(held, &self.settings.origin).is_ok() { Put::In } else { Put::Refused };
+            }
             Phase::Located(start) => start,
         };
         let mut moved = start.filter.clone();
-        crossing.advance(&mut moved, clock, time, &self.settings.process(start.anchor.slope))?;
+        if crossing.advance(&mut moved, *reached, time, &self.settings.process(start.anchor.slope)).is_err() {
+            return Put::Refused;
+        }
         let frame = Frame { origin: &self.settings.origin, anchor: &start.anchor, declination: self.declination };
         let kind = held.kind();
-        let refusal = match corrections::put_in(&mut moved, held, &frame, &self.sensors) {
-            Ok(()) => {
-                self.lockout.taken(kind);
-                (start.filter, self.clock) = (moved, Some(time));
-                return Ok(None);
-            }
-            Err(refusal) => format!("{refusal:?}"),
-        };
-        let Some(since) = self.lockout.refused(held, self.settings.lost_after) else { return Err(refusal) };
+        if corrections::put_in(&mut moved, held, &frame, &self.sensors).is_ok() {
+            self.lockout.taken(kind);
+            (start.filter, *reached) = (moved, time);
+            return Put::In;
+        }
+        let Some(since) = self.lockout.refused(held, self.settings.lost_after) else { return Put::Refused };
         let before = *moved.state();
-        let note = match held {
+        let taken = match held {
             Reading::Gnss(fix) => {
-                corrections::take_fix(&mut moved, fix, &self.settings.origin, &self.sensors)?;
-                let after = moved.state();
-                let world = |state: &State| {
-                    rotation(&state.fixed_rows::<3>(ANGLES).into_owned()) * state.fixed_rows::<3>(VELOCITY)
-                };
-                let moved_by = (after.fixed_rows::<2>(POSITION) - before.fixed_rows::<2>(POSITION)).norm();
-                let sped_by = (world(after) - world(&before)).norm();
-                format!("it takes the fix for where it is and how it moves, {moved_by:.2} m and {sped_by:.2} m/s away")
+                corrections::take_fix(&mut moved, fix, &self.settings.origin, &self.sensors).map(|()| {
+                    let after = moved.state();
+                    let world = |state: &State| {
+                        rotation(&state.fixed_rows::<3>(ANGLES).into_owned()) * state.fixed_rows::<3>(VELOCITY)
+                    };
+                    let moved_by = (after.fixed_rows::<2>(POSITION) - before.fixed_rows::<2>(POSITION)).norm();
+                    let sped_by = (world(after) - world(&before)).norm();
+                    format!(
+                        "it takes the fix for where it is and how it moves, {moved_by:.2} m and {sped_by:.2} m/s away"
+                    )
+                })
             }
             Reading::Magnetometer(field) => {
-                corrections::take_heading(&mut moved, field, self.declination, &self.sensors)?;
-                let turned_by = wrapped(moved.state()[YAW] - before[YAW]);
-                format!("it takes the compass's heading for its own, {turned_by:.3} rad from its yaw")
+                corrections::take_heading(&mut moved, field, self.declination, &self.sensors).map(|()| {
+                    let turned_by = wrapped(moved.state()[YAW] - before[YAW]);
+                    format!("it takes the compass's heading for its own, {turned_by:.3} rad from its yaw")
+                })
             }
             Reading::Barometer(_) => {
                 let pressures = self.lockout.newest_pressures(self.settings.pressure_readings as usize);
                 let altitude = self.settings.origin.altitude;
-                let anchor =
-                    corrections::anchor_again(&mut moved, &start.anchor, pressures, time, altitude, &self.sensors)?;
-                let changed = anchor.pressure - start.anchor.pressure;
-                start.anchor = anchor;
-                format!("the weather has changed: it anchors the barometer again, {changed:.0} Pa from before")
+                corrections::anchor_again(&mut moved, &start.anchor, pressures, time, altitude, &self.sensors).map(
+                    |anchor| {
+                        let changed = anchor.pressure - start.anchor.pressure;
+                        start.anchor = anchor;
+                        format!("the weather has changed: it anchors the barometer again, {changed:.0} Pa from before")
+                    },
+                )
             }
         };
+        let Ok(note) = taken else { return Put::Refused };
         self.lockout.taken(kind);
-        (start.filter, self.clock) = (moved, Some(time));
-        Ok(Some(format!("every {kind:?} reading since {since} s was refused, to {time} s: {note}")))
+        (start.filter, *reached) = (moved, time);
+        Put::Back(format!("every {kind:?} reading since {since} s was refused, to {time} s: {note}"))
     }
 
-    /// Move on to the IMU reading's time: once located, predict to it. A prediction the filter
-    /// cannot make starts the estimator again, and says why.
-    fn move_to(&mut self, time: f64, crossing: &Crossing) -> Result<(), String> {
-        let clock = self.clock.unwrap_or(time);
-        self.clock = Some(time);
+    /// Move on from the time `reached` to the IMU reading's: once located, predict to it. A
+    /// prediction the filter cannot make starts the estimator again, and says why.
+    fn move_to(&mut self, reached: f64, time: f64, crossing: &Crossing) -> Result<(), String> {
         if let Phase::Located(start) = &mut self.phase
             && let Err(problem) =
-                crossing.advance(&mut start.filter, clock, time, &self.settings.process(start.anchor.slope))
+                crossing.advance(&mut start.filter, reached, time, &self.settings.process(start.anchor.slope))
         {
             self.start_again();
             return Err(format!("the filter could not go on to {time} s, and starts again: {problem}"));
@@ -578,9 +317,10 @@ impl Roscopter {
     /// The answer to the IMU reading `imu`: the status, and the estimate once located.
     fn answer(&self, imu: &Imu, notes: Vec<String>) -> Answer {
         let covariance = self.covariance();
+        let filter = self.filter();
         let status =
-            report::status(imu.time, &self.settings.origin, &self.refused, self.filter().zip(covariance.as_ref()));
-        let estimate = self.filter().map(|filter| report::motion(filter, imu));
+            report::status(imu.time, &self.settings.origin, &self.held.refused, filter.zip(covariance.as_ref()));
+        let estimate = filter.map(|filter| report::motion(filter, imu));
         Answer { status, estimate, notes }
     }
 }

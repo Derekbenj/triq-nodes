@@ -68,7 +68,7 @@ impl Filter {
     }
 
     /// Hold the reading it is predicted with across a gap, from here until [`Filter::release`], as
-    /// [`Held`] says. The IMU's readings were coming `rate` times a second, and the one held
+    /// `Held` says. The IMU's readings were coming `rate` times a second, and the one held
     /// stands for the moment `since` seconds before where the filter is: the middle of its
     /// interval.
     pub fn hold(&mut self, noise: &ProcessNoise, rate: f64, since: f64) {
@@ -90,12 +90,15 @@ impl Filter {
     /// The state takes a step of Heun's method, x + (f(x, u) + f(x + f(x, u)·dt, u))·dt/2, which
     /// is right to the second order in dt for an input held over the step, where Euler's
     /// x + f(x, u)·dt is right to the first: halving dt quarters what it leaves out, where
-    /// Euler's halves it. Its covariance is carried by the linearised motion's transition to
-    /// second order, Ad = I + A·dt + A²·dt²/2, with A at the state the step starts from, and gains
-    /// (Q + G·N·Gᵀ)·dt, for Q the states' densities and N the IMU's. The IMU's error over a step
-    /// is that of its reading: white noise read at 1/dt has the variance N/dt, and moves the state
-    /// by G·e·dt, of variance G·N·Gᵀ·dt. Across a gap, where a reading is held, the reading's error
-    /// is one for the whole gap, and the covariance gains what [`Held`] says in place of G·N·Gᵀ·dt.
+    /// Euler's halves it. Its covariance is carried by the step's own Jacobian in the state,
+    /// Φ = I + dt·(A + Ã)/2 + dt²·Ã·A/2, with A the motion's at the state the step starts from and
+    /// Ã at the end of an Euler step from there, so that the covariance is carried as far as the
+    /// state is; and it gains (Q + G·N·Gᵀ)·dt, for Q the states' densities, N the IMU's, and G at
+    /// the state the step starts from, which is the step's own slope in the reading to the first
+    /// order in dt. The IMU's error over a step is that of its reading: white noise read at 1/dt
+    /// has the variance N/dt, and moves the state by G·e·dt, of variance G·N·Gᵀ·dt. Across a gap,
+    /// where a reading is held, the reading's error is one for the whole gap, and the covariance
+    /// gains what `Held` says in place of G·N·Gᵀ·dt.
     pub fn predict(&mut self, reading: &ImuReading, dt: f64, noise: &ProcessNoise) -> Result<(), String> {
         if !(dt.is_finite() && dt > 0.0) {
             return Err(format!("a step of {dt} s: it must be more than 0"));
@@ -109,7 +112,11 @@ impl Filter {
         let ahead = self.state + rate * dt;
         let mut state = self.state + (rate + rate_of_change(&ahead, reading)) * (dt / 2.0);
         wrap(&mut state);
-        let transition = Covariance::identity() + motion * dt + motion * motion * (dt * dt / 2.0);
+        // The Jacobian of Heun's step: with Ã the motion's at the Euler end,
+        // I + dt·(A + Ã)/2 + dt²·Ã·A/2.
+        let ahead_motion = state_jacobian(&ahead, reading);
+        let transition =
+            Covariance::identity() + (motion + ahead_motion) * (dt / 2.0) + ahead_motion * motion * (dt * dt / 2.0);
         let mut covariance =
             transition * self.covariance * transition.transpose() + Covariance::from_diagonal(&noise.states) * dt;
         let mut held = self.held.clone();

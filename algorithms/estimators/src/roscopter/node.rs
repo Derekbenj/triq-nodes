@@ -5,7 +5,8 @@
 //! takes every IMU reading waiting, then every reading of the other sensors, and steps through
 //! the IMU readings in order. Readings of the other sensors with no IMU reading to go with wait
 //! in their inputs. What the estimator says should be heard of, an IMU reading it refused, a start
-//! again or why it cannot find itself, is reported as the node's error, the last of them.
+//! again, a way back taken or why it cannot find itself, is reported as the node's error: every
+//! note of a run, in order.
 use super::{Answer, Roscopter, RoscopterSettings};
 use triq::prelude::*;
 use triq_message_types::{Barometer, EstimatorStatus, Gnss, Imu, Magnetometer, Motion};
@@ -56,7 +57,7 @@ impl Node for RoscopterNode {
         while let Some(reading) = ports.magnetometer.recv()? {
             self.estimator.magnetometer(&reading);
         }
-        let mut heard = None;
+        let mut heard = Vec::new();
         for reading in &readings {
             match self.estimator.step(reading) {
                 Ok(Some(Answer { status, estimate, notes })) => {
@@ -64,13 +65,13 @@ impl Node for RoscopterNode {
                         ports.estimate.send(motion)?;
                     }
                     ports.status.send(status)?;
-                    heard = notes.into_iter().last().or(heard);
+                    heard.extend(notes);
                 }
                 Ok(None) => {}
-                Err(refusal) => heard = Some(refusal),
+                Err(refusal) => heard.push(refusal),
             }
         }
-        heard.map_or(Ok(()), |note| Err(Error::Other(note)))
+        if heard.is_empty() { Ok(()) } else { Err(Error::Other(heard.join("; "))) }
     }
 
     /// New settings take effect from the next reading; a new origin starts the estimator again.

@@ -39,12 +39,14 @@ another sensor is held until the IMU reading that reaches its time, and then put
 the filter predicts to it, corrects, and goes on to the IMU reading's time. At one time the
 magnetometer goes first, then the barometer, then the fix, as ROScopter has them.
 
-An IMU reading is taken for the mean of what the IMU felt over the interval before it, the IMU's
-usual interval: the shortest it has had. A sensor that filters what changes faster than it reads
-gives that. So does triq's rapier world for its own step, whose specific force is the step's change
-of velocity (`physics/rapier/src/world.rs:243`), when the IMU reads at the world's rate; read more
-slowly, it gives the mean of the world's last step. Each step of the state is Heun's, second order
-in the step for a reading that is its interval's mean; see The step, below.
+An IMU reading is, as `Imu` says, the mean of what the IMU felt and of how fast it turned over the
+time since the reading before, along the axes it had through that time; a body's `Motion` says the
+same of its specific force and rates over the world's step. The estimator is fed means, and takes
+each reading for its interval, the IMU's usual one: the shortest it has had. Each step of the state
+is Heun's, second order in the step for a reading that is its interval's mean; see The step,
+below. (triq's rapier world, `physics/rapier/src/world.rs`, turns a step's change of velocity into
+the body's axes by the attitude at the step's end rather than half way through it, which is first
+order in the turning over a step; that is the world's to settle.)
 
 - **A gap**, more than the usual interval since the last IMU reading, is readings that were never
   sent: the IMU's readings are each the mean of what it felt since the one before, so the reading
@@ -79,8 +81,9 @@ the IMU's noise and Γ·R·Γᵀ + Γ_m·M·Γ_mᵀ besides, R the reading's var
 takes what it reads out of Γ and Γ_m as it does out of the state's error, (I − K·H)·Γ: the error and
 the change are consider parameters, counted and not estimated. Adding Γ·R·Γᵀ once at the end would
 leave the corrections within the gap blind to it, and starting Γ again at each of them would cut
-one error into as many as there are pressures, a hundred a second (`filter.rs`, `Held`). Two tests
-work it by hand: a gap of 0.2 s held level and still, and one read exactly half way.
+one error into as many as there are pressures, a hundred a second (`filter.rs`, `Held`). Tests work
+it by hand: a gap of 0.2 s held level and still, one read exactly half way, and one whose velocity
+is taken for the truth half way.
 
 On white sensors as the settings say, sixteen runs, the IMU's readings lost after the one of 5 s
 while the others read on, the mean NEES at the reading after the gap (a consistent filter's is
@@ -88,9 +91,9 @@ under 16.44 but one time in a thousand):
 
 | Flight | 0.05 s | 0.1975 s | 0.2 s, the longest | 0.2025 s |
 | --- | --- | --- | --- | --- |
-| hovering | 6.2 | 5.3 | 8.2 | starts again |
-| cruising at 5 m/s | 6.5 | 5.3 | 8.3 | starts again |
-| turning at 1 rad/s, banked 27° | 6.9 | 5.5 | 8.7 | starts again |
+| hovering | 6.3 | 5.3 | 8.2 | starts again |
+| cruising at 5 m/s | 6.3 | 5.1 | 8.1 | starts again |
+| turning at 1 rad/s, banked 27° | 6.7 | 5.3 | 8.5 | starts again |
 | tossing, at up to 1.4 rad/s and 1.8 rad/s² | 7.5 | 6.1 | 9.6 | starts again |
 
 It is cautious: these flights change their specific force and their rates more slowly than the
@@ -221,7 +224,7 @@ A thousand starts each on sensors as the settings say, the start's own NEES agai
 at the reading it starts at has a mean of 12.11 at rest, 12.11 cruising at 5 m/s, 12.12 rising at
 1 m/s and accelerating up at 2 m/s², and 12.12 turning at 0.5 rad/s at 10 m/s, banked 27°: a right
 covariance's mean of a thousand is between 11.50 and 12.52 but one time in a thousand. Read
-exactly, the 27° turn starts within 2e-8 rad of the truth, and at 1 rad/s within 1.3e-7.
+exactly, the 27° turn starts within 7e-8 rad of the truth, and at 1 rad/s within 4e-7.
 
 ### The heading's gain
 
@@ -247,9 +250,9 @@ level direction together, and it reads the tilt only through the filter's own le
 fixes holding the tilt through gravity, the whole gain puts little on the tilt and does little harm.
 Without them nothing else reads the tilt; fifty headings a second each move it, the levelling they
 are read with moves with it, and the tilt and its covariance run away. At rest on white sensors,
-fixes stopping at 10 s, the mean NEES of sixteen runs 2, 5, 10, 15 and 20 s on is 11.9, 12.1, 28,
-131 and 602 with the whole gain; with the gain kept to yaw and the bias about down it is 11.6,
-10.4, 11.4, 10.3 and 11.5, in the band a consistent filter's is in (see The step).
+fixes stopping at 10 s, the mean NEES of sixteen runs 2, 5, 10, 15 and 20 s on is 11.9, 12.2, 28,
+128 and 591 with the whole gain; with the gain kept to yaw and the bias about down it is 11.7,
+10.5, 11.4, 10.3 and 11.6, in the band a consistent filter's is in (see The step).
 
 Why the bias about down is among s: near level the yaw turns with the gyroscope about down, so its
 bias is what drifts the yaw between headings, and only the headings can find it. The biases about
@@ -323,21 +326,23 @@ flight that accelerates every way and turns about every axis at up to 0.3 rad/s,
 
 | IMU | level position | velocity | attitude |
 | --- | --- | --- | --- |
-| 100 Hz | 1.1e-5 m | 1.1e-5 m/s | 4.1e-6 rad |
-| 200 Hz | 3.0e-6 m | 2.7e-6 m/s | 1.0e-6 rad |
-| 400 Hz | 7.6e-7 m | 7.2e-7 m/s | 2.6e-7 rad |
+| 100 Hz | 1.1e-5 m | 1.0e-5 m/s | 3.9e-6 rad |
+| 200 Hz | 3.0e-6 m | 2.6e-6 m/s | 9.8e-7 rad |
+| 400 Hz | 7.6e-7 m | 7.2e-7 m/s | 2.5e-7 rad |
 
 With Euler's step the level position's was 0.56 and 0.29 mm at 200 and 400 Hz. Down is off by the
 barometer's straight line, 1.8 mm in this flight, at any rate. On white sensors as noisy as the
-settings say, the mean NEES of sixteen runs at 5, 10, 20 and 30 s into that flight is 11.0 to 14.7
-at 100 Hz, 12.4 to 14.0 at 200 Hz and 10.4 to 13.6 at 400 Hz, and at rest 10.2 to 14.0. With
-Euler's step it was 15.3 to 18.1 at 100 Hz. Those trials' settings are the defaults with no slow
+settings say, the mean NEES of sixteen runs at 5, 10, 20 and 30 s into that flight is 10.9 to 13.3
+at 100 Hz, 12.0 to 13.0 at 200 Hz and 10.1 to 12.5 at 400 Hz, and at rest 9.2 to 12.6. With
+Euler's step it is 13.9 to 17.0 at 100 Hz. Those trials' settings are the defaults with no slow
 error of the receiver and no walks, since their sensors have none, and with the starting deviations
 what a still start finds.
 
-The covariance is carried by the linearised motion's transition to second order,
-Ad = I + A·dt + A²·dt²/2, with A at the state the step starts from, and gains (Q + G·N·Gᵀ)·dt, for Q
-the states' densities and N the IMU's.
+The covariance is carried by the Jacobian of Heun's step itself, Φ = I + dt·(A + Ã)/2 + dt²·Ã·A/2,
+with A the motion's at the state the step starts from and Ã at the end of an Euler step from there,
+so that the covariance is carried as far as the state is; and it gains (Q + G·N·Gᵀ)·dt, for Q the
+states' densities, N the IMU's, and G at the state the step starts from, which is the step's slope
+in its reading to the first order.
 
 ### Settings
 
@@ -423,16 +428,16 @@ pressure may move the height (`baro_measurement_gate`, 1.35 m a reading).
   until then `rejected_*` climbs at the sensor's rate.
 - **The heading does not correct the tilt.** It is a consider state for the compass (see The
   heading's gain): without fixes the tilt is held by the IMU and the start alone, and its variance
-  grows as its error does. The outage is consistent for twenty seconds: a mean NEES of 10.4, 11.4
-  and 11.5 five, ten and twenty seconds on.
+  grows as its error does. The outage is consistent for twenty seconds: a mean NEES of 10.5, 11.4
+  and 11.6 five, ten and twenty seconds on.
 - **A long outage outgrows the linearisation.** Twenty-five and thirty seconds without fixes, at
-  rest on white sensors, the mean NEES is 19.7 and 20.8. Down and the vertical velocity are
-  consistent alone, 1.8 and 1.65 of 2, and so is the rest, 9.1 and 8.3 of 10: what is wrong is the
+  rest on white sensors, the mean NEES is 19.5 and 21.2. Down and the vertical velocity are
+  consistent alone, 1.2 and 2.1 of 2, and so is the rest, 8.1 and 7.7 of 10: what is wrong is the
   covariance between them. This workspace's gyroscope walks the tilt by 1.1 mrad/√s, and thirty
   seconds of it leave the horizontal velocity a metre a second off, so the Jacobians, taken at the
   estimate, tie down's rate to the tilt by a velocity the vehicle does not have, and down is known
   to 3 cm where north and east are known to 8 m. With ROScopter's gyroscope noise, a tenth of
-  this, the same outage is 9.9 to 12.6 to thirty seconds.
+  this, the same outage is 10.1 to 12.7 to thirty seconds.
 - **The step needs a reading that is its interval's mean.** An IMU that reads the instant at its
   end, or the mean of a shorter time, as an IMU read more slowly than the world steps does, gives a
   first-order error again, of the order of what the motion changes over half an interval.
@@ -450,10 +455,10 @@ pressure may move the height (`baro_measurement_gate`, 1.35 m a reading).
   to ±0.05 m/s², drawn evenly, a deviation of 0.029 m/s², and walks by 2e-4 m/s² per √s; a bias is
   taken for tilt, and through the field's dip for yaw, and moves the velocity besides. On this
   workspace's sensors with it, the IMU at 400 Hz, five minutes into the swaying flight, the rms
-  errors of roll and pitch are 2.7 and 2.6 mrad where the filter says 1.25, of the yaw 5.5 mrad
-  where it says 2.3, and of the velocity 1.2 to 1.5 cm/s where it says 0.7 to 0.9; without it they
-  are 0.8, 1.4 and 1.6 mrad and 0.7 to 0.8 cm/s. The mean NEES against the truth is 25 to 29.5
-  over the first five minutes, where without it it is 12.6 to 15.4. The consistency tests on this
+  errors of roll and pitch are 2.6 and 2.2 mrad where the filter says 1.25, of the yaw 5.4 mrad
+  where it says 2.3, and of the velocity 0.8 to 1.6 cm/s where it says 0.7 to 0.9; without it they
+  are 0.9, 1.4 and 1.7 mrad and 0.6 to 0.7 cm/s. The mean NEES against the truth is 26 to 30 over
+  the first five minutes, where without it it is 12.6 to 15.4. The consistency tests on this
   workspace's sensors leave the accelerometer's bias out.
 - **The IMU is at the body's origin, along its axes**, and the receiver's antenna there too. The
   estimate is of whatever the IMU rides.
@@ -467,21 +472,23 @@ src/measurements.rs      what a fix, a barometer and a compass should read, thei
 src/filter.rs            the prediction, the correction, and a reading held across a gap
 src/gap.rs               the time between IMU readings, and a filter predicted across it
 src/corrections.rs       each sensor's correction, from its message, and taking a fix or a heading for the truth
-src/readings.rs          the readings held, and the counts of those refused
+src/readings.rs          the readings held in time order until the IMU reaches them, and those refused
 src/lockout.rs           the lock-out, and the way back from it
 src/report.rs            the estimate as a Motion, the status, and the covariance against the truth
 src/starting.rs          what a start gathers, and the filter and barometer's anchor it starts from
-src/roscopter.rs         Roscopter and RoscopterSettings: time and order
+src/settings.rs          the settings every estimator of this filter shares, checked
+src/roscopter.rs         Roscopter: time and order
 src/roscopter/node.rs    the node: ports, and reading the inputs in order
 src/bin/                 the program that offers the kind
 tests/model.rs           the motion against rigid-body kinematics, and its Jacobians against finite differences
 tests/measurements.rs    each sensor's expectation against its geometry, and its Jacobian against finite differences
 tests/filter.rs          a correction, a prediction and a gap held by hand, refusals, the covariance at two rates
-tests/corrections.rs     a heading's and a fix's correction by hand
+tests/corrections.rs     each correction, and each way back, by hand
+tests/readings.rs        the readings held, in order, and those refused
 tests/triad.rs           the start's attitude from two vectors, and its slopes against finite differences
 tests/roscopter/         the estimator flown by a source of readings made as this workspace's
                          sensors make theirs: starting, estimating, consistency, timing, refusing
-tests/offer.rs           the node over triq: a status from the first reading, a backlog, refusals
+tests/offer.rs           the node over triq: a status from the first reading, a backlog, refusals, notes
 ```
 
 ## What was checked and changed
@@ -505,10 +512,12 @@ the last row needs `vec(0)`; here nalgebra's cross matrix. The C++'s input Jacob
 of the derivative (`ecd.cpp:296-299`); here it is the derivative. G·N·Gᵀ is the same either way.
 
 **The step** (`ekf.cpp:72-74`). Both references take an Euler step, and the step's Jacobian at the
-state after it. Here the state takes Heun's step (see The step), and the transition's A is taken at
-the state the step starts from, as the transition of a step from there is; a test of one step
-turning, where the two differ by the turn's 0.05 rad, tells them apart. A second test checks the
-transition's A²·dt²/2: a pitch error moves north by g·θ·dt²/2 in one step, and nothing else does.
+state after it. Here the state takes Heun's step (see The step), and the covariance its Jacobian,
+I + dt·(A + Ã)/2 + dt²·Ã·A/2: a test of one step turning has north move with the yaw by the mean
+of its slopes where the step starts and where an Euler step ends, −0.25·sin 0.05 m a radian, where A
+at the start alone, as this crate took it before, has none, and A at the end, as the references
+take it, twice that. A second test checks the second-order term: a pitch error moves north by
+g·θ·dt²/2 in one step, and nothing else does.
 
 **The process noise** (`ekf.cpp:83`) is (Q + G·Qu·Gᵀ)·dt², so the filter is a different filter at
 every IMU rate. Here each state's noise is a density, which integrated over a step adds Q·dt, and
