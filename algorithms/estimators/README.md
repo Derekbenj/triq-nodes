@@ -168,8 +168,8 @@ It refuses, and counts in the status:
 - a reading that is not a number, and a pressure of 0 Pa or less;
 - a reading older than the time the filter has reached, which it cannot put in where it belongs.
   One that comes after the IMU reading of its time is still put in at its time, with the next; one
-  that comes after the IMU reading after that is refused, so a receiver whose fixes come an IMU
-  interval late has them all refused. That is for an estimator with a history;
+  that comes after the IMU reading after that is refused, so a receiver whose fixes come more than
+  an IMU interval late has them all refused. That is for an estimator with a history;
 - a reading held more than 0.1 s ahead of the newest IMU reading heard. The sensors read a body at
   the same times and send at once, so the IMU readings up to a reading come with it; one further
   ahead of every IMU reading heard is left over from a world that started again;
@@ -252,7 +252,7 @@ mean from the first fix, this estimator started 0.16 rad off in pitch and 0.34 i
 It does not start, and says why, from a window that ran more than twice as long as its pressures
 and its first two fixes needed (a sensor stalled in it), from a fall, where the mean specific force
 is under half a g by either account and so says nothing of the tilt, from a field along the specific
-force, or at a pitch within 5° of the filter's limit, 75° or more: one at the limit would be taken
+force, or at a pitch within 5° of the filter's limit, more than 75°: one at the limit would be taken
 past it by the rounding of its first step, start again and do it again. The window then begins again
 from its last fix. A gap
 in the IMU's readings ends a window, and the next begins at a fix after the gap.
@@ -473,7 +473,8 @@ G·dt + (Ã·G + G̃)·dt²/2. At 400 Hz the difference is 3.6e-5 of what a step
 ### Settings
 
 Anything left out keeps its default, and a name that is no setting is refused. New settings take
-effect from the next reading; a new origin starts the estimator again. Every white noise is a
+effect from the next reading, but for `accelerometer_bias_deviation`, which the filter takes when it
+starts and keeps until it starts again; a new origin starts the estimator again. Every white noise is a
 deviation a reading in the unit of what it is the noise of, but for the IMU's, which are densities;
 a walk is a density per √s. The defaults are this workspace's sensors' at theirs
 (`algorithms/sensors`, at their rates: the IMU at 400 Hz, the receiver at 10, the barometer at 100
@@ -490,7 +491,7 @@ converted here to the density that gives the same covariance step at 400 Hz.
 | `pressure_readings` | 100 | | `baro_calibration_count` 100 |
 | `gate` | 10 standard deviations | chosen; see below | none |
 | `longest_gap` | 0.2 s | chosen: two fixes' time; what a held reading misses grows as the square of the gap, and past this the estimator starts again sooner than it would put right what the hold missed | |
-| `jerk` | 6 m/s³ | a deviation: the mean square of the most changeable flight these tests fly, tossing, on its largest axis, 5.9 m/s³ (see The gap) | |
+| `jerk` | 6 m/s³ | a deviation: the root mean square of the most changeable flight these tests fly, tossing, on its largest axis, 5.9 m/s³ (see The gap) | |
 | `angular_acceleration` | 1.3 rad/s² | the same of tossing's rates, 1.28 rad/s² | |
 | `lost_after` | 5 s | PX4's 5 s to 7 s | |
 | `accelerometer_noise` | 0.01 m/s² per √Hz | `accelerometer_noise_density` | `accel_process_noise` 0.24525 m/s² a reading: 0.0123 per √Hz |
@@ -581,6 +582,20 @@ pressure may move the height (`baro_measurement_gate`, 1.35 m a reading).
   The IMU sensor's `reading` output keeps 256 for each input (`algorithms/sensors/src/imu/node.rs`),
   0.64 s at 400 Hz, so a node held up longer than that by a busy machine loses IMU readings, and
   crosses them as a gap, or starts again past the longest.
+- **Every other IMU reading lost is not seen as a gap.** The intervals are then exactly twice the
+  usual one, each reading is taken for the mean over twice its own time, and the estimator says
+  nothing (the node's count of lost readings does). The fourth review measured, over 32 runs, a
+  mean NEES of 16.7 and 15.5 at 10 and 60 s of an aggressive flight where it is 12.9 and 11.1 with
+  every reading, and 14.7 against 12.5 hovering. triq's queue does not lose readings so: it loses
+  the oldest together.
+- **A receiver whose lateness wanders about one IMU interval** has the late ones of its fixes
+  refused, half of them if every other one is 3 ms late at 400 Hz, and nothing is said: each fix
+  in time starts the count of late ones again. The covariance stays honest.
+- **The heading's noise is worked out at the field expected, with its slopes.** A magnetometer in
+  a field weaker or stronger than the model's, by 0.7 or 1.3, has its heading's noise taken half
+  or 1.7 times what it is (the fourth review's measure). Taking the noise from the level part of
+  the field read, and the slopes from the field expected, would mend it; this workspace's
+  magnetometer reads the model's field.
 - **A late receiver cannot be used.** A reading is put in only if it comes before the IMU reading
   after its time is stepped to: a receiver whose fixes come more than one IMU interval after their
   time, as one with a `latency` of 3 ms does at 400 Hz, has every fix refused, and the estimator
@@ -617,7 +632,9 @@ pressure may move the height (`baro_measurement_gate`, 1.35 m a reading).
   hovering. The tilt and the yaw, measured here for this round over sixteen runs from 10 s to ten
   minutes with the bias counted: hovering, roll 3.0 mrad rms, pitch 2.5 and yaw 6.3; swaying 2.9,
   2.4 and 4.8; turning at 1 rad/s 1.9, 1.9 and 3.0; at 2 rad/s 1.5, 1.5 and 2.3 (see The
-  accelerometer's bias).
+  accelerometer's bias). Over 200 seeds the fourth review measured hovering 3.09, 3.19 and 6.66 mrad
+  rms (9.8, 10.3 and 21.4 at worst), turning at 1 rad/s 1.93, 1.99 and 3.02, and at 2 rad/s 1.47,
+  1.52 and 2.42: sixteen runs understate the hover's pitch by a fifth.
 
 ## Files
 
