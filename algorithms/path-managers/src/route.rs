@@ -13,6 +13,11 @@
 //!
 //! What it is told is its [`Action`]. A change of action, or a new mission, brakes from the last
 //! trajectory it sent, at that trajectory's time.
+//!
+//! The ground is not a place to hold: it holds and flies no lower than `min_height` above the
+//! ground. A mission with a waypoint lower is refused, and so are settings that would put one of
+//! the mission's waypoints lower; a hold or a return from lower climbs there first. Landing is the
+//! one way down.
 mod node;
 
 pub use node::{ManagerNode, ManagerPorts};
@@ -85,6 +90,8 @@ pub struct RouteSettings {
     /// than this, in metres per second, for `settle_seconds`.
     pub settle_speed: f64,
     pub settle_seconds: f64,
+    /// Metres above the ground: the lowest it holds or flies at. Only a landing goes lower.
+    pub min_height: f64,
 }
 
 impl Default for RouteSettings {
@@ -104,6 +111,11 @@ impl Default for RouteSettings {
             landing_depth: 0.5,
             settle_speed: 0.1,
             settle_seconds: 1.0,
+            // Chosen here, as neither reference has one: the reference quad's centre rests 0.1 m
+            // up, and its rotors, 0.19 m in radius, gain less than 1% of thrust from the ground at
+            // half a metre (Cheeseman and Bennett, 1/(1 − (R/4z)²)), so a hold there is a hold in
+            // free air, 0.4 m clear of resting, four times 0.1 m of noise in a height.
+            min_height: 0.5,
         }
     }
 }
@@ -121,9 +133,14 @@ impl RouteSettings {
             ("takeoff_speed", self.takeoff_speed),
             ("landing_speed", self.landing_speed),
             ("settle_speed", self.settle_speed),
+            ("min_height", self.min_height),
         ];
         if let Some((name, value)) = more.into_iter().find(|(_, value)| !(value.is_finite() && *value > 0.0)) {
             return Err(format!("{name} is {value}: it must be a number more than zero"));
+        }
+        if self.takeoff_height < self.min_height {
+            let (takeoff, least) = (self.takeoff_height, self.min_height);
+            return Err(format!("takeoff_height is {takeoff} m: it must be no lower than min_height, {least} m"));
         }
         let some = [
             ("takeoff_hold_seconds", self.takeoff_hold_seconds),
@@ -153,6 +170,8 @@ pub enum Refusal {
     /// It repeats, and would go round in no time: its waypoints are all one place, facing one
     /// way, with no holds.
     NoTime,
+    /// A waypoint is `height` metres above the ground, lower than `min_height`, `least`.
+    Low { waypoint: usize, height: f64, least: f64 },
 }
 
 impl std::fmt::Display for Refusal {
@@ -169,6 +188,11 @@ impl std::fmt::Display for Refusal {
             Refusal::Leg { waypoint, error } => write!(f, "the leg to waypoint {waypoint} cannot be made: {error}"),
             Refusal::NoTime => f.write_str(
                 "it repeats, and goes round in no time: its waypoints are all one place, facing one way, with no holds",
+            ),
+            Refusal::Low { waypoint, height, least } => write!(
+                f,
+                "waypoint {waypoint} is {height} m above the ground, lower than min_height, {least} m, which it holds \
+                 and flies no lower than: to come down, land, with the action \"land\""
             ),
         }
     }
@@ -280,8 +304,9 @@ impl Route {
         }
     }
 
-    /// New settings, checked, which replace all of the old: if refused, nothing changes. Then
-    /// what it is told is done, from the last trajectory sent and at its time. `hold`, `return`
+    /// New settings, checked, which replace all of the old: if refused, nothing changes. Settings
+    /// that would put a waypoint of the mission it has lower than their `min_height` are refused.
+    /// Then what it is told is done, from the last trajectory sent and at its time. `hold`, `return`
     /// and `land` are done when the action changes to them. `fly` and `go_on` set off for the
     /// mission from a hold, a return or a landing, and from a hold where the way on could not be
     /// made, where they try again. `go_on` also goes on now from a stay of the mission, every
@@ -289,6 +314,8 @@ impl Route {
     /// limits apply to what is planned after them; the leg being flown goes on as it was.
     pub fn set(&mut self, settings: RouteSettings) -> Result<(), String> {
         settings.check()?;
+        high_enough(&self.mission.waypoints, &settings)
+            .map_err(|refusal| format!("for the mission it has, {refusal}"))?;
         let was = self.settings.action;
         let mut next = self.clone();
         next.settings = settings;
@@ -297,15 +324,16 @@ impl Route {
         Ok(())
     }
 
-    /// A mission heard. One that cannot be flown is refused and changes nothing: each leg from
-    /// one waypoint to the next, and round to the first if it repeats, is tried as it would be
-    /// flown now. One with the revision, the waypoints and the repeat it already has is that
+    /// A mission heard. One that cannot be flown is refused and changes nothing: a waypoint lower
+    /// than `min_height`, and each leg from one waypoint to the next, and round to the first if it
+    /// repeats, tried as it would be flown now. One with the revision, the waypoints and the repeat it already has is that
     /// mission again, and changes nothing either. A new one is flown from its first waypoint: at
     /// once, braking from the last trajectory sent, while it is told to fly; once it has taken
     /// off, while it is taking off or holding at the height it took off to; and when it is told to
     /// fly, while it holds, returns, lands or is silent.
     pub fn hear(&mut self, waypoints: &[Waypoint], mission: Mission) -> Result<(), Refusal> {
         check(waypoints)?;
+        high_enough(waypoints, &self.settings)?;
         let heard = Heard { waypoints: waypoints.to_vec(), repeat: mission.repeat, revision: Some(mission.revision) };
         if heard == self.mission {
             return Ok(());
@@ -468,11 +496,14 @@ impl Route {
         Ok(())
     }
 
-    /// Where a leg to `goal` from `start` ends, and the limits it keeps.
+    /// Where a leg to `goal` from `start` ends, and the limits it keeps. No hold is lower than
+    /// `min_height`: from lower, a hold climbs there straight up, as a takeoff does, and a return
+    /// goes home at that height.
     fn target(&self, goal: Goal, start: Pose) -> (Pose, Limits) {
         let RouteSettings { limits, ground, .. } = self.settings;
         let [north, east, down] = start.position;
         let slower = |speed: f64| Limits { max_speed: limits.max_speed.min(speed), ..limits };
+        let held = down.min(ground - self.settings.min_height);
         match goal {
             Goal::Takeoff => {
                 let height = ground - self.settings.takeoff_height;
@@ -483,10 +514,12 @@ impl Route {
                 Some(waypoint) => self.toward(waypoint),
                 None => (start, limits),
             },
-            Goal::Here | Goal::Stuck(_) => (start, limits),
+            Goal::Here | Goal::Stuck(_) => {
+                (Pose { position: [north, east, held], ..start }, slower(self.settings.takeoff_speed))
+            }
             Goal::Home => {
                 let [north, east, _] = self.home.position;
-                (Pose { position: [north, east, down], yaw: self.home.yaw }, limits)
+                (Pose { position: [north, east, held], yaw: self.home.yaw }, limits)
             }
             Goal::Ground => {
                 let below = ground + self.settings.landing_depth;
@@ -642,6 +675,19 @@ fn check(waypoints: &[Waypoint]) -> Result<(), Refusal> {
         }
         if waypoint.hold_seconds < 0.0 {
             return Err(Refusal::Hold { waypoint: number, seconds: waypoint.hold_seconds });
+        }
+    }
+    Ok(())
+}
+
+/// Why a mission cannot be flown under `settings`, if a waypoint of it is lower than their
+/// `min_height` above their ground: the first that is.
+fn high_enough(waypoints: &[Waypoint], settings: &RouteSettings) -> Result<(), Refusal> {
+    let least = settings.min_height;
+    for (number, waypoint) in waypoints.iter().enumerate() {
+        let height = settings.ground - waypoint.position[2];
+        if height < least {
+            return Err(Refusal::Low { waypoint: number, height, least });
         }
     }
     Ok(())
