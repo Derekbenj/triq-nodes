@@ -37,8 +37,9 @@ fn main() -> triq::Result {
     println!(
         "  triq change {name}/bravo.planner '{{\"waypoints\": [{{\"position\": [5, 0, -3], \"hold_seconds\": 5}}, {{\"position\": [5, 5, -3]}}]}}'"
     );
+    println!("  triq change {name}/alpha.manager '{{\"action\": \"land\"}}'");
+    println!("  triq change {name}/alpha.manager '{{\"action\": \"fly\"}}'");
     println!("  triq change {name}/bravo.manager '{{\"action\": \"land\"}}'");
-    println!("  triq change {name}/bravo.manager '{{\"action\": \"fly\"}}'");
     println!("  triq connect {name}/{WORLD}/bodies bevy/bodies/bodies");
     println!("  for node in {}; do triq remove {name}/alpha.$node; done", members(&estimated).join(" "));
     println!("  triq shutdown {name}");

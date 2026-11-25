@@ -66,8 +66,9 @@ keeps to. Places are metres north, east and down from the world's origin, so 12 
 -12. Then:
 
 ```sh
-triq change quadcopter/bravo.manager '{"action": "land"}'         # it comes down where it is, lands, and its stack goes quiet
-triq change quadcopter/bravo.manager '{"action": "fly"}'          # it takes off again, to the waypoint it was at
+triq change quadcopter/alpha.manager '{"action": "land"}'         # it comes down where it is, lands, and its rotors stop
+triq change quadcopter/alpha.manager '{"action": "fly"}'          # it takes off again, to the waypoint it was at
+triq change quadcopter/bravo.manager '{"action": "land"}'         # the same on its body's state
 for node in imu gnss baro mag estimator body planner manager follower cascade; do triq remove quadcopter/alpha.$node; done
 triq shutdown quadcopter                                          # the program stops, and clears its files away
 ```
@@ -219,11 +220,14 @@ up (M high) or 11.22 m below the ground (M low):
 | a hold, or a return from lower, climbs first to 11.82 m | truly 0.5 m up at least | truly 23.1 m up at least |
 | a hold told in the first metres of a takeoff | climbs to 11.82 m: truly 0.5 m | climbs to 11.82 m: truly 23.1 m |
 | setting off again from a hold at the least height | climbs 1.5 m to 13.32 m first, holds 1 s, and flies on, as from the ground | the same |
+| the landing, to 11.82 m under the ground by its estimate | touches 0.4 m into its leg; its reference comes down 23 m more | touches 0.6 m from its leg's end |
+| what says `LANDED`: its reference on or under the ground, and the vehicle slower than 0.1 m/s for a second | the reference half way down, 55.4 s into the leg, 41.9 s after it touched | a second after it touched |
+| the follower letting go, once the ground carries the vehicle | at `LANDED` | 0.65 s after `LANDED` |
 
 None of these does the wrong thing with an estimate off by less than M; 0.5 m is the clearance the
-manager's own least height has over an estimate good to a tenth of a metre. The last is the
-manager's rule for any hold lower than the height it takes off to, as on the truth between 0.5 and
-2 m. What the landing does, and what says `LANDED`, each way, is not told here yet.
+manager's own least height has over an estimate good to a tenth of a metre. The setting off again
+is the manager's rule for any hold lower than the height it takes off to, as on the truth between
+0.5 and 2 m. The landing is below, "Landing on its estimate".
 
 Heights measured from where it took off, as an autopilot's are, would need the path manager to
 learn its ground from the estimate it stands at: the anchor's error, 2.97 m of the 3.77 m, would
@@ -251,7 +255,7 @@ and east the receiver's slow error, 4 × 1.5575 m; down, its vertical error and 
 state for and takes for tilt, 0.05/9.81, and four deviations of the start's own, 12.2 mrad; yaw,
 what that tilt makes of the compass, tan 65.23° of it, and four of the start's heading, 38.4 mrad.
 Measured, the most of each: 2.91 m north or east; 11.21 m down, on the seed whose receiver
-anchored the barometer 3.7 of its deviations off; 0.032 m/s; 9.8 mrad of tilt; 20.1 mrad of yaw.
+anchored the barometer 3.7 of its deviations off; 0.029 m/s; 9.7 mrad of tilt; 20.0 mrad of yaw.
 
 ### Flying on its estimate
 
@@ -261,10 +265,10 @@ forced to each end of ±M (`tests/flights.rs`):
 
 | What | Bound, and why | Flown |
 | --- | --- | --- |
-| the estimate from its reference, once it has taken off | 0.55 m: the stack's own tracking along a leg of 10 m, 0.21 m or less by the linear system below, and three deviations of what the estimate's wander leaves, 3 × 0.112 m | 0.369 m; 0.403 m told to return, hold and go on |
+| the estimate from its reference, once it has taken off | 0.55 m: the stack's own tracking along a leg of 10 m, 0.21 m or less by the linear system below, and three deviations of what the estimate's wander leaves, 3 × 0.112 m | 0.371 m; 0.402 m told to return, hold and go on |
 | the same on the truth, in the same loop, the stack hearing the body | | 0.147 m |
-| the estimate from where it stays, at the end of each stay | 0.4 m: three deviations of the wander, and 5 cm | 0.209 m; 0.247 m |
-| the truth from its reference, over the whole flight | 13.7 m: 0.55 m, and three deviations of the receiver's slow error north and east and M down, √(2·(3 × 1.5575)² + 11.32²) = 13.11 m | 11.44 m on the seeds, on the one anchored 3.7 deviations off; 11.59 m forced |
+| the estimate from where it stays, at the end of each stay | 0.4 m: three deviations of the wander, and 5 cm | 0.207 m; 0.246 m |
+| the truth from its reference, over the whole flight | 13.7 m: 0.55 m, and three deviations of the receiver's slow error north and east and M down, √(2·(3 × 1.5575)² + 11.32²) = 13.11 m | 11.44 m on the seeds, on the one anchored 3.7 deviations off; 11.54 m forced |
 | the truth above the ground, once it has taken off | 0.25 m at least: 11.82 m less M, less three deviations of the height's wander, 3 × 0.0726 m | 0.98 m on the seeds; 0.46 m read M high |
 | the truth below its estimate at the end of each stay, the error forced | the forced error, within 0.4 m | within 0.14 m: 11.20 to 11.29 m below it read M high, 11.31 to 11.47 m above it read M low |
 
@@ -279,7 +283,7 @@ q²·(1/(2·kd) + kd/(2·kp)). Across, kp = 1.5 and kd = 1: 0.0606 m; down, kp =
 0.065 and 0.074 m: the cascade's lag adds a little across.
 
 **How hard its rotors work for it.** In its last hold, over 4 s, the thrust it asks for wanders
-with a deviation of 0.31 to 0.76 N, of the 34.3 N that hovers, and each torque 0.021 to
+with a deviation of 0.32 to 0.75 N, of the 34.3 N that hovers, and each torque 0.021 to
 0.025 N m; on the truth, in the same loop, 2e-8 N and 1e-15 N m: there nothing moves it. The rotors make every wrench as it
 is asked, with none clipped, and it tilts less than 25° (`within_limits`).
 
@@ -299,6 +303,55 @@ Told to return 1.5 s into the leg to the second corner, to hold 3.5 s into its r
 the hold, which is at the least height, it climbs to the height it takes off to before it flies on
 (the table above).
 
+### Landing on its estimate
+
+Told to land, `triq change quadcopter/alpha.manager '{"action": "land"}'`, it comes down from where
+it is to 11.82 m under the ground by its estimate, at no more than 0.4 m/s: from its least height a
+quintic leg of 23.64 m, 110.8 s. It takes two to end a flight. The manager says `LANDED` once its
+reference is on or under the ground and the vehicle has been slower than 0.1 m/s for a second, and
+from then on says so for every estimate, at rest 11.82 m under the ground. The follower, told so,
+lets go once it sees for itself that the ground carries the vehicle: it has asked no more than
+0.95 g of a vehicle slower than 0.1 m/s for a second. Then the cascade sends nothing, and the body
+stops its rotors 0.25 s after the last wrench. Flown as plain structs, on sixteen seeds and with the
+height's error forced to each end of ±M (`tests/flights.rs`):
+
+| What | Bound, and why | Read M high | Read M low | On the seeds |
+| --- | --- | --- | --- | --- |
+| how fast it touches down | 0.62 m/s: the leg's 0.4 m/s at most, and three deviations of how fast the truth moves up and down as it holds its wandering estimate, 0.075 m/s measured in a hold | 0.13 m/s | 0.14 m/s | 0.28 to 0.54 m/s |
+| on the ground with its rotors turning, before `LANDED` | from a second to half its leg and a second, 56.4 s | 41.9 s | 1.0 s | 1.0 to 33.1 s |
+| what it asks of its rotors there | less than its weight, 34.3 N | 22.3 N on the whole, and no less than the cascade's least, 21.13 N | 30.3 N on the whole | 21.1 to 31.4 N |
+| `LANDED` | only with the body still on the ground | so | so | so |
+| the follower letting go | within a second of `LANDED` | at `LANDED` | 0.65 s after | at `LANDED`, or within a step |
+
+Then every trajectory says it has landed, the follower's every command is not valid, the cascade
+sends nothing, and its rotors are under 0.01 rad/s 0.75 s after its last wrench, as on the truth.
+Standing on the ground, its estimate's velocity is 12.5 mm/s rms on sixteen seeds, far quieter
+than the 0.04 m/s that would keep the manager from ever saying `LANDED`.
+
+**How deep it lands to.** Its estimate reading low by e, the vehicle on the ground is 0.1 m − e up
+by its estimate, and its landed reference 11.82 m under the ground. Its follower's down loop, of
+4 m/s² per m, asks no more than 0.95 g with its reference 0.12 m under the vehicle or more; so it
+sees the ground carry the vehicle for e up to 0.1 + 11.82 − 0.12 = 11.80 m, 0.48 m more than M.
+Flown with the error forced past M: by 0.1 m, it lands as at M; by 0.2 to 0.4 m, the manager says
+`LANDED` while the vehicle still comes down slowly, 0.11 to 0.27 m up, and the follower, which has
+not seen the ground, brings it down, at 0.42 to 0.27 m/s, and lets go once it has stood a second,
+12 s after at 0.4 m; by 0.45 m (11.77 m) it is never let go, and its rotors push at about its
+weight on the ground for as long as it is flown; by 0.7 m its reference is above where it rests,
+and it hovers. So the depth is deep enough by some 0.4 m, and `LANDED` is said on the ground only
+to M + 0.1 m.
+
+**What the plain ground gives the IMU.** A body the ground stops within a step feels the stop, its
+change of velocity over the step less gravity's, as the world's mounts say; without it the estimator
+took a vehicle that had touched down at 0.27 m/s for one still coming down, and the follower held
+it at about its weight. And it is put flat at once, a turn of some hundredths of a radian in one
+step, which the IMU reads as a rate of a few radians a second, and the cascade answers for a step
+or two with up to 6 N m, more than its rotors make without raising their thrust: the limits are
+held over the flight until it touches. Rapier tips a box onto its face over a few steps.
+
+Over triq (`tests/quadcopters.rs`), one flying its mission and told to land as above touched down
+before `LANDED`, was let go 0.3 s after it, and rests on the ground with nothing sent; on the
+default seeds it touched at 0.06 m/s and landed a second later.
+
 ## What was checked
 
 For every pair of nodes on one wire, that what one sends is what the other takes, and that every
@@ -308,9 +361,9 @@ default is one the reference vehicle can fly.
 | --- | --- |
 | `planner/mission` → `manager/mission` | `[Waypoint]` with `Mission`, once a second of the wall clock, the same revision again and again; the manager takes the same revision, waypoints and repeat as the same mission. Both refuse a waypoint whose numbers are not finite, whose speed is not more than 0 or whose hold is less than none. The planner is the only node on the wall clock: a mission reaches the manager up to a second after it is set. |
 | `body/state` → `manager/estimate` | a `Motion` every step, its `time` the world's; the manager's heading is the body front's, as the follower's and the cascade's are. Its `ground` is 0, where the world's ground is, and the body's centre rests 0.1 m above it: the manager takes off to 2 m above the ground, which puts the body's underside 1.9 m up, and takes a body resting there as a vehicle read 0.1 m high, as its README allows. Landing, its reference passes the centre's resting height and goes on to the ground, and the vehicle has stood still since it touched: it has landed a second after the reference reaches the ground. From 3 m up that is 0.36 s after it touched, so it has landed 1.36 s after touching down (worked out, and flown); from 2 m up 1.31 s, and from 20 m up 1.96 s (flown), as the reference comes down the last 0.1 m slower the longer its leg. |
-| `manager/trajectory` → `follower/trajectory` | a `Trajectory` for each estimate, with its time, north-east-down, its yaw unwrapped, which the follower brings within half a turn of the heading. The follower follows one until it is 0.5 s old in the estimates' time; the manager sends one for every estimate while it flies, and none once it has landed. |
+| `manager/trajectory` → `follower/trajectory` | a `Trajectory` for each estimate, with its time, north-east-down, its yaw unwrapped, which the follower brings within half a turn of the heading. The follower follows one until it is 0.5 s old in the estimates' time, and then holds its place. The manager sends one for every estimate from its first mission on, and once it has landed one that says so, at rest its landing's depth, 0.5 m, under the ground, until it flies again; the follower lets go once it sees for itself that the ground carries the vehicle, having asked no more than 0.95 g of a vehicle slower than 0.1 m/s for a second, which pressed onto the ground since it touched it has done by then. |
 | `body/state` → `follower/estimate`, `cascade/estimate` | the same `Motion`. Each takes `dt` from the estimates' times, up to 0.1 s: a step is 2.5 ms at 400 Hz and 10 ms at 100 Hz. |
-| `follower/command` → `cascade/command` | mode `ATTITUDE_YAW_RATE_THRUST`: roll, pitch, a yaw rate about the body's down and a thrust in newtons, as the cascade takes them. Both are for 3.5 kg under 9.81 m/s², the body model's mass and the world's gravity. The cascade holds roll and pitch to 25°, the yaw rate to 60°/s and the thrust from 21.13 to 44.90 N (its throttle from 0.4 to 0.85 where 0.65 hovers), and the follower's loops are held to what those make level. The cascade follows a command for 0.5 s. |
+| `follower/command` → `cascade/command` | mode `ATTITUDE_YAW_RATE_THRUST`: roll, pitch, a yaw rate about the body's down and a thrust in newtons, as the cascade takes them. Both are for 3.5 kg under 9.81 m/s², the body model's mass and the world's gravity. The cascade holds roll and pitch to 25°, the yaw rate to 60°/s and the thrust from 21.13 to 44.90 N (its throttle from 0.4 to 0.85 where 0.65 hovers), and the follower's loops are held to what those make level. The cascade follows a command for 0.5 s, and then holds the vehicle still; one that is not valid lets it go, and it sends nothing. |
 | `cascade/wrench` → `body/wrench` | force `[0, 0, -thrust]` and torque along the body's axes, as the multirotor takes them; the body acts on the newest for its 0.25 s. Its rotors make up to 35.9 N each, 143.8 N in all, so the cascade's most thrust is 31% of them, and its least, 21.13 N, is more than the 0 they can make. At hover they make 6.1 N m about the front or the right, and 0.64 N m about down, without changing their thrust; past that the allocation raises the thrust to make the torque. The cascade may ask 10 N m about the front and the right and 0.39 N m about down; on the flights here it asked at most 0.66 N m about the front and right and 0.05 N m about down, at 32.7 to 37.8 N of thrust. |
 
 **The path legs against the vehicle.** The legs' 2.5 m/s² is less than the 3.0 m/s² up its most
@@ -409,7 +462,7 @@ What was found on its estimate, and how it stands:
 - The margin is worked out at the origin's altitude, where the air's slope is: a quadcopter whose
   sensors are 100 m higher has a margin 4.3 cm greater, 11.37 m, and refuses a mission at the
   other's least height. The flights give each its own.
-- The estimator has no state for the accelerometer's bias, which it takes for tilt: 9.8 mrad of
+- The estimator has no state for the accelerometer's bias, which it takes for tilt: 9.7 mrad of
   tilt at most standing, of which up to 5.1 mrad is the bias. It is being given a deviation for
   it, which the group will work out from the IMU's `accelerometer_bias_range`.
 
@@ -424,14 +477,11 @@ What was found on its estimate, and how it stands:
   rotors near hover for ever. The path manager now holds and flies no lower than its `min_height`,
   0.5 m by default, and refuses a waypoint lower.
 
-**Being mended in the crates they belong to.**
-
-- A node of the stack that goes silent in the air drops the vehicle. Silence is the stack's only
-  way to say stop, which is right after a landing and wrong anywhere else: the cascade lets go
-  after its 0.5 s, and the body stops its rotors after its 0.25 s. With the manager paused for 2 s
-  at 3 m up, the vehicle hit the ground at about 7 m/s; the follower silent for 2 s, or the cascade
-  for 0.6 s, did the same, and nothing said so (the review's). The managers and the controllers are
-  to be given a way to tell an end from a failure.
+- A node of the stack that went silent in the air dropped the vehicle, as silence was the stack's
+  only way to say stop (the review's). An end is now said, `landed` and a command that is not
+  valid, and a silence is held: the follower holds the place it was told last, and the cascade the
+  vehicle still (`algorithms/controllers`' README). What a silence costs a quadcopter here is not
+  flown yet.
 
 ## What it costs
 
@@ -499,7 +549,7 @@ at the median and 34 ms at the 99th percentile, and their answers 0.3 ms at the 
 the 99th percentile, the most 0.17 s, with 7 to 8% of the steps answered later than 2.5 ms; on two
 threads and on one alike. On the wall clock, `Physics::run` then flies those steps on the wrench
 it heard last and catches up, and a body that hears no wrench for its 0.25 s of steps stops its
-rotors (above, being mended).
+rotors.
 
 ## How it is proven
 
@@ -528,7 +578,7 @@ thrust to make a torque.
 | the square: four waypoints 5 m apart at 3 m up, each held 5 s | within 0.35 m | 0.301 m; 0.9 cm from each stay at its end |
 | the same at 100 Hz; each node a step late, at 400 and 100 Hz; the estimate a step late, at 400 and 100 Hz; both, at 400 Hz | within 0.35 m | 0.300; 0.306, 0.321; 0.302, 0.304; 0.307 m |
 | the same, both a step late at 100 Hz | within 0.37 m | 0.325 m |
-| told to land 5 s into the last hold, on time and with the estimate a step late | first touches down at 0.289 m/s ± 0.01; landed 1.361 s after ± 0.05; the last command 0.5 s and the last wrench 1.0 s after, within two and a half steps; the rotors under 0.01 rad/s 1.5 s after; at rest on the ground at the end | 0.2894 m/s; with the estimate late it touches again a step later at 0.4 mm/s |
+| told to land 5 s into the last hold, on time and with the estimate a step late | first touches down at 0.289 m/s ± 0.01; landed 1.361 s after ± 0.05, still on the ground; from then every trajectory saying so, at rest 0.5 m under the ground; the follower letting go at once, its last valid command and the last wrench answering the estimate of `LANDED` or the one before, two steps later at most a step late; the rotors under 0.01 rad/s 0.75 s after; at rest on the ground to the end | 0.2894 m/s; with the estimate late it touches again a step later at 0.4 mm/s |
 | told to return in mid-leg, to hold on the way home, and to go on | within 0.35 m; each place nearer home | 0.301 m |
 | a second mission in mid-leg | within 0.35 m; its new waypoints held, facing their yaws within 0.02 rad | 0.301 m |
 | 30 m north | within 0.1 m | 0.064 m |
@@ -567,9 +617,10 @@ bias not walking, so that its estimate's height is off by M and stays so.
 | --- | --- | --- |
 | standing, 10 s | it finds itself at 1 s; until then no estimate and the status says so; nothing sent, rotors still, the body unmoved; its estimate within four deviations of what its sensors allow of each state | at 1.0 s on every seed; the most above, "Finding itself" |
 | the square of 10 m at the least height, given before it found itself | its phases; nothing refused; no limit reached; the bounds of the table above, "Flying on its estimate" | as there |
-| told to return in mid-leg, to hold on the way home and to go on | the same, by way of the height it takes off to from the hold; each place nearer home | the estimate 0.403 m from its reference at most, 0.247 m from each stay at its end |
+| told to return in mid-leg, to hold on the way home and to go on | the same, by way of the height it takes off to from the hold; each place nearer home | the estimate 0.402 m from its reference at most, 0.246 m from each stay at its end |
 | a mission 2 m up | refused, as lower than its least height; nothing flies | refused, on each forced flight |
 | its sensors 1.1 km away and 100 m higher, two and a half years on, on four seeds | the square, as at home | as at home |
+| told to land 5 s into a hold at its least height | the bounds of "Landing on its estimate"; in the air, no limit reached | as there |
 
 Each is caught when the quadcopter is put together wrongly, tried by changing the library or the
 loop and running these and `tests/settings.rs` and `tests/offer.rs`:
@@ -606,7 +657,7 @@ takes off for some 50 s; five minutes of the wall clock for any flight.
 - Two stand apart, 1.0655 m, and each flies to its own waypoint and holds there within 5 cm, while
   the other stands unmoved and its stack sends nothing; both are in the world's list.
 - One told to land, as the README tells it, touches down at its reference's speed, rests on the
-  ground, and its last wrench is a second after it landed. A touchdown is the body's centre coming
+  ground, and its last wrench answers the estimate of `LANDED` or one of the two after it. A touchdown is the body's centre coming
   within a millimetre of where it rests from 2 mm or more above it, at the speed it had there:
   rapier stops it within a step or over two, so its speed is no sign of having touched. Run thirty
   times, at loads from 84 to 95, it passed each time, touching at 0.3344 to 0.3349 m/s.
@@ -621,6 +672,10 @@ takes off for some 50 s; five minutes of the wall clock for any flight.
   by its estimate within 0.4 m, the truth within the 13.6 m its sensors allow: on the default
   seeds, 0.17 to 0.19 m and 0.79 to 0.80 m five seconds into its hold. What its estimator refused
   is said, not promised, as it is the machine's.
+- One on its estimate, flying its mission and told to land with `change_params`, touches down
+  before `LANDED`, within two minutes of world time, as its landing leg takes 110.8 s; its last
+  wrench is within a second of `LANDED` and a step or two, and three seconds later it rests on the
+  ground, its centre within 2 mm of where it rests and still, with nothing sent.
 - One of each kind in one world: the one on its estimate given a mission takes off and holds while
   the other stands unmoved and sends nothing, and the one on the truth given one flies to it while
   the other holds where it was sent.
