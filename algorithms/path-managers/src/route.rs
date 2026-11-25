@@ -52,7 +52,7 @@ pub enum Action {
     GoOn,
     /// Return above where it started, at the height it is at, and hold there.
     Return,
-    /// Land where it is, and then send nothing.
+    /// Land where it is, and then say it has landed, until told to fly.
     Land,
 }
 
@@ -210,10 +210,10 @@ pub struct Route {
     waypoint: usize,
     /// Where it began to send from: where it returns to.
     home: Pose,
-    /// What it is doing; none while it is silent.
+    /// What it is doing; none while it is silent, or landed.
     doing: Option<Doing>,
-    /// What it sent last. While it is silent after landing it is kept, so that its yaw goes on
-    /// from there when it sets off again.
+    /// What it sent last. Once it has landed, it is what it says for every estimate, until it sets
+    /// off again, and its yaw goes on from there.
     sent: Option<Trajectory>,
     /// The time of the last estimate it took.
     last: Option<f64>,
@@ -353,8 +353,9 @@ impl Route {
     }
 
     /// What to send for an estimate: where the vehicle should be and what the route is doing, both
-    /// at the estimate's time; nothing while it is silent. The trajectory sent with `LANDED`, the
-    /// last before it falls silent, says it has landed, and no other does. An estimate whose time,
+    /// at the estimate's time; nothing before it has flown a mission. Once it has landed it says so,
+    /// with `LANDED` and a trajectory that says it has `landed`, at rest where it landed, for every
+    /// estimate until it is told to fly again; no other trajectory says so. An estimate whose time,
     /// position, velocity or attitude is not a number is refused. One of the time of the last, or
     /// less than a second before it, is passed over: nothing is sent for it, and nothing changes.
     /// One a second or more before it is of another world, which started again: the route starts
@@ -369,19 +370,28 @@ impl Route {
         }
         self.last = Some(time);
         if self.doing.is_none() && !self.wake(estimate)? {
-            return Ok(None);
+            return Ok(self.landed(time));
         }
         self.catch_up(time);
         let Some(doing) = &self.doing else { return Ok(None) };
         let mut trajectory = Trajectory { time, ..doing.sample(time).map_err(|error| error.to_string())? };
         let mut navigation = Navigation { time, phase: doing.phase(), waypoint: doing.waypoint(self.waypoint) };
         if self.has_landed(estimate, &trajectory) {
-            // The last it sends says so: whoever follows it lets go at once.
-            (navigation.phase, trajectory.landed) = (phases::LANDED, true);
+            // At rest where it landed: it says so from now on, and whoever follows it lets go.
+            let Trajectory { position, yaw, .. } = trajectory;
+            trajectory = Trajectory { time, position, yaw, landed: true, ..Trajectory::default() };
+            navigation.phase = phases::LANDED;
             (self.doing, self.settled) = (None, None);
         }
         self.sent = Some(trajectory);
         Ok(Some((trajectory, navigation)))
+    }
+
+    /// What it says for an estimate of `time` once it has landed, and has not set off again: that
+    /// it has landed, at rest where it did. Nothing before it has flown.
+    fn landed(&self, time: f64) -> Option<(Trajectory, Navigation)> {
+        let landed = self.sent.filter(|sent| sent.landed)?;
+        Some((Trajectory { time, ..landed }, Navigation { time, phase: phases::LANDED, waypoint: -1 }))
     }
 
     /// Why it holds where it is, if it does because the way on could not be made. Told to fly, it
@@ -613,12 +623,18 @@ impl Route {
     }
 
     /// Whether it has landed: landing, with its reference, `trajectory`, on or below the ground,
-    /// and the vehicle slower than `settle_speed` for `settle_seconds` since it was first so.
+    /// and the vehicle no higher than `landing_depth` above it and slower than `settle_speed`, for
+    /// `settle_seconds` since it was first so.
     fn has_landed(&mut self, estimate: &Motion, trajectory: &Trajectory) -> bool {
+        let RouteSettings { ground, landing_depth, settle_speed, .. } = self.settings;
         let landing = self.doing.as_ref().is_some_and(|doing| doing.goal == Goal::Ground);
-        let down = trajectory.position[2] >= self.settings.ground;
-        let slow = DVec3::from(estimate.velocity).length() < self.settings.settle_speed;
-        if !(landing && down && slow) {
+        let down = trajectory.position[2] >= ground;
+        let slow = DVec3::from(estimate.velocity).length() < settle_speed;
+        // A vehicle hovering, as one whose follower has failed does, is as slow: one higher than
+        // the landing's depth has not landed. An estimate that reads up to that much high, as up
+        // to that much low, still lands.
+        let low = ground - estimate.position[2] <= landing_depth;
+        if !(landing && down && slow && low) {
             self.settled = None;
             return false;
         }
