@@ -113,8 +113,8 @@ pool `stack`.
 | `body` | `multirotor` | `triq-physics-rapier` | none: the reference multirotor, 3.5 kg, at the origin, `timeout` 0.25 s |
 | `planner` | `path_planner` | `triq-algorithm-path-planners` | none: no waypoints |
 | `manager` | `path_manager` | `triq-algorithm-path-managers` | none |
-| `follower` | `trajectory_follower` | `triq-algorithm-controllers` | `induced_drag` 0.05 s/m, the body model's own, in place of 0: it feeds the rotors' drag forward |
-| `cascade` | `controller_cascade` | `triq-algorithm-controllers` | none |
+| `follower` | `trajectory_follower` | `triq-algorithm-controllers` | `mass` and `induced_drag`, the body model's own (below, "One description of the airframe"): 3.5 kg, its default too, and 0.05 s/m in place of 0, so that it feeds the rotors' drag forward |
+| `cascade` | `controller_cascade` | `triq-algorithm-controllers` | `mass`, and `max_torque` about down, from the body's model: for the reference both are its defaults |
 
 **Why the follower feeds the drag forward.** The reference multirotor's rotors hold it back by
 their thrust times 0.05 s/m times its speed across their discs, c = 0.49 m/s² per m/s near hover.
@@ -134,8 +134,53 @@ What it costs: fed the drag, the vehicle no longer lags its path, and so arrives
 the cascade's lag, 0.25 m at the end of a 5 m leg against 0.47 m short with none (below, "How it
 is proven"); it is within 5 cm of it 2.5 s into its hold, against 3.7 s. It tilts 21° at most on the square, against 18°. A wrong
 value is worse than none (`algorithms/controllers`' README): the setting is the body model's own,
-taken from `BodySettings::default()`, so a body made with another `induced_drag` needs the follower
-given the same.
+whatever body the kind is made with.
+
+## One description of the airframe
+
+The body's model, `Quadcopter::body.model` (`triq_models::multirotor::Settings`: mass, inertia,
+rotors, their constants, drag), is the one description of the airframe. The numbers of it that
+the stack's nodes repeat in their own settings are worked out from it where the group is put
+together, on both kinds, so that a quadcopter made from another airframe is not flown by a stack
+that was told of the old one (`src/quadcopter.rs`, `tests/settings.rs`):
+
+| Node | Setting | From the airframe |
+| --- | --- | --- |
+| `follower` | `mass` | `mass` |
+| `follower` | `induced_drag` | `induced_drag` |
+| `cascade` | `mass` | `mass` |
+| `cascade` | `max_torque` about down | the lesser of what it is given, 0.39 N m, and `torque_constant`/`thrust_constant` times the least thrust it asks, the weight times `min_throttle`/`equilibrium_throttle`: 0.3953 N m for the reference |
+
+Every gain and every other limit is what `Quadcopter::follower` and `Quadcopter::cascade` hold;
+the vehicle's numbers in those two are not read. The cascade's limits about the front and the
+right stay as they are given: there the body's allocation raises the rotors' thrust to make what
+is asked, by design, where about down that is a vehicle that climbs when it is told to turn
+(`algorithms/controllers`' README).
+
+An airframe that cannot be flown makes no quadcopter, and says why when the group is made, not
+in the air: one its model refuses, and one too heavy for its rotors, where the most thrust the
+cascade asks, the weight times `max_throttle`/`equilibrium_throttle`, is more than they make at
+their top speed. The reference's four make 143.7 N, so it is flown up to 11.2 kg.
+
+A quadcopter carrying 1.75 kg more at its centre, said in its body's model and nowhere else,
+flies the square on its estimate within the bounds the reference keeps (`tests/flights.rs`). With
+its stack left on the reference's 3.5 kg it never leaves the ground: the most its cascade then
+asks is 44.9 N, and it weighs 51.5 N.
+
+It is a kind's description, not one quadcopter's. A group takes no settings when one is made
+from it, so another airframe is another kind, registered when the program starts:
+
+```rust
+let mut heavy = Quadcopter::default();
+heavy.body.model.mass = 5.25;
+runtime.register_group("quadcopter_heavy", heavy.on_estimate()?)?;
+```
+
+A quadcopter that is running is not put in step again: `triq change` of its body's `model`
+leaves its follower and its cascade with the numbers they were made with. Change `mass` on
+both, `induced_drag` on the follower and `max_torque` on the cascade by hand, or make another
+kind. Mending that would take the body saying what it is on a wire, for the controllers to
+hear; that is not here.
 
 ## The kind `quadcopter`: on its own estimate
 
@@ -640,7 +685,6 @@ takes off for some 50 s; five minutes of the wall clock for any flight.
 
 ## Left out
 
-A second estimator; heights measured from where it took off (above, "Its heights"); one
-description of an airframe from which every node's settings would follow, where each node's are
-kept in `Quadcopter`; the flatness follower and the quaternion controller, which would be a kind of their
+A second estimator; heights measured from where it took off (above, "Its heights"); a quadcopter
+that is running put in step again when its body's model changes; the flatness follower and the quaternion controller, which would be a kind of their
 own; the fixed wing; views; flying by hand with the Xbox controller.
