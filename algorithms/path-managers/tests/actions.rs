@@ -392,6 +392,10 @@ fn once_landed() {
     }
     // Told to fly, it takes off from where it landed, near 0.5 m below the ground, and then flies
     // on to its waypoint: 2.5 m up in 4.69 s from 14.0625 s, and a second held.
+    // Told to hold and then to land, a change of its action, it is landed already, and stays so.
+    let told = landed().tell(Action::Hold).tell(Action::Land).run_to(30.0);
+    let said = &told.log[landed().log.len()..];
+    assert!(said.iter().all(|sent| sent.is_some_and(|(t, n)| t.landed && n.phase == phases::LANDED)));
     let on = landed().tell(Action::Fly).next();
     assert_eq!(on.now(), TAKING_OFF);
     assert_eq!(on.position(), landed().vehicle.position);

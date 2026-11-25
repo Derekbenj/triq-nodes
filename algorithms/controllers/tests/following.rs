@@ -348,6 +348,15 @@ fn told_it_has_landed_a_flatness_follower_follows_until_it_sees_for_itself_that_
         }
     }
     assert_eq!(following.take_news(), None);
+    // Pressing a still vehicle with 0.95 g, more than its grounded_lift, it never sees the ground:
+    // half a metre down asks 0.5 m/s², a thrust of 19 N.
+    let mut following = Following::new(flatness(), 0.5);
+    let lightly = Trajectory { position: [0.0, 0.0, 0.5], landed: true, ..Trajectory::default() };
+    for n in 0..=100 {
+        following.hear(lightly);
+        let answer = following.answer(&resting(at(n))).unwrap();
+        assert!(n == 0 || answer.is_some_and(|command| command.valid && command.thrust == 19.0), "at {}", at(n));
+    }
 }
 
 #[test]
