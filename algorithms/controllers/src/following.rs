@@ -2,14 +2,16 @@
 //! `dt` from the estimates' own times, and follows the newest of what it is told.
 //!
 //! An end is said, and a failure is a silence. What says the flying is over, a trajectory that has
-//! landed or a command that is not valid, is a goodbye, and is said for as long as it is true: the
-//! node lets go at once, and while the newest it was told says so, whatever its age, it answers
-//! every estimate with a goodbye of its own for whoever follows it, if it has one, and otherwise
-//! sends nothing. What stops coming without one has failed with the vehicle in the air. Once it
-//! is `timeout` seconds old, counted in the estimates' time from the first estimate after it, the
-//! node holds in its place what its arithmetic holds, says so once, and answers every estimate
-//! until something new comes. A `timeout` of 0 follows what it is told until something newer
-//! comes.
+//! landed or a command that is not valid, is a goodbye, and is said for as long as it is true. The
+//! node lets go once it sees for itself that the flying is over, as its arithmetic says: a
+//! controller at once, a follower once it sees the ground carry the vehicle, and until then it
+//! follows what it was told as anything else. Let go, it answers every estimate with a goodbye of
+//! its own for whoever follows it, if it has one, and otherwise sends nothing, until it is told
+//! something that is not a goodbye, whatever the age of what it was told. What stops coming without
+//! letting it go has failed, or been paused, with the vehicle in the air. Once it is `timeout`
+//! seconds old, counted in the estimates' time from the first estimate after it, the node holds in
+//! its place what its arithmetic holds, says so once, and answers every estimate until something
+//! new comes. A `timeout` of 0 follows what it is told until something newer comes.
 //!
 //! A node drives it so: each time it runs, it takes the newest of what it follows waiting for it,
 //! if any, and hears it ([`Following::hear`]); then it answers every estimate waiting, in order
@@ -18,9 +20,10 @@
 //!
 //! An estimate of the same moment as the last, as two sources of one body would send, is passed
 //! over. One whose time is not a number is refused. Time that goes back, as when the world starts
-//! again, a gap of more than [`LONGEST_STEP`], or nothing to follow, starts the node's loops again.
-//! What it was told before the world started again is let go of for good, neither followed nor
-//! held, though the new clock runs on past when it came.
+//! again, a gap of more than [`LONGEST_STEP`], or nothing to follow, starts the node's arithmetic
+//! again: its loops, and what it has seen, begin from nothing. What it was told before the world
+//! started again is let go of for good, neither followed nor held, though the new clock runs on past
+//! when it came.
 use triq_message_types::{AttitudeCommand, ControlCommand, Motion, Trajectory};
 
 /// The longest step the loops take, in seconds of the estimates' time.
@@ -35,7 +38,7 @@ pub trait Told: Copy {
     fn goodbye(&self) -> bool;
 }
 
-/// The last a path manager sends, once it has landed, says so.
+/// A path manager that has landed says so with every trajectory, until it flies again.
 impl Told for Trajectory {
     const NAME: &'static str = "trajectory";
 
@@ -69,15 +72,19 @@ pub trait Follows {
     /// What it holds when what it follows stops coming, as the node says it.
     const HOLDS: &'static str;
 
-    /// Clear every loop: what each learned, and its history.
+    /// Clear every loop: what each learned, and its history; and what it saw.
     fn start_again(&mut self);
+
+    /// Whether it sees for itself that the flying is over, as a goodbye says: a follower once the
+    /// ground carries the vehicle; a controller always.
+    fn sees_it_is_over(&self) -> bool;
 
     /// The answer for a body that moves as `motion` does, `dt` seconds after the last step, to
     /// follow `told`; or why there is none, which changes nothing.
     fn follow(&mut self, motion: &Motion, told: &Self::Told, dt: f64) -> Result<Self::Answer, String>;
 
-    /// What to follow in place of `last`, which stopped coming with no goodbye, for a body that
-    /// moves as `motion` does.
+    /// What to follow in place of `last`, which stopped coming, for a body that moves as `motion`
+    /// does.
     fn hold(&self, motion: &Motion, last: &Self::Told) -> Self::Told;
 
     /// What it sends, with the estimate's `time`, for each estimate while it is told goodbye: a
@@ -97,6 +104,9 @@ pub struct Following<A: Follows> {
     last: Option<f64>,
     /// That what it followed stopped coming and it holds, until it is said.
     news: Option<String>,
+    /// Told goodbye, it saw that the flying is over and let go, until it is told something that is
+    /// not a goodbye.
+    let_go: bool,
 }
 
 /// What a node was told, and the time of the first estimate it was taken for.
@@ -117,17 +127,18 @@ enum Doing<T> {
 
 impl<A: Follows> Following<A> {
     pub fn new(arithmetic: A, timeout: f64) -> Self {
-        Self { arithmetic, timeout, told: None, last: None, news: None }
+        Self { arithmetic, timeout, told: None, last: None, news: None, let_go: false }
     }
 
     /// New arithmetic, as new settings make it, and their timeout. Its loops start from nothing;
-    /// what it follows and the time stay.
+    /// what it follows, whether it has let go, and the time stay.
     pub fn set(&mut self, arithmetic: A, timeout: f64) {
         (self.arithmetic, self.timeout) = (arithmetic, timeout);
     }
 
     /// Follow `told` from the next estimate on, in place of anything older.
     pub fn hear(&mut self, told: A::Told) {
+        self.let_go &= told.goodbye();
         self.told = Some(Newest { told, since: None, held: false });
     }
 
@@ -142,6 +153,9 @@ impl<A: Follows> Following<A> {
             return Ok(None);
         }
         let dt = self.last.map(|last| time - last).filter(|dt| *dt > 0.0 && *dt <= LONGEST_STEP);
+        if dt.is_none() {
+            self.start_again(time);
+        }
         let told = match self.doing(time) {
             Doing::Goodbye => {
                 self.start_again(time);
@@ -164,8 +178,8 @@ impl<A: Follows> Following<A> {
         }
     }
 
-    /// That what it followed stopped coming with no goodbye, and what it holds: said once, when
-    /// it began to hold. Taken, it is not said again.
+    /// That what it followed stopped coming, and what it holds: said once, when it began to hold.
+    /// Taken, it is not said again.
     pub fn take_news(&mut self) -> Option<String> {
         self.news.take()
     }
@@ -175,13 +189,14 @@ impl<A: Follows> Following<A> {
         self.last = Some(time);
     }
 
-    /// What to do at `time`. A goodbye stays true, whatever its age, until something newer comes.
-    /// What came before the world started again is let go of, unless it is followed until
-    /// something newer comes.
+    /// What to do at `time`. A goodbye lets it go once it sees for itself that the flying is over,
+    /// and then stays true, whatever its age, until something newer comes. What came before the
+    /// world started again is let go of, unless it is followed until something newer comes.
     fn doing(&mut self, time: f64) -> Doing<A::Told> {
         let Some(newest) = &mut self.told else { return Doing::Nothing };
         let told = newest.told;
-        if told.goodbye() {
+        if told.goodbye() && (self.let_go || self.arithmetic.sees_it_is_over()) {
+            self.let_go = true;
             return Doing::Goodbye;
         }
         let age = time - *newest.since.get_or_insert(time);
@@ -196,8 +211,7 @@ impl<A: Follows> Following<A> {
             newest.held = true;
             let (what, timeout, holds) = (<A::Told as Told>::NAME, self.timeout, A::HOLDS);
             self.news = Some(format!(
-                "its {what} stopped coming with no goodbye, {timeout} s ago: from {time} s it holds {holds}, \
-                 until one comes again"
+                "its {what} stopped coming, {timeout} s ago: from {time} s it holds {holds}, until one comes again"
             ));
         }
         Doing::Hold(told)

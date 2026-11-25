@@ -278,6 +278,10 @@ impl Follows for QuaternionController {
         self.reset();
     }
 
+    fn sees_it_is_over(&self) -> bool {
+        true
+    }
+
     fn follow(&mut self, motion: &Motion, command: &AttitudeCommand, dt: f64) -> Result<Wrench, String> {
         self.step(motion, command, dt)
     }

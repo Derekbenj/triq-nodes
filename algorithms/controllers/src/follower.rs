@@ -22,7 +22,7 @@ mod node;
 pub use node::{FollowerNode, FollowerPorts};
 
 use crate::cascade::nearest;
-use crate::position::{self, Body, Position, against_drag, at_rest, check_trajectory};
+use crate::position::{self, Body, Ground, Position, against_drag, at_rest, check_ground, check_trajectory};
 use crate::{Follows, Pid, PidGains};
 use glam::{DMat3, DQuat, DVec3};
 use serde::{Deserialize, Serialize};
@@ -52,6 +52,14 @@ pub struct FollowerSettings {
     /// Seconds a trajectory is followed for, in the time of the motions it answers, unless a
     /// newer one comes. 0 follows it until a newer one comes.
     pub timeout: f64,
+    /// The most lift, in g, that it asks of a vehicle the ground carries: told the vehicle has
+    /// landed, it lets go once, for `settle_seconds` running, it has asked no more than this and the
+    /// vehicle has been slower than `settle_speed`, in metres per second. No less than `min_lift`;
+    /// and (1 − this)·`gravity`·`settle_seconds`, how fast a vehicle in the air asked for this
+    /// falls in that time, must be more than `settle_speed`.
+    pub grounded_lift: f64,
+    pub settle_speed: f64,
+    pub settle_seconds: f64,
 }
 
 impl Default for FollowerSettings {
@@ -69,6 +77,13 @@ impl Default for FollowerSettings {
             min_lift: 0.4,
             induced_drag: 0.0,
             timeout: 0.5,
+            // Pressing a vehicle onto the ground at the end of a landing, this asks 0.86 to 0.90 g as
+            // it touches, and less as the landing goes on below the ground; hovering, the weight. In
+            // the air, 0.9 g for a second is a fall of 0.98 m/s, ten times the settle speed.
+            grounded_lift: 0.9,
+            // The path manager's: it lets go as the path manager says the vehicle has landed.
+            settle_speed: 0.1,
+            settle_seconds: 1.0,
         }
     }
 }
@@ -87,16 +102,17 @@ impl FollowerSettings {
         if !(self.timeout.is_finite() && self.timeout >= 0.0) {
             return Err(format!("timeout is {} s: it must be 0 or more", self.timeout));
         }
-        Ok(())
+        check_ground(self.gravity, self.min_lift, self.grounded_lift, self.settle_speed, self.settle_seconds)
     }
 }
 
-/// The loops of one vehicle's follower, and the arithmetic after them.
+/// The loops of one vehicle's follower, the arithmetic after them, and what it sees of the ground.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Follower {
     settings: FollowerSettings,
     position: Position,
     yaw: Pid,
+    ground: Ground,
 }
 
 impl Follower {
@@ -105,14 +121,16 @@ impl Follower {
         Ok(Self {
             position: Position::new(settings.position, settings.descent_window)?,
             yaw: Pid::new(settings.yaw)?,
+            ground: Ground::new(settings.grounded_lift, settings.settle_speed, settings.settle_seconds),
             settings,
         })
     }
 
-    /// Clear every loop: what each learned, and its history.
+    /// Clear every loop: what each learned, and its history; and what it saw of the ground.
     pub fn reset(&mut self) {
         self.position.reset();
         self.yaw.reset();
+        self.ground.reset();
     }
 
     /// What the cascade is to hold, for a body that moves as `motion` does, `dt` seconds after
@@ -178,13 +196,15 @@ impl Follower {
         if !values.iter().all(|value| value.is_finite()) {
             return Err(format!("roll, pitch, yaw rate and thrust are {values:?}: each must be a number"));
         }
+        next.ground.step(motion.time, -force.z / gravity, body.velocity);
         *self = next;
         Ok(ControlCommand { time: motion.time, mode: modes::ATTITUDE_YAW_RATE_THRUST, values, valid: true })
     }
 }
 
-/// While it is told it has landed, it tells the cascade there is nothing to hold. When its
-/// trajectories stop coming with no goodbye, it holds the last one's place and yaw, at rest.
+/// Told it has landed, it follows that until it sees the ground carry the vehicle, and then tells
+/// the cascade there is nothing to hold. When its trajectories stop coming, it holds the last one's
+/// place and yaw, at rest.
 impl Follows for Follower {
     type Told = Trajectory;
     type Answer = ControlCommand;
@@ -192,6 +212,10 @@ impl Follows for Follower {
 
     fn start_again(&mut self) {
         self.reset();
+    }
+
+    fn sees_it_is_over(&self) -> bool {
+        self.ground.carries()
     }
 
     fn follow(&mut self, motion: &Motion, trajectory: &Trajectory, dt: f64) -> Result<ControlCommand, String> {

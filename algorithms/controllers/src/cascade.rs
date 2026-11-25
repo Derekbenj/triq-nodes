@@ -420,6 +420,10 @@ impl Follows for Cascade {
         self.reset();
     }
 
+    fn sees_it_is_over(&self) -> bool {
+        true
+    }
+
     fn follow(&mut self, motion: &Motion, command: &ControlCommand, dt: f64) -> Result<Wrench, String> {
         self.step(motion, command, dt)
     }

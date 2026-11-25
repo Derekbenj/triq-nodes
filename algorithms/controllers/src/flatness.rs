@@ -58,7 +58,7 @@ mod node;
 
 pub use node::{FlatnessNode, FlatnessPorts};
 
-use crate::position::{self, Body, Position, against_drag, at_rest, check_trajectory};
+use crate::position::{self, Body, Ground, Position, against_drag, at_rest, check_ground, check_trajectory};
 use crate::{Follows, PidGains};
 use glam::{DMat3, DQuat, DVec3};
 use serde::{Deserialize, Serialize};
@@ -91,6 +91,12 @@ pub struct FlatnessSettings {
     /// Seconds a trajectory is followed for, in the time of the motions it answers, unless a
     /// newer one comes. 0 follows it until a newer one comes.
     pub timeout: f64,
+    /// As the trajectory follower's: told the vehicle has landed, it lets go once it sees the ground
+    /// carry it, having asked no more than `grounded_lift` g of a vehicle slower than `settle_speed`
+    /// for `settle_seconds` running.
+    pub grounded_lift: f64,
+    pub settle_speed: f64,
+    pub settle_seconds: f64,
 }
 
 impl Default for FlatnessSettings {
@@ -107,6 +113,9 @@ impl Default for FlatnessSettings {
             max_tilt: Some(25f64.to_radians()),
             induced_drag: 0.0,
             timeout: 0.5,
+            grounded_lift: 0.9,
+            settle_speed: 0.1,
+            settle_seconds: 1.0,
         }
     }
 }
@@ -129,7 +138,7 @@ impl FlatnessSettings {
         if !(self.timeout.is_finite() && self.timeout >= 0.0) {
             return Err(format!("timeout is {} s: it must be 0 or more", self.timeout));
         }
-        Ok(())
+        check_ground(self.gravity, self.min_lift, self.grounded_lift, self.settle_speed, self.settle_seconds)
     }
 }
 
@@ -220,22 +229,29 @@ impl Changing {
     }
 }
 
-/// The position loops of one vehicle's flatness follower, and the construction after them.
+/// The position loops of one vehicle's flatness follower, the construction after them, and what
+/// it sees of the ground.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FlatnessFollower {
     settings: FlatnessSettings,
     position: Position,
+    ground: Ground,
 }
 
 impl FlatnessFollower {
     pub fn new(settings: FlatnessSettings) -> Result<Self, String> {
         settings.check()?;
-        Ok(Self { position: Position::new(settings.position, settings.descent_window)?, settings })
+        Ok(Self {
+            position: Position::new(settings.position, settings.descent_window)?,
+            ground: Ground::new(settings.grounded_lift, settings.settle_speed, settings.settle_seconds),
+            settings,
+        })
     }
 
-    /// Clear every loop: what each learned, and its history.
+    /// Clear every loop: what each learned, and its history; and what it saw of the ground.
     pub fn reset(&mut self) {
         self.position.reset();
+        self.ground.reset();
     }
 
     /// What the quaternion controller is to hold, for a body that moves as `motion` does, `dt`
@@ -296,14 +312,15 @@ impl FlatnessFollower {
             ..Trajectory::default()
         };
         let AttitudeReference { attitude, thrust, .. } = attitude_reference(&corrected, mass, gravity)?;
+        next.ground.step(motion.time, force.z / gravity, body.velocity);
         *self = next;
         Ok(AttitudeCommand { time: motion.time, reference: nominal, attitude, thrust, valid: true })
     }
 }
 
-/// While it is told it has landed, it tells the quaternion controller there is nothing to hold.
-/// When its trajectories stop coming with no goodbye, it holds the last one's place and yaw, at
-/// rest.
+/// Told it has landed, it follows that until it sees the ground carry the vehicle, and then tells
+/// the quaternion controller there is nothing to hold. When its trajectories stop coming, it holds
+/// the last one's place and yaw, at rest.
 impl Follows for FlatnessFollower {
     type Told = Trajectory;
     type Answer = AttitudeCommand;
@@ -311,6 +328,10 @@ impl Follows for FlatnessFollower {
 
     fn start_again(&mut self) {
         self.reset();
+    }
+
+    fn sees_it_is_over(&self) -> bool {
+        self.ground.carries()
     }
 
     fn follow(&mut self, motion: &Motion, trajectory: &Trajectory, dt: f64) -> Result<AttitudeCommand, String> {

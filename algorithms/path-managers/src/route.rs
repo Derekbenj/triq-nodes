@@ -672,18 +672,16 @@ impl Route {
     }
 
     /// Whether it has landed: landing, with its reference, `trajectory`, on or below the ground,
-    /// and the vehicle no higher than `landing_depth` above it and slower than `settle_speed`, for
-    /// `settle_seconds` since it was first so.
+    /// and the vehicle slower than `settle_speed`, for `settle_seconds` since it was first so. A
+    /// vehicle that hovers, as one whose follower has failed does, is as slow as one that stands,
+    /// and nothing here tells them apart: whoever follows it sees for itself whether the ground
+    /// carries the vehicle before it lets go.
     fn has_landed(&mut self, estimate: &Motion, trajectory: &Trajectory) -> bool {
-        let RouteSettings { ground, landing_depth, settle_speed, .. } = self.settings;
+        let RouteSettings { ground, settle_speed, .. } = self.settings;
         let landing = self.doing.as_ref().is_some_and(|doing| doing.goal == Goal::Ground);
         let down = trajectory.position[2] >= ground;
         let slow = DVec3::from(estimate.velocity).length() < settle_speed;
-        // A vehicle hovering, as one whose follower has failed does, is as slow: one higher than
-        // the landing's depth has not landed. An estimate that reads up to that much high, as up
-        // to that much low, still lands.
-        let low = ground - estimate.position[2] <= landing_depth;
-        if !(landing && down && slow && low) {
+        if !(landing && down && slow) {
             self.settled = None;
             return false;
         }
