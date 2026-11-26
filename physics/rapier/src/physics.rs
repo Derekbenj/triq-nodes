@@ -23,6 +23,18 @@ pub const CATCH_UP: Duration = Duration::from_millis(100);
 /// pace.
 pub const ATTENTION: Duration = Duration::from_secs(5);
 
+/// What a world in step is told of the step it has taken.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Answer {
+    /// Someone has yet to answer it: ask again.
+    Wait,
+    /// Everyone who answers has: take the next.
+    Go,
+    /// No one answers: there is nothing to be in step with, and the world keeps the wall clock's
+    /// pace.
+    NoOne,
+}
+
 /// How many times a world in step asks again at once whether it has been answered, and how long
 /// it then lets go between asking.
 const SPINS: u32 = 200;
@@ -154,33 +166,39 @@ impl<'r> Physics<'r> {
 
     /// Step the world in step with whatever answers it, until the runtime is asked to stop: after
     /// each step it asks `answered`, with the step's time and how long it has waited, until that
-    /// says yes, and then takes the next. So it goes as fast as it is answered, however fast or
+    /// says to go, and then takes the next. So it goes as fast as it is answered, however fast or
     /// slow that is, and nothing that answers falls behind it. `answered` says when to wait no
     /// longer for what does not answer.
     ///
-    /// For [`ATTENTION`] after something was changed on its runtime it goes no faster than the
-    /// wall clock besides, as [`Physics::run`] does.
-    pub fn run_in_step(&mut self, mut answered: impl FnMut(f64, Duration) -> triq::Result<bool>) -> triq::Result {
+    /// It goes no faster than the wall clock for [`ATTENTION`] after something was changed on its
+    /// runtime, as [`Physics::run`] does, and while it is told that no one answers.
+    pub fn run_in_step(&mut self, mut answered: impl FnMut(f64, Duration) -> triq::Result<Answer>) -> triq::Result {
         let mut pace = Pace::new(self.runtime, f64::INFINITY);
-        let mut due = Instant::now();
+        let (mut due, mut alone) = (Instant::now(), false);
         while !self.runtime.stopping() {
             let now = Instant::now();
-            let attending = pace.speed(self.runtime, now) == 1.0;
-            if attending && now < due {
+            let unhurried = alone || pace.speed(self.runtime, now) == 1.0;
+            if unhurried && now < due {
                 std::thread::sleep(due - now);
                 continue;
             }
             self.step()?;
             let (time, since) = (self.time(), Instant::now());
             let mut asked = 0u32;
-            while !answered(time, since.elapsed())? && !self.runtime.stopping() {
-                // An answer comes in tens of microseconds: it looks again at once a few times, and
-                // then lets the machine do something else between looks.
+            let answer = loop {
+                match answered(time, since.elapsed())? {
+                    Answer::Wait if !self.runtime.stopping() => {}
+                    answer => break answer,
+                }
+                // An answer comes in tens of microseconds: it asks again at once a few times, and
+                // then lets the machine do something else between.
                 asked += 1;
                 if asked < SPINS { std::thread::yield_now() } else { std::thread::sleep(LOOK) }
-            }
+            };
+            alone = answer == Answer::NoOne;
             // At the wall clock's pace a step is due a step after the last was; otherwise now.
-            due = if attending { next_step(due, step_takes(self.world.dt(), 1.0), now) } else { Instant::now() };
+            let step = step_takes(self.world.dt(), 1.0);
+            due = if unhurried { next_step(due, step, now) } else { Instant::now() + step };
         }
         Ok(())
     }

@@ -26,7 +26,7 @@ mod kinds;
 mod physics;
 pub mod world;
 
-pub use physics::{ATTENTION, Attention, CATCH_UP, Physics, next_step, step_takes};
+pub use physics::{ATTENTION, Answer, Attention, CATCH_UP, Physics, next_step, step_takes};
 
 use serde::{Deserialize, Serialize};
 use std::ops::RangeInclusive;
