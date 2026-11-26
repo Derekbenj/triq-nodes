@@ -53,6 +53,12 @@ fn settings(start_height: Option<f64>) -> RouteSettings {
     RouteSettings { start_height, ..RouteSettings::default() }
 }
 
+/// Settings of a path manager told that its vehicle stands on the ground, which lets go of what
+/// it learns there over `memory` seconds.
+fn forgetting(memory: f64) -> RouteSettings {
+    RouteSettings { start_memory: Some(memory), ..settings(Some(0.0)) }
+}
+
 /// A flight from the ground at the origin to a waypoint 3 m up and 3 m north, told to land once it
 /// holds there, on an estimate whose height reads `bias` low, by a path manager told `start_height`:
 /// what it sent for each estimate, to 60 s, and where the vehicle was at the end.
@@ -209,4 +215,82 @@ fn where_it_starts_is_a_height_of_none_or_more_or_not_given() {
         assert!(refused.contains("start_height"), "{refused}");
     }
     assert!(Route::new(settings(Some(0.0))).is_ok());
+}
+
+#[test]
+fn what_it_learned_where_it_started_is_let_go_of_over_its_memory() {
+    // What an estimate's height is off by wanders: what it was where the vehicle started says
+    // less of it as time goes on. Told how long that takes, a thousand seconds, the path manager
+    // takes each estimate's height to be off by what the first was, less all but e^(−t/1000) of
+    // it t seconds on. Standing where an estimate reads 11 m high, it flies to its waypoint 3 m
+    // up and stays: 20 s on that is 3 + 11·e^(−0.02) = 13.782 m by its estimate, and 50 s on
+    // 13.464 m, where one that keeps what it learned stays at 14 m. What it sends stays at rest.
+    let fly = |settings: RouteSettings| {
+        let mut route = Route::new(settings).unwrap();
+        route.hear(&[waypoint([3.0, 0.0, -3.0])], Mission { revision: 0, repeat: false }).unwrap();
+        let mut vehicle = Vehicle::at([0.0; 3], -11.0);
+        let mut sent = Vec::new();
+        for n in 0..=800 {
+            let (trajectory, navigation) = route.step(&vehicle.estimate(at(n))).unwrap().expect("it sends");
+            vehicle.follow(&trajectory);
+            sent.push((trajectory, navigation));
+        }
+        sent
+    };
+    let (kept, let_go) = (fly(settings(Some(0.0))), fly(forgetting(1000.0)));
+    for n in [320, 800] {
+        let (held, navigation) = let_go[n];
+        assert_eq!(navigation.phase, phases::HOLDING);
+        let expected = -3.0 - 11.0 * (-at(n as u32) / 1000.0).exp();
+        assert!((held.position[2] - expected).abs() < 1e-9, "at {} s it sends {}", at(n as u32), held.position[2]);
+        assert_eq!((held.velocity, kept[n].0.position[2]), ([0.0; 3], -14.0));
+    }
+    assert!((let_go[320].0.position[2] + 13.782).abs() < 1e-3 && (let_go[800].0.position[2] + 13.464).abs() < 1e-3);
+    // At the first estimate nothing is let go of yet: it starts where the estimate has it.
+    assert_eq!(let_go[0].0.position[2], -11.0);
+}
+
+#[test]
+fn told_anew_how_high_it_is_it_remembers_from_then() {
+    // Standing on an estimate that reads 11 m high, with a memory of 100 s, it flies to its
+    // waypoint 3 m up and stays: t seconds on it sends 3 + 11·e^(−t/100) m up. Told then that it
+    // is 8 m up, where its estimate has it 20 m up, it takes the estimate to read 12 m high from
+    // the next estimate, and sends 15 m up; and ten seconds after that 3 + 12·e^(−0.1) = 13.858 m.
+    let mut route = Route::new(forgetting(100.0)).unwrap();
+    route.hear(&[waypoint([3.0, 0.0, -3.0])], Mission { revision: 0, repeat: false }).unwrap();
+    let mut vehicle = Vehicle::at([0.0; 3], -11.0);
+    let mut n = 0;
+    loop {
+        let (trajectory, navigation) = route.step(&vehicle.estimate(at(n))).unwrap().expect("it sends");
+        vehicle.follow(&trajectory);
+        if navigation.phase == phases::HOLDING {
+            let expected = -3.0 - 11.0 * (-at(n) / 100.0).exp();
+            assert!(
+                (trajectory.position[2] - expected).abs() < 1e-9,
+                "at {} s it sends {:?}",
+                at(n),
+                trajectory.position
+            );
+            break;
+        }
+        n += 1;
+    }
+    route.set(RouteSettings { start_height: Some(8.0), ..forgetting(100.0) }).unwrap();
+    let higher = |n: u32| Motion { time: at(n), position: [3.0, 0.0, -20.0], ..Motion::ORIGIN };
+    let sent = |route: &mut Route, n: u32| route.step(&higher(n)).unwrap().expect("it sends").0.position[2];
+    let told = sent(&mut route, n + 1);
+    assert!((told + 15.0).abs() < 1e-9, "{told}");
+    let later = sent(&mut route, n + 161);
+    assert!((later + 3.0 + 12.0 * (-0.1f64).exp()).abs() < 1e-9 && (later + 13.858).abs() < 1e-3, "{later}");
+}
+
+#[test]
+fn its_memory_is_more_than_no_time_or_not_given() {
+    assert_eq!(RouteSettings::default().start_memory, None);
+    let given: RouteSettings = serde_json::from_value(json!({ "start_height": 0.1, "start_memory": 3000 })).unwrap();
+    assert_eq!((given.start_height, given.start_memory), (Some(0.1), Some(3000.0)));
+    for none in [0.0, -5.0, f64::NAN, f64::INFINITY] {
+        let refused = Route::new(forgetting(none)).unwrap_err();
+        assert!(refused.contains("start_memory"), "{refused}");
+    }
 }
