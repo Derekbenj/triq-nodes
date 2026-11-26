@@ -7,7 +7,7 @@ use crate::{Controllers, Pads};
 use sdl3::event::Event;
 use sdl3::gamepad::{Axis, Button, Gamepad};
 use sdl3::joystick::JoystickId;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 use triq_message_types::{XboxState, buttons};
 
@@ -16,6 +16,8 @@ use triq_message_types::{XboxState, buttons};
 const TURN: Duration = Duration::from_millis(5);
 
 pub struct SdlPads {
+    /// The controllers SDL has passed a message on from that no node has been told of yet.
+    heard: BTreeSet<u32>,
     // Dropped in this order: controllers and the event pump before SDL itself.
     open: BTreeMap<u32, Gamepad>,
     events: sdl3::EventPump,
@@ -31,29 +33,47 @@ impl SdlPads {
         let sdl = sdl3::init()?;
         let gamepads = sdl.gamepad()?;
         let events = sdl.event_pump()?;
-        Ok(Self { open: BTreeMap::new(), events, gamepads, _sdl: sdl })
+        Ok(Self { heard: BTreeSet::new(), open: BTreeMap::new(), events, gamepads, _sdl: sdl })
     }
 
-    /// Let SDL notice controllers coming and going. False when SDL asks the program to quit.
+    /// Take everything SDL has to say now: controllers that came and went, and messages from
+    /// those that are open. False when SDL asks the program to quit.
     pub fn pump(&mut self) -> bool {
-        !self.events.poll_iter().any(|event| matches!(event, Event::Quit { .. }))
+        let mut stays = true;
+        while let Some(event) = self.events.poll_event() {
+            stays &= self.take(event);
+        }
+        stays
     }
 
-    /// Wait until SDL has news, for `longest` at most: a stick, a trigger or a button that
-    /// moved, or a controller that came or went. SDL looks every millisecond while it waits,
-    /// and tells of a controller only when it has changed. False when SDL asks the program to
-    /// quit.
+    /// Wait until SDL has something to say, for `longest` at most, and take all of it. SDL
+    /// reads its controllers every millisecond while it waits. False when SDL asks the program
+    /// to quit.
     pub fn wait(&mut self, longest: Duration) -> bool {
         let first = self.events.wait_event_timeout(longest);
-        !first.into_iter().chain(self.events.poll_iter()).any(|event| matches!(event, Event::Quit { .. }))
+        first.is_none_or(|event| self.take(event)) & self.pump()
+    }
+
+    /// One thing SDL says. Of what a controller reports, SDL passes on a stick, a trigger or
+    /// a button that is not where it was, and nothing of a report that says what the last
+    /// did: that is a message from the controller. False for SDL asking the program to quit.
+    fn take(&mut self, event: Event) -> bool {
+        match event {
+            Event::Quit { .. } => return false,
+            Event::GamepadAxisMotion { which, .. }
+            | Event::GamepadButtonDown { which, .. }
+            | Event::GamepadButtonUp { which, .. } => _ = self.heard.insert(which.raw()),
+            _ => {}
+        }
+        true
     }
 }
 
 impl Controllers<'_, SdlPads> {
-    /// Publish what the controllers do as SDL tells of it, until the program
-    /// is asked to stop: a turn whenever SDL has news, and one every 5 ms
-    /// without. This keeps the thread it is called on, which must be the
-    /// program's main thread: the one the controllers were offered on.
+    /// Publish each controller's messages as SDL passes them on, until the
+    /// program is asked to stop: a turn whenever SDL has something to say, and
+    /// one every 5 ms without. This keeps the thread it is called on, which
+    /// must be the program's main thread: the one the controllers were offered on.
     pub fn run(&mut self) -> triq::Result {
         while self.pads_mut().wait(TURN) && !self.runtime().stopping() {
             self.step(Instant::now())?;
@@ -85,6 +105,11 @@ impl Pads for SdlPads {
 
     fn close(&mut self, id: u32) {
         self.open.remove(&id);
+        self.heard.remove(&id);
+    }
+
+    fn heard(&mut self, id: u32) -> bool {
+        self.heard.remove(&id)
     }
 
     fn read(&mut self, id: u32) -> Option<XboxState> {
