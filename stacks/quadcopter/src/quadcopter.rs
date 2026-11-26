@@ -23,7 +23,7 @@ use triq_algorithm_path_planners::{PLANNER, PlannerSettings};
 use triq_algorithm_sensors::{
     BAROMETER, BarometerSettings, GNSS, GnssSettings, IMU, ImuSettings, MAGNETOMETER, MagnetometerSettings,
 };
-use triq_models::multirotor;
+use triq_models::{Shape, multirotor};
 use triq_physics_rapier::MULTIROTOR;
 
 /// A multirotor body's settings: where it starts, its timeout and mounts, and its model's own.
@@ -32,10 +32,8 @@ pub type BodySettings = triq_physics_rapier::Settings<multirotor::Settings>;
 /// The most characters triq gives the whole name of a node.
 const NODE_NAME: usize = 32;
 
-/// How many deviations of the height's error the margin is. A receiver's altitude is more than
-/// three deviations off for one vehicle in 370, and one of the sixteen this crate's tests fly
-/// draws 3.7; it is more than four off for one in 16 000.
-const DEVIATIONS: f64 = 4.0;
+/// Seconds: how long a flight the margin of an estimate's height is worked out for.
+const FLIGHT: f64 = 600.0;
 
 /// The most characters the name of a quadcopter of `kind` may have: triq's 32 for the whole name
 /// of a node, less a dot and the name of the kind's longest node. A quadcopter called `alpha` is
@@ -66,6 +64,11 @@ pub fn longest_name(kind: &Group) -> usize {
 /// [`Quadcopter::manager_on_estimate`]).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Quadcopter {
+    /// How many deviations of how far its estimate's height moves in a flight its path manager
+    /// keeps clear of the ground by ([`Quadcopter::height_margin`]): more than 0, and 4 by
+    /// default. A flight is more than three deviations off for one in 370, and more than four
+    /// for one in 16 000.
+    pub height_deviations: f64,
     pub body: BodySettings,
     pub planner: PlannerSettings,
     pub manager: RouteSettings,
@@ -80,6 +83,7 @@ pub struct Quadcopter {
 impl Default for Quadcopter {
     fn default() -> Self {
         Self {
+            height_deviations: 4.0,
             // It hangs where it starts until its stack first drives it: on the ground that changes
             // nothing, and put in the air it stays there until its stack takes its weight.
             body: BodySettings { hangs: true, ..BodySettings::default() },
@@ -105,11 +109,12 @@ impl Quadcopter {
     /// satellite receiver, a barometer and a magnetometer on the body's mount. The estimator is
     /// the one that reads the receiver's altitude all the way, `estimator_gps_height`; ROScopter's
     /// own, `estimator_roscopter`, takes the same settings and may be put in its place. It is told
-    /// what its sensors are ([`Quadcopter::estimator`]), and the path manager keeps clear of the
-    /// ground by how far the estimate's height may be off ([`Quadcopter::manager_on_estimate`]).
+    /// what its sensors are ([`Quadcopter::estimator`]), and the path manager is told how high the
+    /// body starts and keeps clear of the ground by how far the estimate's height may move from
+    /// there ([`Quadcopter::manager_on_estimate`]).
     pub fn on_estimate(&self) -> triq::Result<Group> {
         let estimator = self.estimator().map_err(Error::Mismatch)?;
-        let manager = self.manager_on_estimate();
+        let manager = self.manager_on_estimate().map_err(Error::Mismatch)?;
         let pool = || Placement::pool(POOL);
         let sensed = Group::new()
             .spawn(IMU, "imu", pool(), serde_json::to_value(self.imu)?)
@@ -211,31 +216,49 @@ impl Quadcopter {
         Ok(settings)
     }
 
-    /// How far the estimate's height may be off from the truth, in metres: four deviations of the
-    /// receiver's slow vertical error, `vertical_sigma`. The estimator starts at the receiver's
-    /// altitude, which is off by that error, and reads the altitude of every fix after, weighed
-    /// against the barometer: its height is never less sure than the receiver's altitude is,
-    /// however long it flies. Nothing in the stack knows the ground's height better.
+    /// How far the estimate's height may move in a flight from where it was when the flight began,
+    /// in metres: `height_deviations` deviations of it over ten minutes. An estimate's height is
+    /// off by metres where a vehicle starts, as its receiver's altitude is, and the path manager,
+    /// told how high the body starts, takes that out: what is left is how far the estimate moves
+    /// after, by the barometer's walk and the receiver's wander, which the estimator weighs
+    /// (`height_drift` of its settings: 1.77 m in ten minutes at the defaults).
     ///
     /// ROScopter's own estimator, put in the group's place, has its height from the barometer
-    /// alone once it has started, whose bias walks without end: this margin holds its height for
-    /// the first minutes of a flight, and not for an hour (the estimators' README has both).
-    pub fn height_margin(&self) -> f64 {
-        DEVIATIONS * self.gnss.vertical_sigma
+    /// alone once it has started, which walks 2.33 m in ten minutes: this margin is then three
+    /// deviations and not four.
+    pub fn height_margin(&self) -> Result<f64, String> {
+        let deviations = self.height_deviations;
+        if !(deviations.is_finite() && deviations > 0.0) {
+            return Err(format!("height_deviations is {deviations}: it must be a number more than zero"));
+        }
+        Ok(deviations * self.estimator()?.height_drift(FLIGHT)?)
     }
 
-    /// The path manager of a quadcopter flown on its estimate: this one's, with its least height,
-    /// the height it takes off to and how far below the ground it lands to each raised by
-    /// [`Quadcopter::height_margin`]. Its own are for a height known to a tenth of a metre.
-    pub fn manager_on_estimate(&self) -> RouteSettings {
-        let margin = self.height_margin();
+    /// How high above the ground the body's centre is where it starts, in metres: where it is put,
+    /// or, put lower than it rests on the ground, where it rests.
+    pub fn start_height(&self) -> Result<f64, String> {
+        let rests = match multirotor::blueprint(&self.body.model)?.shape {
+            Shape::Box { half } => half.z,
+            Shape::Ball { radius } | Shape::Capsule { radius, .. } => radius,
+        };
+        Ok(rests.max(-self.body.position[2]))
+    }
+
+    /// The path manager of a quadcopter flown on its estimate: this one's, told how high the body
+    /// starts ([`Quadcopter::start_height`]), so that it measures heights from there, and with its
+    /// least height, the height it takes off to and how far below the ground it lands to each
+    /// raised by [`Quadcopter::height_margin`]. Its own are for a height known to a tenth of a
+    /// metre.
+    pub fn manager_on_estimate(&self) -> Result<RouteSettings, String> {
+        let margin = self.height_margin()?;
         let RouteSettings { min_height, takeoff_height, landing_depth, .. } = self.manager;
-        RouteSettings {
+        Ok(RouteSettings {
             min_height: min_height + margin,
             takeoff_height: takeoff_height + margin,
             landing_depth: landing_depth + margin,
+            start_height: Some(self.start_height()?),
             ..self.manager
-        }
+        })
     }
 
     /// `others`, with the body and the stack that flies it, which hears how the body moves on
