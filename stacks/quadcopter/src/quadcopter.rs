@@ -32,9 +32,6 @@ pub type BodySettings = triq_physics_rapier::Settings<multirotor::Settings>;
 /// The most characters triq gives the whole name of a node.
 const NODE_NAME: usize = 32;
 
-/// Seconds: how long a flight the margin of an estimate's height is worked out for.
-const FLIGHT: f64 = 600.0;
-
 /// The most characters the name of a quadcopter of `kind` may have: triq's 32 for the whole name
 /// of a node, less a dot and the name of the kind's longest node. A quadcopter called `alpha` is
 /// the nodes `alpha.body`, `alpha.planner` and so on; for `quadcopter_truth` that is 23, as its
@@ -64,11 +61,15 @@ pub fn longest_name(kind: &Group) -> usize {
 /// [`Quadcopter::manager_on_estimate`]).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Quadcopter {
-    /// How many deviations of how far its estimate's height moves in a flight its path manager
+    /// How many deviations of how far its estimate's height strays in a flight its path manager
     /// keeps clear of the ground by ([`Quadcopter::height_margin`]): more than 0, and 4 by
     /// default. A flight is more than three deviations off for one in 370, and more than four
     /// for one in 16 000.
     pub height_deviations: f64,
+    /// Seconds: how long a flight that margin is for, from when the path manager learns where
+    /// the body is. More than 0, 600 by default, and it may be infinite: the margin is then for
+    /// a flight however long, and as large as it gets.
+    pub flight_seconds: f64,
     pub body: BodySettings,
     pub planner: PlannerSettings,
     pub manager: RouteSettings,
@@ -84,6 +85,7 @@ impl Default for Quadcopter {
     fn default() -> Self {
         Self {
             height_deviations: 4.0,
+            flight_seconds: 600.0,
             // It hangs where it starts until its stack first drives it: on the ground that changes
             // nothing, and put in the air it stays there until its stack takes its weight.
             body: BodySettings { hangs: true, ..BodySettings::default() },
@@ -216,22 +218,30 @@ impl Quadcopter {
         Ok(settings)
     }
 
-    /// How far the estimate's height may move in a flight from where it was when the flight began,
-    /// in metres: `height_deviations` deviations of it over ten minutes. An estimate's height is
-    /// off by metres where a vehicle starts, as its receiver's altitude is, and the path manager,
-    /// told how high the body starts, takes that out: what is left is how far the estimate moves
-    /// after, by the barometer's walk and the receiver's wander, which the estimator weighs
-    /// (`height_drift` of its settings: 1.77 m in ten minutes at the defaults).
+    /// How far the estimate's height may stray in a flight from what the path manager expects of
+    /// it, in metres: `height_deviations` deviations of it `flight_seconds` on. An estimate's
+    /// height is off by metres where a vehicle starts, as its receiver's altitude is. The path
+    /// manager, told how high the body starts, takes that out, and lets go of it over the
+    /// estimator's memory of it, as it says less of the height as time goes on. What is left is
+    /// how far the height strays from that, by the barometer's walk and the receiver's wander,
+    /// which the estimator weighs (`height_error_after` of its settings: 1.69 m ten minutes on at
+    /// the defaults, and never more than the receiver's own 2.97 m).
     ///
     /// ROScopter's own estimator, put in the group's place, has its height from the barometer
-    /// alone once it has started, which walks 2.33 m in ten minutes: this margin is then three
-    /// deviations and not four.
+    /// alone once it has started, which walks 2.33 m in ten minutes and does not come back: this
+    /// margin is then less than three deviations, and its path manager should keep what it
+    /// learned for good.
     pub fn height_margin(&self) -> Result<f64, String> {
-        let deviations = self.height_deviations;
-        if !(deviations.is_finite() && deviations > 0.0) {
+        let more_than_zero = |name: &str, value: f64| match value > 0.0 {
+            true => Ok(value),
+            false => Err(format!("{name} is {value}: it must be a number more than zero")),
+        };
+        let deviations = more_than_zero("height_deviations", self.height_deviations)?;
+        if !deviations.is_finite() {
             return Err(format!("height_deviations is {deviations}: it must be a number more than zero"));
         }
-        Ok(deviations * self.estimator()?.height_drift(FLIGHT)?)
+        let flight = more_than_zero("flight_seconds", self.flight_seconds)?;
+        Ok(deviations * self.estimator()?.height_error_after(flight)?)
     }
 
     /// How high above the ground the body's centre is where it starts, in metres: where it is put,
@@ -245,10 +255,10 @@ impl Quadcopter {
     }
 
     /// The path manager of a quadcopter flown on its estimate: this one's, told how high the body
-    /// starts ([`Quadcopter::start_height`]), so that it measures heights from there, and with its
-    /// least height, the height it takes off to and how far below the ground it lands to each
-    /// raised by [`Quadcopter::height_margin`]. Its own are for a height known to a tenth of a
-    /// metre.
+    /// starts ([`Quadcopter::start_height`]), so that it measures heights from there, and for how
+    /// long that is worth remembering, the estimator's `height_memory`; and with its least
+    /// height, the height it takes off to and how far below the ground it lands to each raised by
+    /// [`Quadcopter::height_margin`]. Its own are for a height known to a tenth of a metre.
     pub fn manager_on_estimate(&self) -> Result<RouteSettings, String> {
         let margin = self.height_margin()?;
         let RouteSettings { min_height, takeoff_height, landing_depth, .. } = self.manager;
@@ -257,6 +267,8 @@ impl Quadcopter {
             takeoff_height: takeoff_height + margin,
             landing_depth: landing_depth + margin,
             start_height: Some(self.start_height()?),
+            // A barometer that does not walk holds the estimate where it was: nothing to let go of.
+            start_memory: Some(self.estimator()?.height_memory()?).filter(|memory| memory.is_finite()),
             ..self.manager
         })
     }
