@@ -11,8 +11,9 @@ use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 use triq_message_types::{XboxState, buttons};
 
-/// How often controllers are read and published: 200 times a second.
-const PERIOD: Duration = Duration::from_millis(5);
+/// The longest the program waits for a controller to do something before it turns to what
+/// was asked of it, and to what is due again.
+const TURN: Duration = Duration::from_millis(5);
 
 pub struct SdlPads {
     // Dropped in this order: controllers and the event pump before SDL itself.
@@ -37,17 +38,25 @@ impl SdlPads {
     pub fn pump(&mut self) -> bool {
         !self.events.poll_iter().any(|event| matches!(event, Event::Quit { .. }))
     }
+
+    /// Wait until SDL has news, for `longest` at most: a stick, a trigger or a button that
+    /// moved, or a controller that came or went. SDL looks every millisecond while it waits,
+    /// and tells of a controller only when it has changed. False when SDL asks the program to
+    /// quit.
+    pub fn wait(&mut self, longest: Duration) -> bool {
+        let first = self.events.wait_event_timeout(longest);
+        !first.into_iter().chain(self.events.poll_iter()).any(|event| matches!(event, Event::Quit { .. }))
+    }
 }
 
 impl Controllers<'_, SdlPads> {
-    /// Read and publish, 200 times a second, until the program is asked to
-    /// stop. This keeps the thread it is called on, which must be the
+    /// Publish what the controllers do as SDL tells of it, until the program
+    /// is asked to stop: a turn whenever SDL has news, and one every 5 ms
+    /// without. This keeps the thread it is called on, which must be the
     /// program's main thread: the one the controllers were offered on.
     pub fn run(&mut self) -> triq::Result {
-        while self.pads_mut().pump() && !self.runtime().stopping() {
-            let started = Instant::now();
-            self.step()?;
-            std::thread::sleep(PERIOD.saturating_sub(started.elapsed()));
+        while self.pads_mut().wait(TURN) && !self.runtime().stopping() {
+            self.step(Instant::now())?;
         }
         Ok(())
     }
