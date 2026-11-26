@@ -81,6 +81,23 @@ Landing below).
   that height or above flies at once. So does every setting off again, told to fly from a hold, a
   return or a landing, and a new mission heard in flight. No estimate within some distance of the
   ground decides it: from 0.19 m and from 0.21 m up alike, it climbs to 2 m.
+- **Heights from where the vehicle starts.** Every height above is measured from the ground, and
+  an estimate's height is off by metres where a vehicle starts, as its receiver's altitude is:
+  read 11 m high, a vehicle standing on the ground is taken for one in the air, higher than it
+  takes off to, and is sent down to its first waypoint with no takeoff. But an estimate's height
+  moves far less than that in a flight. So the path manager can be told how high the vehicle is
+  when it first hears of it, `start_height`: 0 for one that stands on the ground, or how high its
+  centre rests; 20 for one put 20 m up, which in a simulator is its body's own place. It then
+  takes the first estimate's height to be that, and every estimate's to be off by as much as that
+  one's was: it takes that much from each estimate's height and adds it to all it sends, so that
+  whoever follows it on the same estimate is where the path manager means. The same flight is
+  then flown however far off the estimate's height is where it starts (`tests/start_height.rs`),
+  and what is left is how far the estimate moves after. It learns this once: from the first
+  estimate, from the first of a world that started again, and from the next estimate after it is
+  given a new `start_height`, as a person does who has moved the vehicle and tells it where that
+  is. Not given, as by default, the estimate's height is taken as it is. A path manager made
+  again in flight must be told how high it is, or left untold: told that it stands on the
+  ground, it takes where it is for the ground.
 - **A takeoff from where the vehicle stands is over where the estimate has it, and no lower.** An
   estimate wanders while its vehicle stands, a tenth of a metre in a second by a barometer's walk,
   and a takeoff's leg starts more gently than that: 2 m at 0.5 m/s is 5 cm up after a second, and
@@ -257,6 +274,7 @@ know is an error.
 | `settle_speed` | 0.1, flightstack's | metres per second | more than zero |
 | `settle_seconds` | 1, flightstack's | seconds | 0 or more |
 | `min_height` | 0.5 | metres above the ground | more than zero, and no more than `takeoff_height` |
+| `start_height` | `null`: the estimate's height is taken as it is | metres above the ground the vehicle is when it is first heard of | 0 or more, or `null` |
 
 **`min_height`** is chosen here, as neither reference has one, for clearance: the reference quad's
 centre rests 0.1 m up, so half a metre is 0.4 m clear of resting, four times the tenth of a metre
@@ -383,7 +401,8 @@ and through each rule above; `tests/actions.rs` tells each action from each phas
 `tests/handovers.rs` flies a mission told a new mission and every action, in mid-leg and in
 mid-brake, with every profile, and checks that nothing it sends moves further between two
 estimates a millisecond apart than its limits allow; `tests/ground.rs` takes off and lands a
-vehicle whose estimate of its height is biased or noisy; `tests/takeoff.rs` takes off a vehicle
+vehicle whose estimate of its height is biased or noisy; `tests/start_height.rs` flies the same
+flight on estimates whose heights are metres off, told where the vehicle starts; `tests/takeoff.rs` takes off a vehicle
 whose estimate wanders while it stands; `tests/heights.rs` holds it no lower than
 `min_height`; `tests/settings_in_flight.rs` tells it new
 settings in mid-leg and mid-brake, and a random walk of settings, actions and missions in which

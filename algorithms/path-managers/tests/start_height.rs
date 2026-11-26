@@ -112,15 +112,16 @@ fn told_it_stands_on_the_ground_it_flies_the_same_flight_however_far_off_its_est
 fn told_nothing_an_estimate_that_reads_11_m_high_is_taken_for_a_vehicle_in_the_air() {
     // It takes the estimate's height as it is: 11 m up is above the 2 m it takes off to, so it
     // sets off for its waypoint, 3 m up, with no takeoff, and sends the vehicle, which stands on
-    // the ground, 8 m down. Read 7.5 m low, it climbs 9.5 m to take off, and lands above the ground.
+    // the ground, 8 m down. Read 7.5 m low, it flies its 3 m at 10.5 m, and has landed 7 m above
+    // the ground.
     let (high, on_the_ground) = flown(None, -11.0);
     assert_eq!(phases_of(&high)[0], phases::FLYING);
     assert!(!phases_of(&high).contains(&phases::TAKING_OFF));
     assert_eq!(on_the_ground[2], 0.0);
     let (low, landed) = flown(None, 7.5);
     let highest = low.iter().map(|(trajectory, _)| 7.5 - trajectory.position[2]).fold(0.0, f64::max);
-    assert!((highest - 9.5).abs() < 1e-9, "it climbed to {highest} m");
-    assert!(landed[2] < -6.9, "it landed at {landed:?}");
+    assert!((highest - 10.5).abs() < 1e-9, "it climbed to {highest} m");
+    assert!((landed[2] + 7.0).abs() < 1e-9, "it landed at {landed:?}");
 }
 
 #[test]
