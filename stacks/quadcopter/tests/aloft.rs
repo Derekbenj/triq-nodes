@@ -67,15 +67,15 @@ fn a_kind_made_in_the_air_finds_itself_hanging_there_and_flies_on_its_estimate()
     let hung = test.heard.state["alpha"];
     assert_eq!((hung.position, hung.velocity), ([0.0, 0.0, -20.0], [0.0; 3]));
     assert_eq!(test.heard.wrench.get("alpha"), None);
-    // Its estimate has it where its sensors do: within the margin of its height, and the
-    // receiver's error across.
-    let margin = aloft_margin();
+    // Its estimate has it where its sensors do: within four deviations of its receiver's
+    // altitude, 11.87 m, and the receiver's error across.
     let estimate = test.heard.estimate["alpha"];
-    assert!((estimate.position[2] + 20.0).abs() < margin, "{estimate:?}");
-    // Given a waypoint 5 m north of where its estimate has it, at the height its estimate has it,
-    // it flies there on its estimate and holds; let go, the truth sinks no more than centimetres,
-    // and moves as far as its estimate was told to: 5 m.
-    let there = [estimate.position[0] + 5.0, estimate.position[1], estimate.position[2]];
+    assert!((estimate.position[2] + 20.0).abs() < 4.0 * aloft.gnss.vertical_sigma, "{estimate:?}");
+    // Its path manager is told that its body starts 20 m up, so 20 m up is where it is. Given a
+    // waypoint 5 m north of where its estimate has it, 20 m up, it flies there on its estimate and
+    // holds; let go, the truth sinks no more than centimetres, and moves as far as its estimate
+    // was told to: 5 m.
+    let there = [estimate.position[0] + 5.0, estimate.position[1], -20.0];
     test.mission("alpha", json!([{ "position": there }]))?;
     let mut lowest = f64::INFINITY;
     let held = test.until(FLIGHT_SECONDS, |heard| {
@@ -85,10 +85,6 @@ fn a_kind_made_in_the_air_finds_itself_hanging_there_and_flies_on_its_estimate()
     assert!(held, "{:?}, {:?}", test.heard.estimate.get("alpha"), test.heard.phases.get("alpha"));
     assert!(lowest > 19.0, "let go, it sank to {lowest} m");
     assert!(test.heard.off("alpha", [5.0, 0.0, -20.0]) < 1.5, "{:?}", test.heard.state["alpha"]);
+    assert_eq!(test.heard.phases["alpha"], [(FLYING, 0), (HOLDING, 0)]);
     Ok(())
-}
-
-/// How far a quadcopter's estimate of its height may be off: its margin, 11.87 m.
-fn aloft_margin() -> f64 {
-    Quadcopter::default().height_margin()
 }
