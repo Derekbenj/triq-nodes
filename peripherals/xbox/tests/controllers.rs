@@ -77,8 +77,9 @@ fn runtime(tag: &str) -> triq::Result<Runtime> {
 const TURN: Duration = Duration::from_millis(5);
 
 /// A controller plugged in, with nothing held.
-const REST: XboxState =
-    XboxState { buttons: 0, left_x: 0, left_y: 0, right_x: 0, right_y: 0, left_trigger: 0, right_trigger: 0, connected: true };
+fn rest() -> XboxState {
+    XboxState { connected: true, ..Default::default() }
+}
 
 struct Bench<'r> {
     pads: FakePads,
@@ -166,9 +167,9 @@ fn a_node_publishes_the_controller_it_was_given() -> triq::Result {
     bench.pads.plug(7, "Xbox Wireless Controller");
     bench.controller("pad1", json!({ "device": 7 }))?;
     assert_eq!(bench.devices()?[0]["claimed_by"], "pad1");
-    assert_eq!(bench.heard()?, [REST], "what it is doing when the node is given it");
+    assert_eq!(bench.heard()?, [rest()], "what it is doing when the node is given it");
 
-    let held = XboxState { buttons: buttons::A | buttons::LEFT_BUMPER, left_x: 1200, ..REST };
+    let held = XboxState { buttons: buttons::A | buttons::LEFT_BUMPER, left_x: 1200, ..rest() };
     bench.pads.hold(7, held);
     bench.turn()?;
     assert_eq!(bench.heard()?, [held]);
@@ -179,7 +180,7 @@ fn a_node_publishes_the_controller_it_was_given() -> triq::Result {
     // one does meanwhile; given it, it says at once what it is doing.
     bench.pads.plug(9, "Xbox Elite");
     bench.controller("pad2", json!(null))?;
-    let pulled = XboxState { right_trigger: 32767, ..REST };
+    let pulled = XboxState { right_trigger: 32767, ..rest() };
     bench.pads.hold(9, pulled);
     bench.turn()?;
     assert!(bench.heard()?.is_empty(), "pad1 has nothing new, and pad2 no controller");
@@ -197,19 +198,19 @@ fn a_node_says_what_is_new_and_says_again_what_stays_the_same_twenty_times_a_sec
     bench.pads.plug(7, "Xbox Wireless Controller");
     bench.controller("pad1", json!({ "device": 7 }))?;
     assert_eq!(bench.node("pad1")?.params, json!({ "device": 7, "repeat_hz": 20.0 }));
-    assert_eq!(bench.heard()?, [REST]);
+    assert_eq!(bench.heard()?, [rest()]);
 
     // Nothing new: nothing is said, turn after turn. Whoever hears a controller takes one it has
     // not heard from as let go, the rig after 250 ms, so it is said again twenty times a second:
     // 50 ms after it was last said, ten turns.
     assert_eq!(bench.heard_in(9)?, [0; 9]);
     bench.turn()?;
-    assert_eq!(bench.heard()?, [REST]);
+    assert_eq!(bench.heard()?, [rest()]);
     assert_eq!(bench.heard_in(20)?, [0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]);
 
     // What is new is said in the turn it is seen in, and the 50 ms are counted from then.
     bench.heard_in(4)?;
-    let held = XboxState { left_y: -32768, ..REST };
+    let held = XboxState { left_y: -32768, ..rest() };
     bench.pads.hold(7, held);
     bench.turn()?;
     assert_eq!(bench.heard()?, [held]);
@@ -217,9 +218,9 @@ fn a_node_says_what_is_new_and_says_again_what_stays_the_same_twenty_times_a_sec
 
     // A stick on its way is new in every turn; let go, it is new once more.
     for left_y in [-30000, -20000, -10000, 0] {
-        bench.pads.hold(7, XboxState { left_y, ..REST });
+        bench.pads.hold(7, XboxState { left_y, ..rest() });
         bench.turn()?;
-        assert_eq!(bench.heard()?, [XboxState { left_y, ..REST }]);
+        assert_eq!(bench.heard()?, [XboxState { left_y, ..rest() }]);
     }
     assert_eq!(bench.heard_in(10)?, [0, 0, 0, 0, 0, 0, 0, 0, 0, 1]);
     Ok(())
@@ -238,7 +239,7 @@ fn how_often_a_node_says_again_what_stays_the_same_is_its_setting() -> triq::Res
     // Never: it says only what is new. Nothing for ten seconds, and then a button.
     bench.remote.change_params("pad1", json!({ "repeat_hz": 0 }))?;
     assert_eq!(bench.heard_in(2000)?, [0; 2000]);
-    let pressed = XboxState { buttons: buttons::B, ..REST };
+    let pressed = XboxState { buttons: buttons::B, ..rest() };
     bench.pads.hold(7, pressed);
     bench.turn()?;
     assert_eq!(bench.heard()?, [pressed]);
@@ -247,7 +248,7 @@ fn how_often_a_node_says_again_what_stays_the_same_is_its_setting() -> triq::Res
     // More often than its loop turns: in every turn, as it did before it waited for news.
     bench.remote.change_params("pad1", json!({ "repeat_hz": 1000 }))?;
     assert_eq!(bench.heard_in(5)?, [1; 5]);
-    assert_eq!(bench.node("pad1")?.params, json!({ "device": 7, "repeat_hz": 1000 }), "it kept its controller");
+    assert_eq!(bench.node("pad1")?.params, json!({ "device": 7, "repeat_hz": 1000.0 }), "it kept its controller");
     Ok(())
 }
 
@@ -275,7 +276,7 @@ fn losing_a_controller_sends_one_neutral_state_and_frees_the_node() -> triq::Res
     let mut bench = Bench::new(&rt)?;
     bench.pads.plug(7, "Xbox Wireless Controller");
     bench.controller("pad1", json!({ "device": 7 }))?;
-    bench.pads.hold(7, XboxState { left_y: -32768, ..REST });
+    bench.pads.hold(7, XboxState { left_y: -32768, ..rest() });
     bench.turn()?;
     bench.heard()?;
 
@@ -291,7 +292,7 @@ fn losing_a_controller_sends_one_neutral_state_and_frees_the_node() -> triq::Res
     bench.pads.plug(8, "Xbox Wireless Controller");
     bench.remote.set_params("pad1", json!({ "device": 8 }))?;
     bench.turn()?;
-    assert_eq!(bench.heard()?, [REST]);
+    assert_eq!(bench.heard()?, [rest()]);
 
     // Letting go of it on purpose does the same.
     bench.remote.set_params("pad1", json!({ "device": null }))?;
@@ -312,14 +313,14 @@ fn pausing_silences_a_node_and_removing_it_releases_its_controller() -> triq::Re
     // Paused, it says nothing, new or not, however long.
     bench.remote.pause("pad1")?;
     assert_eq!(bench.node("pad1")?.state, NodeState::Paused);
-    bench.pads.hold(7, XboxState { left_x: 1200, ..REST });
+    bench.pads.hold(7, XboxState { left_x: 1200, ..rest() });
     assert_eq!(bench.heard_in(40)?, [0; 40]);
     // Resumed, it says at once what its controller is doing, new or not: whoever heard nothing
     // meanwhile has let go of it.
-    bench.pads.hold(7, REST);
+    bench.pads.hold(7, rest());
     bench.remote.resume("pad1")?;
     bench.turn()?;
-    assert_eq!(bench.heard()?, [REST]);
+    assert_eq!(bench.heard()?, [rest()]);
 
     bench.remote.remove("pad1")?;
     bench.turn()?;
@@ -359,7 +360,7 @@ fn controllers_are_offered_on_a_runtime_that_offers_other_kinds_as_well() -> tri
     bench.remote.spawn("after", "other", Placement::Dedicated, json!(null))?;
     bench.remote.connect("pad1/state", "other/state")?;
     bench.turn()?;
-    assert_eq!(bench.heard()?, [REST], "what it said when it was made");
+    assert_eq!(bench.heard()?, [rest()], "what it said when it was made");
     let nodes: Vec<String> = rt.inventory().nodes.into_iter().map(|node| node.name).collect();
     assert_eq!(nodes, ["other", "pad1", "probe"]);
     Ok(())
