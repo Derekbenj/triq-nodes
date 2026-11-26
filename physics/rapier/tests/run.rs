@@ -94,3 +94,46 @@ fn run_is_never_ahead_of_the_wall_clock_falls_behind_only_when_it_is_kept_waitin
     assert!(behind <= catch_up + DT + 0.01 + kept_waiting, "{behind} s behind, kept waiting {kept_waiting} s");
     Ok(())
 }
+
+/// Run a world of `speed` for `seconds` of the wall clock, another program doing `meanwhile` to
+/// its runtime `after` seconds in: the world's time at the end, and the wall clock's.
+fn run_at(tag: &str, speed: f64, seconds: f64, after: f64, meanwhile: fn(&triq::Remote) -> triq::Result) -> (f64, f64) {
+    let name = unique(tag);
+    let runtime = Runtime::new(&name).expect("a runtime");
+    let mut physics = offer(&runtime, WorldSettings { speed, ..WorldSettings::default() }).expect("a world");
+    let other = std::thread::spawn(move || -> triq::Result {
+        let remote = triq::Remote::open(&name)?;
+        std::thread::sleep(Duration::from_secs_f64(after));
+        meanwhile(&remote)?;
+        std::thread::sleep(Duration::from_secs_f64(seconds - after));
+        remote.shutdown()
+    });
+    let started = now();
+    physics.run().expect("it runs");
+    let wall = now() - started;
+    other.join().expect("the other program ends").expect("and did what it meant to");
+    (physics.time(), wall)
+}
+
+#[test]
+fn at_four_times_the_wall_clocks_pace_the_world_is_never_ahead_of_four_times_the_wall_clock() {
+    // A second of the wall clock is four of the world's: no more, and no less than half of them
+    // unless the machine kept the world waiting for half the second.
+    let (world, wall) = run_at("fast", 4.0, 1.0, 0.5, |_| Ok(()));
+    assert!(world <= 4.0 * wall + DT, "the world is at {world} s after {wall} s");
+    assert!(world >= 2.0, "the world is at {world} s after {wall} s");
+}
+
+#[test]
+fn a_change_made_on_its_runtime_has_a_fast_world_at_the_wall_clocks_pace_for_a_while() {
+    // At eight times the wall clock's pace for a second and a half, 12 s of the world's time. A
+    // body made by another program half a second in has its attention from then: 4 s of the
+    // world's time before, and a second at the wall clock's pace after, 5 s, and what it went on
+    // at eight times the pace before it looked, a tenth of a second at the most.
+    let spawn = |remote: &triq::Remote| remote.spawn("single_integrator", "ball", Placement::Dedicated, json!({}));
+    let (world, wall) = run_at("attend", 8.0, 1.5, 0.5, spawn);
+    assert!(world < 7.0 && world > 2.5, "the world is at {world} s after {wall} s");
+    // Left alone it keeps its pace.
+    let (alone, wall) = run_at("alone", 8.0, 1.5, 0.5, |_| Ok(()));
+    assert!(alone > 8.0, "the world is at {alone} s after {wall} s");
+}

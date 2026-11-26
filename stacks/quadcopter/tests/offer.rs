@@ -247,7 +247,7 @@ fn each_node_of_a_quadcopter_on_its_estimate_has_the_settings_its_group_gives_it
 #[test]
 fn in_a_world_of_another_rate_a_quadcopters_imu_reads_at_the_worlds() -> triq::Result {
     let runtime = runtime(&unique("rate"))?;
-    let _world = offer(&runtime, WorldSettings { rate_hz: 250.0 })?;
+    let _world = offer(&runtime, WorldSettings { rate_hz: 250.0, ..WorldSettings::default() })?;
     runtime.spawn_kind(ON_ESTIMATE, "alpha", Placement::Dedicated, json!(null))?;
     let imu = node(&runtime, "alpha.imu").map(|info| info.params);
     assert_eq!(imu, Some(serde_json::to_value(ImuSettings { hz: 250.0, ..ImuSettings::default() })?));

@@ -25,7 +25,9 @@ alpha.planner ─mission─▶ alpha.manager ─trajectory─▶ alpha.follower 
 ```
 
 ```sh
-cargo run --release -p triq-stack-quadcopter [runtime name]     # runtime "quadcopter" by default
+cargo run --release -p triq-stack-quadcopter [runtime name]     # runtime "quadcopter" by default, at the wall clock's pace
+cargo run --release -p triq-stack-quadcopter -- --speed 5        # at five times the wall clock's pace
+cargo run --release -p triq-stack-quadcopter -- --lock-step      # as fast as every quadcopter answers
 cargo test -p triq-stack-quadcopter
 cargo run --release -p triq-stack-quadcopter --example cost      # what quadcopters cost, below
 cargo run -p triq-stack-quadcopter --example watch               # a line of text a second for each quadcopter, below
@@ -39,6 +41,9 @@ let runtime = triq_stack_quadcopter::runtime("quadcopter")?;
 let mut world = triq_stack_quadcopter::offer(&runtime, Default::default())?;
 world.run() // or world.step() from a loop of the program's own
 ```
+
+`triq_stack_quadcopter::run(&runtime, &mut world, in_step)` is the program's own loop: `run()`, or
+in step with its quadcopters (below, "Faster than the wall clock").
 
 ## From nothing to two quadcopters
 
@@ -197,6 +202,46 @@ made: `node name "a_name_far_too_long_to_use.planner" must be 1 to 32 letters, d
 '.'`. A dot is a name like any other: `d.e` is the nodes `d.e.body` and so on, in the group `d.e`.
 triq removes a node at a time, so a quadcopter is removed by removing its five, or its ten, as the
 line above does.
+
+## Faster than the wall clock
+
+Nothing in a quadcopter measures time by the wall clock: every message carries the world's time,
+and every node takes its step from that. So the world may go faster, in two ways, and its
+quadcopters fly as they do at the wall clock's pace.
+
+**`--speed <times>`** steps the world at so many times the wall clock's pace (`WorldSettings`'
+`speed`). Each stack then has a step's time over the speed to answer a step in, 0.5 ms at five
+times the pace, and nothing waits for it: asked for more than the machine does, the stacks fall
+behind the world and fly on what they heard last. Tried by hand at five times the pace, on a
+debug build: a quadcopter took off, flew and landed as at the wall clock's pace, ten seconds of
+the world's time to two of the wall clock's.
+
+**`--lock-step`** steps the world in step with its quadcopters: it takes each step when every
+node that answers has answered the last (`Answers`, `src/answers.rs`). Those are each manager's
+trajectory, each follower's command, each cascade's wrench and each estimator's status, all of
+the step's time; which nodes there are is read from the runtime's inventory, by kind, when the
+program starts and whenever the runtime changes, so that a quadcopter made later is waited for
+too (tried by hand), as is any node of those kinds, whatever it is called. Each is waited for as often as it has shown it
+answers: an estimator whose IMU reads at half the world's rate is due every other step. So the
+world goes as fast as the slowest of them, and none falls behind: flown so, one quadcopter on its
+estimate goes at 20 times the wall clock's pace on a debug build and 61 times on a release build,
+loses no reading, and its estimator says nothing (`tests/in_step.rs`). A node that has not
+answered for two seconds of the wall clock has gone quiet, as a cascade does when its quadcopter
+has landed: the world waits those two seconds once, and then goes on without it until it has
+answered twice again. With no one answering, as with nothing but quadcopters on the truth that
+stand, there is nothing to be in step with, and the world keeps the wall clock's pace. Tried by
+hand: a quadcopter given its mission flew 190 s of the world's time in the fourteen seconds
+before it was told to land, landed, and stopped its rotors.
+
+**A change has the world's attention.** Faster than the wall clock either way, the world keeps
+the wall clock's pace for five seconds after anything is changed on its runtime, a node made, a
+connection, a setting, a mission given, or a node saying that something new is wrong, and then
+goes on as fast as before (`triq-physics-rapier`'s README, "Time"). What a person types is done
+and seen at a person's pace: by hand, the watcher's lines went a second of the world's time for
+each second of the wall clock for five seconds after each command, and twenty after. It looks ten
+times a second. What stays in the wall clock's time whatever the world does: a controller in a
+person's hands, which is best flown at the wall clock's pace, and the planner, which sends its
+mission once a second of the wall clock, so that a mission given is heard within a second of it.
 
 ## The kind `quadcopter_truth` and what it gives each node
 
@@ -913,13 +958,15 @@ takes off for some 50 s; five minutes of the wall clock for any flight.
 
 | File | What it is |
 | --- | --- |
-| `src/lib.rs` | `offer()`, `runtime()`, `QUADCOPTER_TRUTH`, `QUADCOPTER`, `POOL`, `THREADS` |
+| `src/lib.rs` | `offer()`, `runtime()`, `run()`, `QUADCOPTER_TRUTH`, `QUADCOPTER`, `POOL`, `THREADS` |
+| `src/answers.rs` | `Answers`: the nodes that answer the world's steps, heard over triq; `Awaited`: who is waited for, with no runtime |
 | `src/quadcopter.rs` | `Quadcopter`, the settings the group gives each node, and its wiring: `on_truth()` and `on_estimate()`, by way of `flown()`; what must agree, `estimator()`, `height_margin()` and `manager_on_estimate()`; `longest_name()` of a kind |
 | `src/bin/triq-stack-quadcopter.rs` | the program |
 | `examples/cost.rs` | what quadcopters cost, above |
 | `examples/estimator.rs` | the estimator's own time for one IMU reading |
 | `tests/flights.rs` | the flights as plain structs, on the truth and on its estimate; `tests/support/plain.rs` is the loop |
 | `tests/settings.rs` | the estimator's settings from its sensors', and the margin and the heights |
+| `tests/awaited.rs`, `tests/in_step.rs` | who a world in step waits for, with no runtime; and a quadcopter flown in step over triq |
 | `tests/offer.rs`, `tests/quadcopters.rs` | the kinds over triq; `tests/support/bench.rs` is the test's node and its waits |
 
 ## Left out

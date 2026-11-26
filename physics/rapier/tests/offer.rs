@@ -52,17 +52,34 @@ fn a_world_offers_a_kind_for_each_model_beside_other_kinds_and_has_a_node_of_its
 fn a_world_steps_from_once_to_ten_thousand_times_a_second_and_no_other_rate_is_taken() -> triq::Result {
     let runtime = Runtime::new(&unique("rate"))?;
     for rate_hz in [0.0, -400.0, f64::NAN, f64::INFINITY, 1e-20, 0.5, 10_001.0, 1e10] {
-        let refused = offer(&runtime, WorldSettings { rate_hz });
+        let refused = offer(&runtime, WorldSettings { rate_hz, ..WorldSettings::default() });
         assert!(matches!(refused, Err(Error::Mismatch(ref why)) if why.contains("rate_hz")), "{rate_hz}");
     }
     for rate_hz in [1.0, 10_000.0] {
-        let mut physics = offer(&runtime, WorldSettings { rate_hz })?;
+        let mut physics = offer(&runtime, WorldSettings { rate_hz, ..WorldSettings::default() })?;
         physics.step()?;
         assert_eq!(physics.time(), 1.0 / rate_hz);
     }
     let settings: WorldSettings = serde_json::from_value(json!({}))?;
     assert_eq!(settings.rate_hz, 400.0);
     assert!(serde_json::from_value::<WorldSettings>(json!({ "rate": 100.0 })).is_err());
+    Ok(())
+}
+
+#[test]
+fn a_world_goes_at_the_wall_clocks_pace_by_default_and_up_to_a_thousand_times_it() -> triq::Result {
+    let runtime = Runtime::new(&unique("speed"))?;
+    let settings: WorldSettings = serde_json::from_value(json!({}))?;
+    assert_eq!(settings.speed, 1.0);
+    let faster: WorldSettings = serde_json::from_value(json!({ "speed": 5 }))?;
+    assert_eq!((faster.speed, faster.rate_hz), (5.0, 400.0));
+    for speed in [0.0, -1.0, f64::NAN, f64::INFINITY, 1000.1] {
+        let refused = offer(&runtime, WorldSettings { speed, ..WorldSettings::default() });
+        assert!(matches!(refused, Err(Error::Mismatch(ref why)) if why.contains("speed")), "{speed}");
+    }
+    for speed in [0.01, 1000.0] {
+        offer(&runtime, WorldSettings { speed, ..WorldSettings::default() })?;
+    }
     Ok(())
 }
 

@@ -9,7 +9,8 @@ step, for whatever draws them.
 let runtime = Runtime::new("physics")?;
 let mut physics = triq_physics_rapier::offer(&runtime, WorldSettings::default())?;
 // the program may offer other crates' kinds on the same runtime, and groups of them
-physics.run()?; // steps on the wall clock until the runtime is asked to stop
+physics.run()?; // steps on the wall clock, at its speed, until the runtime is asked to stop
+// or physics.run_in_step(answered)?: as fast as whatever drives its bodies answers
 // or, in a test or a program with a loop of its own: physics.step()? as often as it likes
 ```
 
@@ -128,20 +129,45 @@ every step it raced to catch up. When it steps next is `next_step()`, a plain fu
 with no clock (`tests/pacing.rs`); `tests/run.rs` asks of `run()` only what holds however busy the
 machine is. `step()` is the same step with no clock at all.
 
+There are three ways to keep time, and the world's own time is the same in each:
+
+- **The wall clock's pace**, by default: `run()` with a `speed` of 1.
+- **So many times the wall clock's pace**: `run()` with `WorldSettings`' `speed`, more than 0 to
+  1,000, which the program takes as `--speed`. A step then takes its time over the speed, and
+  whatever drives the bodies has that long to answer it: 0.5 ms at five times the pace at
+  400 Hz. Nothing waits for an answer that comes later: the body acts on what it heard last.
+- **In step**: `run_in_step(answered)` takes each step when the last has been answered. After a
+  step it asks `answered`, with the step's time and how long it has waited, a few times at once
+  and then every 20 µs, and is told to wait, to go, or that no one answers. So it goes as fast as
+  it is answered, however fast or slow, and nothing that answers falls behind it. Who answers is
+  the program's to say: this crate does not know what flies its bodies
+  (`triq-stack-quadcopter`'s `Answers` does for its quadcopters). Told that no one answers, there
+  is nothing to be in step with, and it keeps the wall clock's pace.
+
+**A change has the world's attention.** A world faster than the wall clock, by its speed or in
+step, keeps the wall clock's pace for five seconds (`ATTENTION`) after something was changed on
+its runtime: a node made or removed, a connection, settings, or a node saying that something new
+is wrong, which is whatever moves the runtime's revision. What a person does with a tool is then
+done, and seen, at a person's pace, and the world goes on faster by itself after. It looks ten
+times a second, so it may go on at its own pace for a tenth of a second of the wall clock after
+the change. What is in the wall clock's time otherwise stays so: a controller in a person's
+hands, and whatever a node does on a timer of triq's.
+
 ## Files
 
 | File | What it is |
 | --- | --- |
 | `src/lib.rs` | `offer()`, `WorldSettings`, the kinds' names, and `Settings`: a body's settings |
 | `src/world.rs` | `World`: rapier, and nothing else. Bodies made from a blueprint, pushed by an actuation, read back as a motion. No triq and no model. |
-| `src/physics.rs` | `Physics`: the world and its bodies as nodes. `step()` and `run()` |
+| `src/physics.rs` | `Physics`: the world and its bodies as nodes. `step()`, `run()` and `run_in_step()`, and the attention a change gets |
 | `src/kinds.rs` | `Kind`, what a kind of body is, and `BodiesOf` a kind, its nodes: what is asked of them, how they are driven, and what they send; the step goes through every kind's as `Bodies` |
 | `src/kinds/<kind>.rs` | each kind: its ports, its model, and how what it hears becomes what its model is told; and how it starts, how large it is drawn and what its model keeps when its settings change, where it is not as every kind is |
 | `src/held.rs` | what an input last heard, and at which step |
 | `src/bin/triq-physics-rapier.rs` | a program that hosts a world |
 | `tests/world.rs` | the world alone, flown with the models: no triq |
 | `tests/flight.rs` | a fixed wing flown in the world alone, from its trim: no triq |
-| `tests/pacing.rs` | when `run()` steps next, with no clock |
+| `tests/pacing.rs` | when `run()` steps next, how long a step takes at a speed, and how long a change has its attention, with no clock |
+| `tests/in_step.rs` | `run_in_step()`: it waits to be answered, goes as fast as it is, and keeps the wall clock's pace for a change or for no one |
 | `tests/{offer,inputs,settings,pause,groups,run,fixed_wing}.rs` | the nodes over triq, a file for each subject; `tests/support/bench.rs` is the node they drive them with |
 
 ## The world
