@@ -28,7 +28,7 @@ triq spawn quadcopter chase eye                                     # behind and
 triq connect quadcopter/alpha.body/state quadcopter/eye/motion      # follow alpha's body: or .estimator/estimate
 triq spawn bevy camera view --params '{"mount": 0}'                 # a camera of the Bevy simulator
 triq connect quadcopter/eye/mounts bevy/view/mounts                 # rides the chase's one mount
-triq connect controller/pad/state quadcopter/eye/controller         # and a controller takes it round, if wanted
+triq connect xbox/pad1/state quadcopter/eye/controller              # and a controller takes it round, if wanted
 triq change quadcopter/eye '{"distance": 8, "follows_heading": false}'   # one setting or two, as it flies
 ```
 

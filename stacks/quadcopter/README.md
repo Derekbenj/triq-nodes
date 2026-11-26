@@ -136,7 +136,8 @@ triq spawn bevy-views frame_view picture
 triq connect bevy/view/image bevy-views/picture/image               # and its pictures are shown
 
 triq change quadcopter/eye '{"follows_heading": false, "distance": 8}'   # on one side of it, further off
-triq connect controller/pad/state quadcopter/eye/controller         # a controller's right stick takes it round
+triq spawn xbox xbox pad1 --params '{"device": 0}'                 # a controller, of the id `triq list` shows for it
+triq connect xbox/pad1/state quadcopter/eye/controller              # its right stick takes the camera round
 
 triq spawn quadcopter shown ghost --params '{"name": "alpha by its estimate", "shape": "ball", "size": 0.5}'
 triq connect quadcopter/alpha.estimator/estimate quadcopter/ghost/motion
