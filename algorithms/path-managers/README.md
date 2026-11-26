@@ -98,6 +98,17 @@ Landing below).
   is. Not given, as by default, the estimate's height is taken as it is. A path manager made
   again in flight must be told how high it is, or left untold: told that it stands on the
   ground, it takes where it is for the ground.
+- **What it learned there, it lets go of.** What an estimate's height is off by wanders: a
+  receiver's slow error comes back to nothing over a quarter of an hour, so what it was where the
+  vehicle started says less of it as the flight goes on, and held to for good it is itself an
+  error, as large in the end as the one it took out. Given a `start_memory`, in seconds, the path
+  manager takes an estimate's height t seconds after it learned it to be off by e^(−t/memory) of
+  what it was off by then. How long that should be is whoever estimates the height's to say
+  (`triq-algorithm-estimators`' `height_memory`). Only places are moved by it: what it sends
+  stays at rest where the route is at rest, and comes down by millimetres a second at the most
+  as it lets go. An estimate whose height is off by something that does not wander, as with a
+  world's origin given wrong, is taken to be off by less and less. Not given, what was learned
+  is kept for good.
 - **A takeoff from where the vehicle stands is over where the estimate has it, and no lower.** An
   estimate wanders while its vehicle stands, a tenth of a metre in a second by a barometer's walk,
   and a takeoff's leg starts more gently than that: 2 m at 0.5 m/s is 5 cm up after a second, and
@@ -275,6 +286,7 @@ know is an error.
 | `settle_seconds` | 1, flightstack's | seconds | 0 or more |
 | `min_height` | 0.5 | metres above the ground | more than zero, and no more than `takeoff_height` |
 | `start_height` | `null`: the estimate's height is taken as it is | metres above the ground the vehicle is when it is first heard of | 0 or more, or `null` |
+| `start_memory` | `null`: what was learned there is kept for good | seconds over which it is let go of | more than zero, or `null` |
 
 **`min_height`** is chosen here, as neither reference has one, for clearance: the reference quad's
 centre rests 0.1 m up, so half a metre is 0.4 m clear of resting, four times the tenth of a metre

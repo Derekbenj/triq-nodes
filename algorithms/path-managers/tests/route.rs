@@ -734,6 +734,7 @@ fn its_settings_read_as_json_with_any_of_them_and_refuse_what_they_do_not_know()
             settle_seconds: 1.0,
             min_height: 0.5,
             start_height: None,
+            start_memory: None,
         }
     );
     assert_eq!(read("{}").unwrap(), defaults);

@@ -310,6 +310,43 @@ fn on_this_workspaces_sensors_down_is_as_sure_as_it_reports_for_ten_minutes() {
     }
 }
 
+/// How far the height is from the truth when 256 estimators find themselves, hovering on this
+/// workspace's sensors, and a minute, ten and thirty after.
+const AFTER: [f64; 3] = [60.0, 600.0, 1800.0];
+
+fn height_errors() -> &'static Vec<(f64, [f64; 3])> {
+    static FLOWN: OnceLock<Vec<(f64, [f64; 3])>> = OnceLock::new();
+    FLOWN.get_or_init(|| {
+        std::thread::scope(|scope| {
+            let threads: Vec<_> = (0..256)
+                .map(|seed| {
+                    scope.spawn(move || {
+                        let sensors = Sensors::noisy(Origin::default(), this_workspaces_sensors(), seed + 1);
+                        let mut run = both(RoscopterSettings::default(), sensors, Flight::still(standing()), 200);
+                        run.find(2.0);
+                        let (first, mut now) = (down_error(&run), 0.0);
+                        let after = AFTER.map(|time| {
+                            // Ten seconds at a time: a flight keeps every answer it is given.
+                            while now < time {
+                                run.fly(10.0);
+                                now += 10.0;
+                            }
+                            down_error(&run)
+                        });
+                        (first, after)
+                    })
+                })
+                .collect();
+            threads.into_iter().map(|thread| thread.join().unwrap()).collect()
+        })
+    })
+}
+
+/// The root of the mean square over the 256, of what `of` makes of each.
+fn over_the_runs(of: impl Fn(&(f64, [f64; 3])) -> f64) -> f64 {
+    (height_errors().iter().map(|run| of(run).powi(2)).sum::<f64>() / 256.0).sqrt()
+}
+
 #[test]
 fn its_height_moves_from_where_it_found_itself_no_further_than_its_two_sensors_weighed_together_would() {
     // From where the estimator found itself its height is off by a constant, the receiver's slow
@@ -320,37 +357,11 @@ fn its_height_moves_from_where_it_found_itself_no_further_than_its_two_sensors_w
     // 0.59 m after a minute, 1.77 m after ten and 2.76 m after thirty. Over 256 runs, hovering on
     // this workspace's sensors, it moves no further than that, and no less than two thirds of it:
     // 0.52, 1.34 and 1.96 m.
-    let times = [60.0, 600.0, 1800.0];
-    let each: Vec<Vec<f64>> = std::thread::scope(|scope| {
-        let threads: Vec<_> = (0..256)
-            .map(|seed| {
-                scope.spawn(move || {
-                    let sensors = Sensors::noisy(Origin::default(), this_workspaces_sensors(), seed + 1);
-                    let mut run = both(RoscopterSettings::default(), sensors, Flight::still(standing()), 200);
-                    run.find(2.0);
-                    let first = down_error(&run);
-                    let mut now = 0.0;
-                    times
-                        .iter()
-                        .map(|time| {
-                            // Ten seconds at a time: a flight keeps every answer it is given.
-                            while now < *time {
-                                run.fly(10.0);
-                                now += 10.0;
-                            }
-                            (down_error(&run) - first).powi(2)
-                        })
-                        .collect()
-                })
-            })
-            .collect();
-        threads.into_iter().map(|thread| thread.join().unwrap()).collect()
-    });
     let settings = RoscopterSettings::default();
-    for (at, (time, expected)) in times.into_iter().zip([0.587, 1.772, 2.755]).enumerate() {
+    for (at, (time, expected)) in AFTER.into_iter().zip([0.587, 1.772, 2.755]).enumerate() {
         let together = settings.height_drift(time).unwrap();
         assert!((together - expected).abs() < 2e-3, "after {time} s: {together} m");
-        let moved = (each.iter().map(|run| run[at]).sum::<f64>() / 256.0).sqrt();
+        let moved = over_the_runs(|(first, after)| after[at] - first);
         assert!(moved < together && moved > together * 2.0 / 3.0, "after {time} s it moved {moved} m, not {together}");
     }
     // With no walk of the barometer's bias the height does not move; nor with a receiver that has
@@ -359,4 +370,64 @@ fn its_height_moves_from_where_it_found_itself_no_further_than_its_two_sensors_w
     assert_eq!(still.height_drift(600.0).unwrap(), 0.0);
     let exact = RoscopterSettings { gnss_vertical_sigma: 0.0, ..RoscopterSettings::default() };
     assert_eq!(exact.height_drift(600.0).unwrap(), 0.0);
+}
+
+#[test]
+fn what_its_height_was_off_by_says_less_of_it_as_time_goes_on_and_how_long_that_takes_is_its_memory() {
+    // What the height was off by where the estimator found itself is still in it later, less and
+    // less: the receiver's slow error comes back to nothing over its 1100 s, and the barometer,
+    // which does not know of that, holds the estimate to where it was for as long as its own bias
+    // has not walked as far. Early on, a share 1 − t/memory of it is left, with
+    // memory = τ + 2σ²/q², the receiver's time and its variance over half the barometer's walk
+    // a second: 1100 + 2·2.9666²/0.0953² = 3038 s. Over 256 runs e^(−t/3038) of it is in the
+    // height a minute, ten and thirty on, 0.98, 0.82 and 0.55, to within 0.04.
+    let settings = RoscopterSettings::default();
+    let memory = settings.height_memory().unwrap();
+    assert!((memory - 3038.0).abs() < 1.0, "{memory} s");
+    let start = over_the_runs(|(first, _)| *first).powi(2);
+    for (at, time) in AFTER.into_iter().enumerate() {
+        let both = height_errors().iter().map(|(first, after)| first * after[at]).sum::<f64>() / 256.0;
+        let (kept, expected) = (both / start, (-time / memory).exp());
+        assert!((kept - expected).abs() < 0.04, "after {time} s {kept} of it is left, not {expected}");
+    }
+    // A barometer whose bias does not walk holds the estimate where it was for good.
+    let still = RoscopterSettings { barometer_bias_walk: 0.0, ..RoscopterSettings::default() };
+    assert_eq!(still.height_memory().unwrap(), f64::INFINITY);
+}
+
+#[test]
+fn its_height_is_never_further_from_what_is_expected_of_it_than_the_receivers_altitude_is_off() {
+    // Whoever learned what the height was off by at one time, and lets go of that over its
+    // memory, expects the height e^(−t/memory) of that off, t seconds on. How far it then is
+    // from that, `height_error_after` works out, from the two sensors weighed as they are for how
+    // far it has moved: 0.58 m after a minute, 1.69 m after ten and 2.44 m after thirty, and
+    // never more than the receiver's altitude is itself off, 2.9666 m, however long. Flown, it is
+    // no further than that, and no less than half of it: 0.51, 1.20 and 1.51 m. Held to for good,
+    // what was learned would leave the height 4.2 m off in the end, as far as the receiver's error
+    // at two times differ.
+    let settings = RoscopterSettings::default();
+    let memory = settings.height_memory().unwrap();
+    for (at, (time, expected)) in AFTER.into_iter().zip([0.584, 1.691, 2.441]).enumerate() {
+        let allowed = settings.height_error_after(time).unwrap();
+        assert!((allowed - expected).abs() < 2e-3, "after {time} s: {allowed} m");
+        let left = over_the_runs(|(first, after)| after[at] - (-time / memory).exp() * first);
+        assert!(left < allowed && left > allowed / 2.0, "after {time} s it is {left} m off, not {allowed}");
+        assert!(allowed <= settings.height_drift(time).unwrap(), "after {time} s");
+    }
+    assert_eq!(settings.height_error_after(0.0).unwrap(), 0.0);
+    assert_eq!(settings.height_error_after(f64::INFINITY).unwrap(), 2.9666);
+    let mut last = 0.0;
+    for hours in 0..=48 {
+        let allowed = settings.height_error_after(1800.0 * f64::from(hours)).unwrap();
+        assert!(allowed >= last && allowed <= 2.9666, "after {hours} half hours: {allowed} m");
+        last = allowed;
+    }
+    assert!(last > 2.96, "after a day: {last} m");
+    assert!((settings.height_drift(1e9).unwrap() - 2.9666 * 2f64.sqrt()).abs() < 1e-3);
+    // With no walk of the barometer's bias, or a receiver with no slow error, the height is where
+    // it is expected.
+    let still = RoscopterSettings { barometer_bias_walk: 0.0, ..RoscopterSettings::default() };
+    assert_eq!(still.height_error_after(600.0).unwrap(), 0.0);
+    let exact = RoscopterSettings { gnss_vertical_sigma: 0.0, ..RoscopterSettings::default() };
+    assert_eq!(exact.height_error_after(600.0).unwrap(), 0.0);
 }

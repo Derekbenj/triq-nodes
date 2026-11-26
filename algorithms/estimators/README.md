@@ -607,6 +607,37 @@ How far that error moved from where it was ten seconds in, which is what a heigh
 where a vehicle stood would be off by: 0.87, 1.24, 2.09 and 2.48 m at those times, where
 ROScopter's own moved 1.11, 2.42, 4.87 and 5.35 m.
 
+**How long it remembers what it was off by.** Whoever measures heights from where a vehicle
+stood takes what the height was off by there for what it is off by later. That is less and less
+so: the receiver's slow error comes back to nothing over its 1100 s. But the barometer does not
+know of that, and holds the estimate to where it was for as long as its own bias has not walked
+as far: of a change the receiver sees, the filter takes the share λ = q²/(q² + 2σ²/τ), with q
+the barometer's walk, 0.0953 m/√s, and σ·√(2/τ) the receiver's. So the estimate lets go of what
+it was off by at λ/τ a second, and its memory is τ/λ = τ + 2σ²/q² = 3038 s (`height_memory` of
+its settings): t seconds on, e^(−t/3038) of what the height was off by is still in it. Over 256
+runs, hovering, the share left was 0.97, 0.80 and 0.59 after one, ten and thirty minutes, where
+that says 0.98, 0.82 and 0.55.
+
+How far the height then is from what such a memory expects of it, `height_error_after` works
+out, with the two sensors weighed as they are for how far the height has moved, and it is never
+more than the receiver's own 2.97 m, however long. Held to for good, what was learned leaves
+the height as far off in the end as the receiver's error at two times differ, 4.2 m; and let go
+of over the receiver's own 1100 s, which is too soon, no nearer than held for good for the
+first half hour.
+
+| After | Held for good: worked out, flown | Let go of over 3038 s: worked out, flown | Let go of over 1100 s, flown |
+| --- | --- | --- | --- |
+| 1 min | 0.59 m, 0.52 | 0.58 m, 0.51 | 0.51 |
+| 10 min | 1.77 m, 1.34 | 1.69 m, 1.20 | 1.37 |
+| 30 min | 2.76 m, 1.96 | 2.44 m, 1.51 | 1.92 |
+| 1 hour | 3.34 m, 2.30 | 2.77 m, 1.51 | 1.87 |
+| 2 hours | 3.72 m, 2.61 | 2.92 m, 1.44 | 1.57 |
+| however long | 4.20 m | 2.97 m | |
+
+Flown it is nearer than worked out, more so the longer the flight: the filter knows besides that
+the receiver's error is about nothing, and its height against the truth, 3.03 m off where it
+starts, is 2.70 m off after ten minutes and 1.57 m after two hours.
+
 Those 32 runs' draws of the GPS's vertical error are large, 3.66 m where 256 runs' are 3.03 m: over
 the 256, down's error squared over its reported variance is 1.05 at 10 s and 1.04 two minutes on,
 and ROScopter's own 1.05 and 1.09. Neither kind refused one fix or one pressure in the hour. With
@@ -748,7 +779,7 @@ src/lockout.rs           the lock-out, and the way back from it
 src/waiting.rs           what it waits for, said: readings that come late, and sensors that have not come
 src/report.rs            the estimate as a Motion, the status, and the covariance against the truth
 src/starting.rs          what a start gathers, and the filter and barometer's anchor it starts from
-src/settings.rs          the settings every estimator of this filter shares, checked
+src/settings.rs          the settings every estimator of this filter shares, checked; how far its height moves, and how long it remembers
 src/roscopter.rs         Roscopter: time and order, for either kind
 src/roscopter/node.rs    the two nodes: ports, and reading the inputs in order
 src/bin/                 the program that offers the kinds
