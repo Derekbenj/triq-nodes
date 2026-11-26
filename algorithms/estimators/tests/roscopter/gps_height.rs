@@ -309,3 +309,51 @@ fn on_this_workspaces_sensors_down_is_as_sure_as_it_reports_for_ten_minutes() {
         }
     }
 }
+
+#[test]
+fn its_height_moves_from_where_it_found_itself_no_further_than_its_two_sensors_weighed_together_would() {
+    // From where the estimator found itself its height is off by a constant, the receiver's slow
+    // error then, and by how far it has moved since. The barometer alone would have moved it as
+    // its bias walks, 0.0953 m/√s; the receiver's altitude alone, as far as a Gauss–Markov error
+    // moves in that time, 2.9666·√(2·(1 − e^(−t/1100))) m. Two accounts of one change, each as sure
+    // as that, weighed together are as sure as 1/√(1/a² + 1/b²), which `height_drift` works out:
+    // 0.59 m after a minute, 1.77 m after ten and 2.76 m after thirty. Over 256 runs, hovering on
+    // this workspace's sensors, it moves no further than that, and no less than two thirds of it:
+    // 0.52, 1.34 and 1.96 m.
+    let times = [60.0, 600.0, 1800.0];
+    let each: Vec<Vec<f64>> = std::thread::scope(|scope| {
+        let threads: Vec<_> = (0..256)
+            .map(|seed| {
+                scope.spawn(move || {
+                    let sensors = Sensors::noisy(Origin::default(), this_workspaces_sensors(), seed + 1);
+                    let mut run = both(RoscopterSettings::default(), sensors, Flight::still(standing()), 200);
+                    run.find(2.0);
+                    let first = down_error(&run);
+                    let mut now = 0.0;
+                    times
+                        .iter()
+                        .map(|time| {
+                            run.fly(time - now);
+                            now = *time;
+                            (down_error(&run) - first).powi(2)
+                        })
+                        .collect()
+                })
+            })
+            .collect();
+        threads.into_iter().map(|thread| thread.join().unwrap()).collect()
+    });
+    let settings = RoscopterSettings::default();
+    for (at, (time, expected)) in times.into_iter().zip([0.587, 1.772, 2.755]).enumerate() {
+        let together = settings.height_drift(time).unwrap();
+        assert!((together - expected).abs() < 2e-3, "after {time} s: {together} m");
+        let moved = (each.iter().map(|run| run[at]).sum::<f64>() / 256.0).sqrt();
+        assert!(moved < together && moved > together * 2.0 / 3.0, "after {time} s it moved {moved} m, not {together}");
+    }
+    // With no walk of the barometer's bias the height does not move; nor with a receiver that has
+    // no slow error.
+    let still = RoscopterSettings { barometer_bias_walk: 0.0, ..RoscopterSettings::default() };
+    assert_eq!(still.height_drift(600.0).unwrap(), 0.0);
+    let exact = RoscopterSettings { gnss_vertical_sigma: 0.0, ..RoscopterSettings::default() };
+    assert_eq!(exact.height_drift(600.0).unwrap(), 0.0);
+}
