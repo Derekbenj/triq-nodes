@@ -515,10 +515,11 @@ fn the_square_flown_at_100_hz_with_each_node_or_the_estimate_a_step_late_keeps_i
 // with the settings the group gives it (`plain::fly_on_estimate`). The manager is told that its
 // body starts where it rests on the ground, and measures every height from there: what its
 // estimate's height is off by where it starts, metres, as its receiver's altitude is, is taken
-// out. Its heights are its own raised by the margin M, four deviations of how far the estimate's
-// height moves from there in a flight of ten minutes, 4 × 1.772 = 7.09 m at the defaults
-// (`Quadcopter::height_margin`): it takes off to 9.09 m, holds and flies no lower than 7.59 m,
-// and lands to 7.59 m below the ground.
+// out, and let go of over the estimator's memory of it, 3038 s. Its heights are its own raised
+// by the margin M, four deviations of how far the estimate's height strays from what is so
+// expected of it in a flight of ten minutes, 4 × 1.691 = 6.76 m at the defaults
+// (`Quadcopter::height_margin`): it takes off to 8.76 m, holds and flies no lower than 7.26 m,
+// and lands to 7.26 m below the ground.
 //
 // The estimate's north and east are the receiver's account of where the vehicle is, and wander
 // as the receiver's slow error does, of deviation σ = 1.5575 m and time constant τ = 1100 s, at
@@ -564,9 +565,9 @@ const STAYED: f64 = 0.4;
 /// its altitude's, √(2·(3 × 1.5575)² + (4 × 2.9666)²) = 13.59 m.
 const SENSED: f64 = 14.2;
 
-/// How far the estimate's height may have moved, against the truth, from where it was when the
-/// manager learned where its body stood, by the end of a stay: three deviations of how far it
-/// moves in the three minutes the longest of these flights is in the air, 3 × 1.0 m.
+/// How far the estimate's height may be, against the truth, from what the manager takes it to
+/// be off by, by the end of a stay: three deviations of how far it strays in the three minutes
+/// the longest of these flights is in the air, 3 × 1.0 m.
 const MOVED: f64 = 3.0;
 
 /// The fastest it touches down on its estimate, in metres a second: its landing's 0.4 m/s at most,
@@ -578,7 +579,7 @@ const TOUCHDOWN: f64 = 0.62;
 /// What the reference quadcopter weighs, in newtons: 3.5 kg under 9.81 m/s².
 const WEIGHT: f64 = 3.5 * 9.81;
 
-/// The least height above the true ground once it has taken off: the manager's least, 7.59 m,
+/// The least height above the true ground once it has taken off: the manager's least, 7.26 m,
 /// less M, less three deviations of the height's wander, 3 × 0.058 m, and a little.
 const LOWEST: f64 = 0.25;
 
@@ -599,7 +600,7 @@ fn square_on_estimate(quadcopter: &Quadcopter) -> Vec<WaypointSettings> {
     corners.map(|[north, east]| waypoint([north, east, -least], 0.0, 5.0)).to_vec()
 }
 
-/// The margin of the group's quadcopter: 7.09 m.
+/// The margin of the group's quadcopter: 6.76 m.
 fn margin() -> f64 {
     Quadcopter::default().height_margin().expect("the group's sensors give a margin")
 }
@@ -834,10 +835,10 @@ fn standing_on_its_estimate_it_finds_itself_in_a_second_within_what_its_sensors_
 #[test]
 fn on_its_estimate_given_a_square_before_it_has_found_itself_it_takes_off_flies_it_and_holds_at_each_corner() {
     // Given at 0 s, the mission is heard and kept; the manager is silent until the first estimate,
-    // at 1 s, and takes off from there: told that it stands on the ground, it climbs the 9.0 m to
-    // 9.09 m up at 0.5 m/s, in 34 s, holds 1 s, and flies the corners at 7.59 m, whatever its
+    // at 1 s, and takes off from there: told that it stands on the ground, it climbs the 8.7 m to
+    // 8.76 m up at 0.5 m/s, in 32 s, holds 1 s, and flies the corners at 7.26 m, whatever its
     // estimate's height is off by. With that forced to read M low and the manager not told, it
-    // climbs 16.1 m, in 60 s, and has held at the last corner before the 160 s are up.
+    // climbs 15.4 m, in 58 s, and has held at the last corner before the 160 s are up.
     let square = |sensing| {
         let mut told = Some(Told::Mission(square_on_estimate(&Quadcopter::default())));
         fly_on_estimate(&Quadcopter::default(), RATE, Delivery::ON_TIME, sensing, 160.0, move |_, _| told.take())
@@ -898,8 +899,8 @@ fn on_its_estimate_told_to_return_in_mid_leg_it_turns_for_home_then_holds_where_
 #[test]
 fn on_its_estimate_a_mission_lower_than_its_estimate_can_be_trusted_to_is_refused_and_it_stands() {
     // A waypoint 2 m up, the path manager's own takeoff height: on an estimate whose height may
-    // move 7.09 m in a flight, that may come to be under the ground. The manager refuses it, as
-    // lower than its least height of 7.59 m, and nothing flies. With the manager's own heights it
+    // stray 6.76 m in a flight, that may come to be under the ground. The manager refuses it, as
+    // lower than its least height of 7.26 m, and nothing flies. With the manager's own heights it
     // is taken, and flown.
     let low = |sensing| {
         let mut told = Some(Told::Mission(vec![waypoint([5.0, 0.0, -2.0], 0.0, 0.0)]));
@@ -945,13 +946,13 @@ fn on_its_estimate_a_quadcopter_whose_sensors_are_elsewhere_flies_as_its_estimat
 #[test]
 fn on_its_estimate_told_to_land_it_touches_down_lands_only_once_it_stands_and_its_rotors_stop() {
     // A waypoint above where it took off, at the least height, held until it is told to land, 5 s
-    // into its hold. Its landing is a quintic leg from 7.59 m above where it stood to 7.59 m under
-    // it, 15.17 m at no more than 0.4 m/s, in 1.875 × 15.17/0.4 = 71.1 s. On a seed its estimate's
+    // into its hold. Its landing is a quintic leg from 7.26 m above where it stood to 7.26 m under
+    // it, 14.52 m at no more than 0.4 m/s, in 1.875 × 14.52/0.4 = 68.1 s. On a seed its estimate's
     // height has moved a few tenths of a metre since it stood, and it touches about half way down
     // the leg, where the leg is fastest. With the error forced and the manager not told of it, the
     // body's centre, which rests 0.1 m up, reads 0.1 m up plus the error: read M high, it
     // touches 0.40 m into the leg, near its start, and sits on the ground while its reference comes
-    // down another 14 m; it is `LANDED` once its reference is on the ground, half way, 35.6 s in,
+    // down another 14 m; it is `LANDED` once its reference is on the ground, half way, 34.0 s in,
     // and it has stood still a second. Read M low, it touches 0.6 m from the leg's end, going as
     // the leg does there, 0.10 m/s, and is `LANDED` a second after it stops; its follower, which
     // sees the ground carry it only once its reference is under it, lets go a second after that at

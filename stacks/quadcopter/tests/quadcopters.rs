@@ -120,7 +120,7 @@ fn one_removed_is_gone_from_the_world_and_its_nodes_are_gone() -> triq::Result {
     Ok(())
 }
 
-/// On its estimate a quadcopter takes off to 9.09 m above where it stood, at 0.5 m/s: some 34 s.
+/// On its estimate a quadcopter takes off to 8.76 m above where it stood, at 0.5 m/s: some 32 s.
 /// It holds 1 s, flies to its waypoint, and is still at it some 10 s later. Two minutes of world
 /// time is more than that.
 const ON_ESTIMATE_SECONDS: f64 = 120.0;
@@ -134,7 +134,7 @@ const STAYED: f64 = 0.4;
 /// √(2·(3 × 1.5575)² + (3 × 0.83)²) = 7.06 m, and `STAYED`.
 const SENSED: f64 = 7.5;
 
-/// A place at the least height a quadcopter on its estimate flies at, 7.59 m.
+/// A place at the least height a quadcopter on its estimate flies at, 7.26 m.
 fn at_the_least_height(north: f64, east: f64) -> [f64; 3] {
     let least = Quadcopter::default().manager_on_estimate().expect("the default sensors give a margin").min_height;
     [north, east, -least]
@@ -222,9 +222,9 @@ fn one_of_each_kind_in_one_world_do_not_hear_each_other() -> triq::Result {
     Ok(())
 }
 
-/// On its estimate a landing comes down from 7.59 m above where it stood to 7.59 m under it, at
-/// no more than 0.4 m/s: a quintic leg of 15.17 m, 71.1 s. It has landed a second after its
-/// reference is under the ground and it has stood still: half way, 36 s, give or take how far its
+/// On its estimate a landing comes down from 7.26 m above where it stood to 7.26 m under it, at
+/// no more than 0.4 m/s: a quintic leg of 14.52 m, 68.1 s. It has landed a second after its
+/// reference is under the ground and it has stood still: half way, 35 s, give or take how far its
 /// estimate's height has moved since it stood. 90 s of world time is more than the whole leg.
 const LANDING_SECONDS: f64 = 90.0;
 
