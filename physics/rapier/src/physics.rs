@@ -23,6 +23,11 @@ pub const CATCH_UP: Duration = Duration::from_millis(100);
 /// pace.
 pub const ATTENTION: Duration = Duration::from_secs(5);
 
+/// How many times a world in step asks again at once whether it has been answered, and how long
+/// it then lets go between asking.
+const SPINS: u32 = 200;
+const LOOK: Duration = Duration::from_micros(20);
+
 /// How often a world faster than the wall clock looks whether something was changed.
 const GLANCE: Duration = Duration::from_millis(100);
 
@@ -143,6 +148,39 @@ impl<'r> Physics<'r> {
             }
             self.step()?;
             due = next_step(due, step_takes(self.world.dt(), pace.speed(self.runtime, now)), now);
+        }
+        Ok(())
+    }
+
+    /// Step the world in step with whatever answers it, until the runtime is asked to stop: after
+    /// each step it asks `answered`, with the step's time and how long it has waited, until that
+    /// says yes, and then takes the next. So it goes as fast as it is answered, however fast or
+    /// slow that is, and nothing that answers falls behind it. `answered` says when to wait no
+    /// longer for what does not answer.
+    ///
+    /// For [`ATTENTION`] after something was changed on its runtime it goes no faster than the
+    /// wall clock besides, as [`Physics::run`] does.
+    pub fn run_in_step(&mut self, mut answered: impl FnMut(f64, Duration) -> triq::Result<bool>) -> triq::Result {
+        let mut pace = Pace::new(self.runtime, f64::INFINITY);
+        let mut due = Instant::now();
+        while !self.runtime.stopping() {
+            let now = Instant::now();
+            let attending = pace.speed(self.runtime, now) == 1.0;
+            if attending && now < due {
+                std::thread::sleep(due - now);
+                continue;
+            }
+            self.step()?;
+            let (time, since) = (self.time(), Instant::now());
+            let mut asked = 0u32;
+            while !answered(time, since.elapsed())? && !self.runtime.stopping() {
+                // An answer comes in tens of microseconds: it looks again at once a few times, and
+                // then lets the machine do something else between looks.
+                asked += 1;
+                if asked < SPINS { std::thread::yield_now() } else { std::thread::sleep(LOOK) }
+            }
+            // At the wall clock's pace a step is due a step after the last was; otherwise now.
+            due = if attending { next_step(due, step_takes(self.world.dt(), 1.0), now) } else { Instant::now() };
         }
         Ok(())
     }
