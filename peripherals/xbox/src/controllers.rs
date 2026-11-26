@@ -4,9 +4,10 @@
 //! by the program: do what was asked, publish what each node's controller is
 //! doing, advertise what is plugged in.
 //!
-//! A node publishes what is new: a state that is not the one it last sent.
-//! One that stays the same it sends again `repeat_hz` times a second, so that
-//! whoever hears it can tell a controller held still from one that is gone.
+//! A node publishes one state for each message from its controller, whatever
+//! the message says: nothing is compared. A controller that sends nothing it
+//! says again `repeat_hz` times a second, so that whoever hears it can tell
+//! one held still from one that is gone.
 //!
 //! Which controller a node reads is not a connection in the graph. It is a
 //! setting of the node, `{"device": id}`, chosen when the node is created and
@@ -34,8 +35,8 @@ pub struct ControllerPorts {
 pub struct ControllerParams {
     /// The controller to read, by the id the factory advertises; none to stay silent.
     pub device: Option<u32>,
-    /// How many times a second a state that stays the same is sent again; 0 for never, so
-    /// that only what is new is sent.
+    /// How many times a second a controller that sends nothing is said again; 0 for never,
+    /// so that only its own messages are sent on.
     pub repeat_hz: f64,
 }
 
@@ -66,6 +67,8 @@ pub trait Pads {
     fn close(&mut self, id: u32);
     /// What an open controller is doing; `None` once it is gone.
     fn read(&mut self, id: u32) -> Option<XboxState>;
+    /// Whether a message has come from a controller since this was last asked.
+    fn heard(&mut self, id: u32) -> bool;
 }
 
 /// The controller nodes of one program, and the controllers they read.
@@ -82,21 +85,21 @@ pub struct Controllers<'r, P: Pads> {
 struct Controller {
     ports: ControllerPorts,
     device: Option<u32>,
-    /// How long after a state was sent the same one is sent again, if ever.
+    /// How long after it sent a state it says its controller again, if ever.
     repeat: Option<Duration>,
     paused: bool,
     /// Its controller went away: send one all-zero state so nobody keeps acting on the last one.
     neutral_due: bool,
-    /// What it last sent of its controller, and when; nothing yet of one it was just given, and
-    /// nothing after a pause.
-    sent: Option<(XboxState, Instant)>,
+    /// When it last sent what its controller is doing; never yet of one it was just given, and
+    /// never after a pause.
+    sent: Option<Instant>,
 }
 
 impl Controller {
-    /// Whether `state` is to be sent at `now`: it is new, or what was sent is `repeat` old.
-    fn is_due(&self, state: XboxState, now: Instant) -> bool {
-        let old = |at| self.repeat.is_some_and(|repeat| now.duration_since(at) >= repeat);
-        self.sent.is_none_or(|(sent, at)| sent != state || old(at))
+    /// Whether it is to say its controller at `now` with no message from it: it has not yet,
+    /// or what it sent is `repeat` old.
+    fn is_due(&self, now: Instant) -> bool {
+        self.sent.is_none_or(|at| self.repeat.is_some_and(|repeat| now.duration_since(at) >= repeat))
     }
 }
 
@@ -116,8 +119,8 @@ impl<'r, P: Pads> Controllers<'r, P> {
     }
 
     /// One turn of the program's loop, at `now`: do what was asked, notice
-    /// controllers that went away, publish what is new or due again, and
-    /// advertise what is plugged in.
+    /// controllers that went away, publish those a message came from or that
+    /// are due again, and advertise what is plugged in.
     pub fn step(&mut self, now: Instant) -> triq::Result {
         while let Some(request) = self.requests.try_next() {
             match request {
@@ -142,7 +145,7 @@ impl<'r, P: Pads> Controllers<'r, P> {
         self.advertise()
     }
 
-    /// A node resumed sends what its controller is doing at once, new or not.
+    /// A node resumed sends what its controller is doing at once, message or none.
     fn set_paused(&mut self, node: &str, paused: bool) {
         if let Some(controller) = self.controllers.get_mut(node) {
             controller.paused = paused;
@@ -188,8 +191,8 @@ impl<'r, P: Pads> Controllers<'r, P> {
 
     fn publish(&mut self, now: Instant) -> triq::Result {
         for (name, controller) in &mut self.controllers {
-            let state = controller.device.map(|id| (id, self.pads.read(id)));
-            if let Some((id, None)) = state {
+            let read = controller.device.map(|id| (id, self.pads.heard(id), self.pads.read(id)));
+            if let Some((id, _, None)) = read {
                 self.pads.close(id);
                 controller.device = None;
                 controller.neutral_due = true;
@@ -198,11 +201,11 @@ impl<'r, P: Pads> Controllers<'r, P> {
             if controller.paused {
                 continue;
             }
-            match state {
-                Some((_, Some(state))) => {
-                    if controller.is_due(state, now) {
+            match read {
+                Some((_, heard, Some(state))) => {
+                    if heard || controller.is_due(now) {
                         controller.ports.state.send(state)?;
-                        controller.sent = Some((state, now));
+                        controller.sent = Some(now);
                     }
                 }
                 _ if controller.neutral_due => _ = controller.ports.state.send(XboxState::default())?,
