@@ -246,6 +246,27 @@ impl Settings {
         Accounts { horizontal, barometers: Some((anchor, self.barometer_bias_walk)) }
     }
 
+    /// How far the height of an estimator that reads the receiver's altitude all the way
+    /// ([`Down::Both`]) moves from where it was, `seconds` on, as a deviation in metres: what
+    /// whoever measures heights from where a vehicle started must allow for.
+    ///
+    /// The barometer alone would move it as its bias walks, over the air's slope at the origin,
+    /// a = (walk/slope)·√t; the receiver's altitude alone as far as a Gauss–Markov error of
+    /// deviation σ and time constant τ moves in that time, b = σ·√(2·(1 − e^(−t/τ))). Two accounts
+    /// of one change, each as sure as that and independent, weighed together are as sure as
+    /// 1/√(1/a² + 1/b²). The filter has more to go on than that, and flown it moves two thirds to
+    /// nine tenths as far.
+    pub fn height_drift(&self, seconds: f64) -> Result<f64, String> {
+        let slope = earth::air(self.origin.altitude)?.pressure_slope;
+        let barometers = (self.barometer_bias_walk / slope).powi(2) * seconds;
+        let forgotten = 1.0 - (-seconds / self.gnss_error_time_constant).exp();
+        let receivers = 2.0 * self.gnss_vertical_sigma.powi(2) * forgotten;
+        if barometers == 0.0 || receivers == 0.0 {
+            return Ok(0.0);
+        }
+        Ok((1.0 / (1.0 / barometers + 1.0 / receivers)).sqrt())
+    }
+
     /// The same for an estimator that has its down from `down`. Where that is the barometer and
     /// the receiver's altitude both, north and east are still the receiver's account, and down is
     /// no sensor's: it is the truth.

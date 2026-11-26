@@ -333,8 +333,11 @@ fn its_height_moves_from_where_it_found_itself_no_further_than_its_two_sensors_w
                     times
                         .iter()
                         .map(|time| {
-                            run.fly(time - now);
-                            now = *time;
+                            // Ten seconds at a time: a flight keeps every answer it is given.
+                            while now < *time {
+                                run.fly(10.0);
+                                now += 10.0;
+                            }
                             (down_error(&run) - first).powi(2)
                         })
                         .collect()
