@@ -1,21 +1,43 @@
-//! `triq-stack-quadcopter [runtime name]`: a runtime with a physics world and every kind of node
-//! of a flight stack, which offers a quadcopter, its body and its stack, as one kind, on its body's
-//! state or on its own estimate, and steps the world at 400 Hz on the wall clock until it is asked
-//! to stop.
+//! `triq-stack-quadcopter [runtime name] [--speed <times>] [--lock-step]`: a runtime with a
+//! physics world and every kind of node of a flight stack, which offers a quadcopter, its body and
+//! its stack, as one kind, on its body's state or on its own estimate, and steps the world at
+//! 400 Hz until it is asked to stop: on the wall clock; with `--speed`, at so many times the wall
+//! clock's pace; or with `--lock-step`, as fast as every quadcopter answers. Faster than the wall
+//! clock, it keeps the wall clock's pace for five seconds after a person changes anything.
 use triq::Error;
 use triq_physics_rapier::{WORLD, WorldSettings};
-use triq_stack_quadcopter::{QUADCOPTER, QUADCOPTER_TRUTH, Quadcopter, longest_name, offer, runtime};
+use triq_stack_quadcopter::{QUADCOPTER, QUADCOPTER_TRUTH, Quadcopter, longest_name, offer, run, runtime};
 
 fn main() -> triq::Result {
-    let name = std::env::args().nth(1).unwrap_or_else(|| "quadcopter".into());
+    let (mut name, mut speed, mut in_step) = ("quadcopter".to_owned(), 1.0, false);
+    let mut arguments = std::env::args().skip(1);
+    while let Some(argument) = arguments.next() {
+        match argument.as_str() {
+            "--lock-step" => in_step = true,
+            "--speed" => {
+                let times = arguments.next().and_then(|times| times.parse().ok());
+                speed = times.ok_or_else(|| {
+                    Error::Mismatch("--speed takes a number: how many times the wall clock's pace".into())
+                })?;
+            }
+            _ => name = argument,
+        }
+    }
     let runtime = runtime(&name)?;
-    let mut world = offer(&runtime, WorldSettings::default())?;
+    let mut world = offer(&runtime, WorldSettings { speed, ..WorldSettings::default() })?;
     let quadcopter = Quadcopter::default();
     let (truth, estimated) = (quadcopter.on_truth()?, quadcopter.on_estimate()?);
     let members = |kind: &triq::Group| kind.nodes.iter().map(|member| member.name.clone()).collect::<Vec<_>>();
     let least = quadcopter.manager_on_estimate().map_err(Error::Mismatch)?.min_height;
     let margin = quadcopter.height_margin().map_err(Error::Mismatch)?;
-    println!("runtime {name} offers two kinds of quadcopter, each a body and the stack that flies it:");
+    let pace = match (in_step, speed) {
+        (true, _) => "in step with its quadcopters, as fast as they answer".to_owned(),
+        (false, 1.0) => "at the wall clock's pace".to_owned(),
+        (false, speed) => format!("at {speed} times the wall clock's pace"),
+    };
+    println!(
+        "runtime {name}, its world {pace}, offers two kinds of quadcopter, each a body and the stack that flies it:"
+    );
     println!(
         "  {QUADCOPTER}, on its own estimate: a name of at most {} characters; alpha is the nodes alpha.{}",
         longest_name(&estimated),
@@ -47,5 +69,5 @@ fn main() -> triq::Result {
     println!(
         "Stop it with triq shutdown: Ctrl-C stops it too, but leaves its files in /tmp/iceoryx2 for the next program to clear."
     );
-    world.run()
+    run(&runtime, &mut world, in_step)
 }

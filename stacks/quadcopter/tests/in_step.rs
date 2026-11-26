@@ -75,7 +75,10 @@ fn in_step_a_quadcopter_flies_its_mission_far_faster_than_the_wall_clock_and_not
     // changes: alpha's manager, follower, cascade and estimator.
     let mut answers = Answers::new(&runtime)?;
     let hears: Vec<&str> = answers.hears().collect();
-    assert_eq!(hears, ["alpha.cascade/wrench", "alpha.estimator/status", "alpha.follower/command", "alpha.manager/trajectory"]);
+    assert_eq!(
+        hears,
+        ["alpha.cascade/wrench", "alpha.estimator/status", "alpha.follower/command", "alpha.manager/trajectory"]
+    );
     // A person gives it a mission half a second in, as the README does, from another program.
     let least = Quadcopter::default().manager_on_estimate().map_err(Error::Mismatch)?.min_height;
     let waypoint = [5.0, 3.0, -least];
@@ -118,6 +121,7 @@ fn in_step_a_quadcopter_flies_its_mission_far_faster_than_the_wall_clock_and_not
     assert!(ended > 0.7 + attention + 0.5, "it ended {ended} s in, before it went on in step");
     let after = pace(0.7 + attention, ended);
     assert!(after > 3.0, "in step it went at {after} times the wall clock's pace");
+    println!("with its attention it went at {heeded:.2} times the wall clock's pace, and then at {after:.1} times");
     // Nothing fell behind: the world gave up waiting on no one, the estimator lost no reading of
     // its IMU's and said nothing, and no node of the stack lost what it hears.
     assert_eq!(answers.gave_up(), 0);

@@ -23,8 +23,10 @@
 //! world.run() // steps on the wall clock until the runtime is asked to stop
 //! # }
 //! ```
+mod answers;
 mod quadcopter;
 
+pub use answers::{ANSWERS, Answers, Awaited, PATIENCE};
 pub use quadcopter::{BodySettings, Quadcopter, longest_name};
 
 use triq::{Error, Runtime};
@@ -80,4 +82,16 @@ pub fn offer(runtime: &Runtime, world: WorldSettings) -> triq::Result<Physics<'_
     let imu = ImuSettings { hz: rate_hz, ..quadcopter.imu };
     runtime.register_group(QUADCOPTER, Quadcopter { imu, ..quadcopter }.on_estimate()?)?;
     Ok(world)
+}
+
+/// Step `world`, which `runtime`'s is, until the runtime is asked to stop: on the wall clock at
+/// the world's speed, or, `in_step`, as fast as every quadcopter answers ([`Answers`]). Either way
+/// a world faster than the wall clock keeps the wall clock's pace for a while after something
+/// was changed on the runtime ([`triq_physics_rapier::ATTENTION`]).
+pub fn run(runtime: &Runtime, world: &mut Physics<'_>, in_step: bool) -> triq::Result {
+    if !in_step {
+        return world.run();
+    }
+    let mut answers = Answers::new(runtime)?;
+    world.run_in_step(|time, waited| answers.answered(time, waited))
 }
