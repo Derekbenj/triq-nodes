@@ -267,14 +267,14 @@ fn made_as_asked(model: &multirotor::Settings, allocation: &Allocation, wrench: 
 
 /// When a flight said it had `LANDED`, if what follows is as it takes two to end a flight: the body
 /// on the ground and still then, its centre half its height up; from then on every trajectory
-/// saying it has landed, at rest at a down of `depth` metres beneath it; the follower letting go
+/// saying it has landed, at rest at the down `depth` gives for its time, beneath it; the follower letting go
 /// once it sees the ground carry the vehicle, no more than `seeing` seconds later, its last command
 /// that is valid and the cascade's last wrench answering the estimate of `LANDED` or the step before
 /// it, or up to two steps after where a node or the estimate is a step late (`dt` is a step), and
 /// nothing after; and the rotors, which the body turns on the last wrench for its 0.25 s, under
 /// 0.01 rad/s half a second after that, and at rest on the ground to the end. What comes back is
 /// when it landed and when it was let go.
-fn let_go(flight: &Flight, depth: f64, seeing: f64, dt: f64) -> Result<(f64, f64), String> {
+fn let_go(flight: &Flight, depth: impl Fn(f64) -> f64, seeing: f64, dt: f64) -> Result<(f64, f64), String> {
     let said = |moment: &&Moment| moment.navigation.is_some_and(|n| n.phase == LANDED);
     let Some(landed) = flight.moments.iter().find(said) else { return Err("it never landed".into()) };
     let resting = -Quadcopter::default().body.model.size[2] / 2.0;
@@ -288,7 +288,7 @@ fn let_go(flight: &Flight, depth: f64, seeing: f64, dt: f64) -> Result<(f64, f64
             return Err(format!("at {} s it sent {:?}, not that it has landed", moment.time, moment.trajectory));
         };
         let [_, _, down] = trajectory.position;
-        if (down - depth).abs() > 1e-9 || trajectory.velocity != [0.0; 3] || !on_the_ground(moment) {
+        if (down - depth(moment.time)).abs() > 1e-9 || trajectory.velocity != [0.0; 3] || !on_the_ground(moment) {
             return Err(format!("at {} s it sent {trajectory:?} for its body at {:?}", moment.time, moment.body));
         }
     }
@@ -385,7 +385,7 @@ fn told_to_land_it_comes_down_and_lands_and_the_stack_goes_quiet_and_its_rotors_
         if (speed - 0.2889).abs() > 0.01 {
             return Err(format!("it touched down at {speed:.4} m/s, not at the 0.2889 its reference goes there"));
         }
-        let (landed, _) = let_go(flight, Quadcopter::default().manager.landing_depth, 0.0, dt)?;
+        let (landed, _) = let_go(flight, |_| Quadcopter::default().manager.landing_depth, 0.0, dt)?;
         if (landed - touched - 1.361).abs() > 0.05 {
             return Err(format!("it landed at {landed} s, not 1.361 s after it touched down at {touched} s"));
         }
@@ -648,12 +648,15 @@ fn all_kept(kept: Vec<Result<(), String>>) {
     assert!(broken.is_empty(), "{}", broken.join("\n"));
 }
 
-/// How far down of the truth the path manager takes every estimate to be: what the first was,
-/// where it is told where its body starts, as the group tells it; nothing where the height's
-/// error is forced, and it is told nothing.
-fn learned(flight: &Flight, sensing: Sensing) -> f64 {
-    let first = flight.moments.iter().find_map(estimate_of).map_or(0.0, |(_, error)| error.z);
-    if sensing.height_error.is_some() { 0.0 } else { first }
+/// How far down of the truth the path manager takes the estimate of `time` to be: what the first
+/// was, less what it has let go of since over its memory, where it is told where its body starts,
+/// as the group tells it; nothing where the height's error is forced, and it is told nothing.
+fn learned(flight: &Flight, sensing: Sensing, time: f64) -> f64 {
+    let first = flight.moments.iter().find(|moment| moment.estimate.is_some());
+    let Some((first, (_, error))) = first.and_then(|first| Some((first, estimate_of(first)?))) else { return 0.0 };
+    let memory = Quadcopter::default().manager_on_estimate().ok().and_then(|manager| manager.start_memory);
+    let kept = memory.map_or(1.0, |memory| (-(time - first.time) / memory).exp());
+    if sensing.height_error.is_some() { 0.0 } else { error.z * kept }
 }
 
 /// The estimate a moment heard, and how far it was from the truth, north, east and down.
@@ -712,7 +715,7 @@ fn kept_on_estimate(flight: &Flight, expected: &[(u32, i32)], sensing: Sensing) 
         if forced.is_some_and(|off| off > STAYED) {
             return Err(format!("the truth was {} m below its estimate at the end of {stay:?}", -error.z));
         }
-        let moved = (error.z - learned(flight, sensing)).abs();
+        let moved = (error.z - learned(flight, sensing, stay.until)).abs();
         if sensing.height_error.is_none() && moved > MOVED {
             return Err(format!("its estimate's height had moved {moved} m against the truth by the end of {stay:?}"));
         }
@@ -990,8 +993,8 @@ fn on_its_estimate_told_to_land_it_touches_down_lands_only_once_it_stands_and_it
         let aloft = flight.moments.iter().position(|moment| moment.time >= touched);
         within_limits(&flight.moments[..aloft.unwrap_or(flight.moments.len())])?;
         // What it sends is for the estimate as it reads: under the ground by its landing's depth,
-        // and by what the manager takes the estimate to be off by.
-        let depth = least.landing_depth + learned(flight, sensing);
+        // and by what the manager takes the estimate to be off by then.
+        let depth = |time: f64| least.landing_depth + learned(flight, sensing, time);
         let (landed, let_go_at) = let_go(flight, depth, least.settle_seconds, 1.0 / RATE)?;
         let sat = landed - touched;
         if !(least.settle_seconds..=leg / 2.0 + least.settle_seconds).contains(&sat) {

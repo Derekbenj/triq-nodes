@@ -237,14 +237,18 @@ impl Heard {
     }
 
     /// How far `name`'s estimate is from `place`, its height as its path manager takes it: less
-    /// what its first estimate's was off by, where its body first was, which the manager is told.
+    /// what its first estimate's was off by, where its body first was, which the manager is told,
+    /// and of that what it has not let go of since, over the memory its group gives it.
     pub fn estimate_off(&self, name: &str, place: [f64; 3]) -> f64 {
         let (Some(estimate), Some(began), Some(first)) =
             (self.estimate.get(name), self.began.get(name), self.first.get(name))
         else {
             return f64::INFINITY;
         };
-        let low = began.position[2] - first.position[2];
+        let manager = triq_stack_quadcopter::Quadcopter::default().manager_on_estimate();
+        let memory = manager.ok().and_then(|manager| manager.start_memory);
+        let kept = memory.map_or(1.0, |memory| (-(estimate.time - began.time) / memory).exp());
+        let low = (began.position[2] - first.position[2]) * kept;
         let [north, east, down] = estimate.position;
         [north, east, down - low].iter().zip(place).map(|(at, to)| (at - to).powi(2)).sum::<f64>().sqrt()
     }

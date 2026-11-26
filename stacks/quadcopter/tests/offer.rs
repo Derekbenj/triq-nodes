@@ -213,18 +213,20 @@ fn each_node_of_a_quadcopter_on_its_estimate_has_the_settings_its_group_gives_it
     runtime.spawn_kind(ON_ESTIMATE, "alpha", Placement::Dedicated, json!({ "ignored": true }))?;
     let shown = |member: &str| node(&runtime, &format!("alpha.{member}")).map(|info| info.params);
     let quadcopter = Quadcopter::default();
-    // The manager is told that its body starts where it rests on the ground, 0.1 m up, and keeps
-    // clear of the ground by the margin; the estimator is told its sensors.
+    // The manager is told that its body starts where it rests on the ground, 0.1 m up, and for
+    // how long that is worth remembering, and keeps clear of the ground by the margin; the
+    // estimator is told its sensors.
     let margin = quadcopter.height_margin().expect("the default sensors give a margin");
+    let estimator = quadcopter.estimator().expect("the default sensors make an estimator");
     let own = RouteSettings::default();
     let manager = RouteSettings {
         min_height: own.min_height + margin,
         takeoff_height: own.takeoff_height + margin,
         landing_depth: own.landing_depth + margin,
         start_height: Some(0.1),
+        start_memory: Some(estimator.height_memory().expect("the default sensors give a memory")),
         ..own
     };
-    let estimator = quadcopter.estimator().expect("the default sensors make an estimator");
     let follower = FollowerSettings { induced_drag: 0.05, ..FollowerSettings::default() };
     let expected: [(&str, Value); 10] = [
         ("body", serde_json::to_value(BodySettings { hangs: true, ..BodySettings::default() })?),
