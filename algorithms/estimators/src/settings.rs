@@ -267,6 +267,55 @@ impl Settings {
         Ok((1.0 / (1.0 / barometers + 1.0 / receivers)).sqrt())
     }
 
+    /// How long what the height of an estimator that reads the receiver's altitude all the way
+    /// ([`Down::Both`]) is off by at one time is still in what it is off by later, in seconds:
+    /// e^(−t/memory) of it is, t seconds on. What whoever has learned the height's error at one
+    /// time lets go of it over. Infinite, where the barometer's bias does not walk.
+    ///
+    /// The receiver's slow error comes back to nothing over its time constant τ. The barometer
+    /// does not know of that, and holds the estimate to where it was for as long as its own bias
+    /// has not walked as far: of a change the receiver sees, the filter takes the share
+    /// λ = q²/(q² + 2σ²/τ), q the barometer's walk a √s in metres and σ·√(2/τ) the receiver's.
+    /// So the estimate lets go of its error at λ/τ a second, and the memory is τ/λ = τ + 2σ²/q².
+    pub fn height_memory(&self) -> Result<f64, String> {
+        let walk = (self.barometer_bias_walk / earth::air(self.origin.altitude)?.pressure_slope).powi(2);
+        if walk == 0.0 {
+            return Ok(f64::INFINITY);
+        }
+        Ok(self.gnss_error_time_constant + 2.0 * self.gnss_vertical_sigma.powi(2) / walk)
+    }
+
+    /// How far the height of such an estimator is, `seconds` after what it was off by was learned,
+    /// from what is then expected of it by one who lets go of what was learned over
+    /// [`Settings::height_memory`]: as a deviation in metres, never more than the receiver's own,
+    /// which it is however long.
+    ///
+    /// With e₀ what it was off by, the barometer's bias having walked w since, of variance a, and
+    /// the receiver's error being ρ·e₀ + η now, ρ = e^(−t/τ) and η of variance σ²·(1 − ρ²), the
+    /// filter, which weighs the two for how far the height has moved by λ = a/(a + g),
+    /// g = 2σ²·(1 − ρ), is off by e₀ + λ·((ρ − 1)·e₀ + η) + (1 − λ)·w. Less the e^(−t/memory)·e₀
+    /// expected, that has the variance (1 − e^(−t/memory) − λ·(1 − ρ))²·σ² + λ²·σ²·(1 − ρ²) +
+    /// (1 − λ)²·a. The filter knows besides that the receiver's error is about nothing, and flown
+    /// it is half to nine tenths as far off.
+    pub fn height_error_after(&self, seconds: f64) -> Result<f64, String> {
+        let sigma = self.gnss_vertical_sigma.powi(2);
+        if seconds == f64::INFINITY {
+            return Ok(sigma.sqrt());
+        }
+        let walk = (self.barometer_bias_walk / earth::air(self.origin.altitude)?.pressure_slope).powi(2);
+        let (walked, kept) = (walk * seconds, (-seconds / self.gnss_error_time_constant).exp());
+        let wandered = 2.0 * sigma * (1.0 - kept);
+        if walked == 0.0 || wandered == 0.0 {
+            return Ok(0.0);
+        }
+        let share = walked / (walked + wandered);
+        let expected = (-seconds / self.height_memory()?).exp();
+        let of_the_start = (1.0 - expected - share * (1.0 - kept)).powi(2) * sigma;
+        let of_the_receiver = share.powi(2) * sigma * (1.0 - kept * kept);
+        let of_the_barometer = (1.0 - share).powi(2) * walked;
+        Ok((of_the_start + of_the_receiver + of_the_barometer).sqrt())
+    }
+
     /// The same for an estimator that has its down from `down`. Where that is the barometer and
     /// the receiver's altitude both, north and east are still the receiver's account, and down is
     /// no sensor's: it is the truth.
