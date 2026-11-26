@@ -114,38 +114,64 @@ fn sensors_that_disagree_on_where_the_world_is_or_a_late_receiver_make_no_quadco
 }
 
 #[test]
-fn the_margin_is_four_deviations_of_the_gps_vertical_error_however_long_it_flies() {
-    // The group's estimator reads the GPS's altitude all the way, and weighs it against the
-    // barometer: its height is no less sure than the GPS's altitude is, whose slow error has a
-    // deviation of 2.9666 m, and four of that is 11.8664 m. The barometer's walk, which without
-    // the altitude would add to it for as long as the flight lasts, adds nothing.
-    let margin = Quadcopter::default().height_margin();
-    assert!((margin - 11.8664).abs() < 1e-9, "{margin}");
-    let mut quadcopter = Quadcopter::default();
-    quadcopter.barometer.bias_walk = 5.0;
-    assert_eq!(quadcopter.height_margin(), margin);
-    quadcopter.gnss.vertical_sigma = 0.5;
-    assert!((quadcopter.height_margin() - 2.0).abs() < 1e-12);
+fn the_margin_is_four_deviations_of_how_far_its_height_moves_in_a_flight_of_ten_minutes() {
+    // The path manager measures heights from where the vehicle started, where what its estimate's
+    // height is off by is taken out. What is left is how far the estimate's height moves in the
+    // flight: by the barometer's walk, 0.0953 m/√s over 600 s, 2.334 m, and by the receiver's
+    // wander, 2.9666·√(2·(1 − e^(−600/1100))) = 2.720 m, which the estimator weighs together,
+    // 1/√(1/2.334² + 1/2.720²) = 1.772 m. Four of that is 7.086 m. How many deviations is the
+    // quadcopter's own to say.
+    let quadcopter = Quadcopter::default();
+    assert_eq!(quadcopter.height_deviations, 4.0);
+    let margin = quadcopter.height_margin().expect("the default sensors give a margin");
+    assert!((margin - 7.086).abs() < 2e-3, "{margin}");
+    let moves = quadcopter.estimator().unwrap().height_drift(600.0).unwrap();
+    assert!((margin - 4.0 * moves).abs() < 1e-12, "{margin} against four of {moves}");
+    let three = Quadcopter { height_deviations: 3.0, ..Quadcopter::default() };
+    assert!((three.height_margin().unwrap() - 3.0 * moves).abs() < 1e-12);
+    // A barometer that walks more moves it further, and so does a receiver that wanders more.
+    let mut walking = Quadcopter::default();
+    walking.barometer.bias_walk = 2.0;
+    assert!(walking.height_margin().unwrap() > margin + 1.0);
+    let mut wandering = Quadcopter::default();
+    wandering.gnss.vertical_sigma = 6.0;
+    assert!(wandering.height_margin().unwrap() > margin + 1.0);
+    for none in [0.0, -1.0, f64::NAN] {
+        let refused = Quadcopter { height_deviations: none, ..Quadcopter::default() }.height_margin().unwrap_err();
+        assert!(refused.contains("height_deviations"), "{refused}");
+    }
 }
 
 #[test]
-fn on_its_estimate_the_manager_keeps_clear_of_the_ground_by_the_margin_and_is_otherwise_the_quadcopters() {
+fn on_its_estimate_the_manager_is_told_where_its_body_starts_and_keeps_clear_of_the_ground_by_the_margin() {
     let quadcopter = Quadcopter::default();
-    let margin = quadcopter.height_margin();
-    let manager = quadcopter.manager_on_estimate();
+    let margin = quadcopter.height_margin().unwrap();
+    let manager = quadcopter.manager_on_estimate().unwrap();
     let own = RouteSettings::default();
+    // The reference quadcopter's box is 0.2 m high: standing, its centre is 0.1 m up.
+    let rests = manager.start_height.expect("it is told where its body starts");
+    assert!((rests - 0.1).abs() < 1e-12, "{rests}");
     assert_eq!(
         manager,
         RouteSettings {
             min_height: own.min_height + margin,
             takeoff_height: own.takeoff_height + margin,
             landing_depth: own.landing_depth + margin,
+            start_height: Some(rests),
             ..own
         }
     );
-    // Some 12.4 m, 13.9 m and 12.4 m: no less than the margin.
+    // Some 7.6 m, 9.1 m and 7.6 m: no less than the margin.
     assert!([manager.min_height, manager.takeoff_height, manager.landing_depth].iter().all(|height| *height >= margin));
-    // The quadcopter on the truth keeps the manager's own.
+    // A body put 20 m up starts there, and one put in the ground where it rests on it.
+    let put = |down: f64| {
+        let mut quadcopter = Quadcopter::default();
+        quadcopter.body.position = [3.0, 4.0, down];
+        quadcopter.manager_on_estimate().unwrap().start_height
+    };
+    assert_eq!(put(-20.0), Some(20.0));
+    assert_eq!(put(5.0), Some(rests));
+    // The quadcopter on the truth keeps the manager's own, and is told nothing of where it starts.
     assert_eq!(quadcopter.manager, own);
 }
 

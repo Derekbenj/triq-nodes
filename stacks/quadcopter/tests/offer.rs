@@ -213,13 +213,15 @@ fn each_node_of_a_quadcopter_on_its_estimate_has_the_settings_its_group_gives_it
     runtime.spawn_kind(ON_ESTIMATE, "alpha", Placement::Dedicated, json!({ "ignored": true }))?;
     let shown = |member: &str| node(&runtime, &format!("alpha.{member}")).map(|info| info.params);
     let quadcopter = Quadcopter::default();
-    // The manager keeps clear of the ground by the margin; the estimator is told its sensors.
-    let margin = quadcopter.height_margin();
+    // The manager is told that its body starts where it rests on the ground, 0.1 m up, and keeps
+    // clear of the ground by the margin; the estimator is told its sensors.
+    let margin = quadcopter.height_margin().expect("the default sensors give a margin");
     let own = RouteSettings::default();
     let manager = RouteSettings {
         min_height: own.min_height + margin,
         takeoff_height: own.takeoff_height + margin,
         landing_depth: own.landing_depth + margin,
+        start_height: Some(0.1),
         ..own
     };
     let estimator = quadcopter.estimator().expect("the default sensors make an estimator");

@@ -70,11 +70,13 @@ pub const FAULTS: [Fault; 5] = [Fault::Thrust, Fault::Torque(0), Fault::Torque(1
 pub struct Sensing {
     /// Every sensor's seed, which a group gives as 0.
     pub seed: u64,
-    /// Metres the estimate's height is forced to be off, up: the receiver reads its altitude this
-    /// much high and has no slow error of its own in it, and the barometer's bias does not walk.
-    /// The estimator starts at the receiver's altitude and takes the receiver's slow error for
-    /// nothing, and nothing it reads after says otherwise, so its height is off by this, and
-    /// stays so. None leaves the errors as the seed has them.
+    /// Metres the estimate's height is forced to be off, up, with the path manager not told where
+    /// its body starts: as the estimate of a flight that has moved this far since the manager
+    /// learned where it stood. The receiver reads its altitude this much high and has no slow
+    /// error of its own in it, and the barometer's bias does not walk; the estimator starts at the
+    /// receiver's altitude and takes the receiver's slow error for nothing, and nothing it reads
+    /// after says otherwise, so its height is off by this, and stays so. None leaves the errors
+    /// as the seed has them, and the manager told where its body starts, as the group tells it.
     pub height_error: Option<f64>,
     pub mutation: Option<Mutation>,
     /// Its estimator is the other kind, `estimator_roscopter`, with the settings the group gives
@@ -93,6 +95,8 @@ pub enum Mutation {
     EstimatorsDate,
     /// The path manager has the quadcopter's own heights, not raised by its margin.
     ManagersHeights,
+    /// The path manager is not told where its body starts.
+    UntoldStart,
 }
 
 /// What a person tells a quadcopter, as the README's commands do.
@@ -208,12 +212,18 @@ pub fn fly_on_estimate(
     // The IMU reads at the world's rate, as `offer` has it.
     let mut flown = Quadcopter { imu: ImuSettings { hz: rate_hz, ..quadcopter.imu }, ..quadcopter.clone() };
     let mut estimator = flown.estimator().expect("the quadcopter's sensors make an estimator");
-    flown.manager = flown.manager_on_estimate();
+    flown.manager = flown.manager_on_estimate().expect("the quadcopter's sensors give a margin");
+    // A height forced off is one the manager has not learned: it is told nothing of where its
+    // body starts, and takes the estimate's height as it is.
+    if sensing.height_error.is_some() {
+        flown.manager.start_height = None;
+    }
     let defaults = RoscopterSettings::default();
     match sensing.mutation {
         Some(Mutation::EstimatorsOrigin) => estimator.origin = defaults.origin,
         Some(Mutation::EstimatorsDate) => estimator.date = defaults.date,
         Some(Mutation::ManagersHeights) => flown.manager = quadcopter.manager,
+        Some(Mutation::UntoldStart) => flown.manager.start_height = None,
         Some(Mutation::HearsTheTruth) | None => {}
     }
     let mut body = Body::standing(&flown, dt);

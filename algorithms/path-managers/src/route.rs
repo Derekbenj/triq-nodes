@@ -101,6 +101,14 @@ pub struct RouteSettings {
     pub settle_seconds: f64,
     /// Metres above the ground: the lowest it holds or flies at. Only a landing goes lower.
     pub min_height: f64,
+    /// Metres above the ground the vehicle is when the route first hears of it, if that is known:
+    /// none for one that stands on it, or as high as its centre rests; 20 for one put 20 m up.
+    /// Given, the route takes the estimate's height to be off by a constant, what makes it this
+    /// high there, and measures every height from there: an estimate's height is off by metres
+    /// where a vehicle starts, as its receiver's altitude is, and moves far less than that in a
+    /// flight. A new value is learned from the next estimate. Not given, the estimate's height
+    /// is taken as it is.
+    pub start_height: Option<f64>,
 }
 
 impl Default for RouteSettings {
@@ -125,6 +133,7 @@ impl Default for RouteSettings {
             // metre of noise an estimate of height has. The ground's effect on its rotors there is
             // under 1% of their thrust, as it would be lower too.
             min_height: 0.5,
+            start_height: None,
         }
     }
 }
@@ -136,6 +145,9 @@ impl RouteSettings {
         self.limits.check().map_err(|error| error.to_string())?;
         if !self.ground.is_finite() {
             return Err(format!("ground is {}: it must be a finite number", self.ground));
+        }
+        if let Some(height) = self.start_height.filter(|height| !(height.is_finite() && *height >= 0.0)) {
+            return Err(format!("start_height is {height}: it must be 0 or more, or not given"));
         }
         let more = [
             ("takeoff_height", self.takeoff_height),
@@ -233,6 +245,10 @@ pub struct Route {
     land: bool,
     /// The takeoff it woke to, while that is the leg it flies.
     rise: Option<Rise>,
+    /// How far down of where the vehicle is its estimate has it, learned where it was told how
+    /// high the vehicle started: what it takes from every estimate's down, and adds to what it
+    /// sends. None until it has learned it, and while it is told nothing of where it starts.
+    reads_low: Option<f64>,
 }
 
 /// A takeoff from where the vehicle stands when the route wakes.
@@ -396,6 +412,7 @@ impl Route {
             settled: None,
             land: false,
             rise: None,
+            reads_low: None,
         }
     }
 
@@ -413,6 +430,10 @@ impl Route {
         settings.check()?;
         let was = self.settings.action;
         let mut next = self.clone();
+        // Told anew how high the vehicle is, it learns that from the next estimate.
+        if settings.start_height != self.settings.start_height {
+            next.reads_low = None;
+        }
         next.settings = settings;
         let cannot = |error: Error| format!("{:?} cannot be done from where it is: {error}", settings.action);
         next.act(was).map_err(cannot)?;
@@ -468,15 +489,34 @@ impl Route {
     /// less than a second before it, is passed over: nothing is sent for it, and nothing changes.
     /// One a second or more before it is of another world, which started again: the route starts
     /// again, silent and with no mission.
+    ///
+    /// Told how high the vehicle starts, `start_height`, it takes the first estimate's height to be
+    /// that, and every estimate's height to be off by as much as that one's was: what it sends is
+    /// for the estimate as it reads, so that whoever follows it on that estimate is where the route
+    /// means.
     pub fn step(&mut self, estimate: &Motion) -> Result<Option<(Trajectory, Navigation)>, String> {
         check_estimate(estimate)?;
-        let time = estimate.time;
-        match self.age(time) {
+        match self.age(estimate.time) {
             Age::PassedOver => return Ok(None),
             Age::AnotherWorld => *self = Self::silent(self.settings),
             Age::Later => {}
         }
-        self.last = Some(time);
+        self.last = Some(estimate.time);
+        let [north, east, down] = estimate.position;
+        let low = match self.settings.start_height {
+            Some(height) => *self.reads_low.get_or_insert(down - (self.settings.ground - height)),
+            None => 0.0,
+        };
+        let sent = self.answer(&Motion { position: [north, east, down - low], ..*estimate })?;
+        Ok(sent.map(|(trajectory, navigation)| {
+            let [north, east, down] = trajectory.position;
+            (Trajectory { position: [north, east, down + low], ..trajectory }, navigation)
+        }))
+    }
+
+    /// What to send for an estimate later than the last, its height as the route takes it.
+    fn answer(&mut self, estimate: &Motion) -> Result<Option<(Trajectory, Navigation)>, String> {
+        let time = estimate.time;
         if self.doing.is_none() && !self.wake(estimate)? {
             return Ok(self.landed(time));
         }

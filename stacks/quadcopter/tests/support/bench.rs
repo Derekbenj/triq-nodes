@@ -59,8 +59,9 @@ pub struct Heard {
     /// For each body 2 mm or more above where it rests, how fast it was going down then.
     aloft: BTreeMap<String, f64>,
     pub bodies: Vec<wire::Body>,
-    /// Each estimator's newest estimate, and its newest status.
+    /// Each estimator's newest estimate, its first, and its newest status.
     pub estimate: BTreeMap<String, wire::Motion>,
+    pub began: BTreeMap<String, wire::Motion>,
     pub status: BTreeMap<String, EstimatorStatus>,
 }
 
@@ -217,7 +218,9 @@ impl<'r> Test<'r> {
             heard.bodies = list.to_vec();
         }
         while let Some(estimate) = self.bench.estimate.recv()? {
-            heard.estimate.insert(quadcopter(estimate.source()), *estimate);
+            let name = quadcopter(estimate.source());
+            heard.began.entry(name.clone()).or_insert(*estimate);
+            heard.estimate.insert(name, *estimate);
         }
         while let Some(status) = self.bench.status.recv()? {
             heard.status.insert(quadcopter(status.source()), *status);
@@ -233,10 +236,17 @@ impl Heard {
         state.position.iter().zip(place).map(|(at, to)| (at - to).powi(2)).sum::<f64>().sqrt()
     }
 
-    /// How far `name`'s estimate is from `place`.
+    /// How far `name`'s estimate is from `place`, its height as its path manager takes it: less
+    /// what its first estimate's was off by, where its body first was, which the manager is told.
     pub fn estimate_off(&self, name: &str, place: [f64; 3]) -> f64 {
-        let Some(estimate) = self.estimate.get(name) else { return f64::INFINITY };
-        estimate.position.iter().zip(place).map(|(at, to)| (at - to).powi(2)).sum::<f64>().sqrt()
+        let (Some(estimate), Some(began), Some(first)) =
+            (self.estimate.get(name), self.began.get(name), self.first.get(name))
+        else {
+            return f64::INFINITY;
+        };
+        let low = began.position[2] - first.position[2];
+        let [north, east, down] = estimate.position;
+        [north, east, down - low].iter().zip(place).map(|(at, to)| (at - to).powi(2)).sum::<f64>().sqrt()
     }
 
     /// Whether `name`'s manager is in `phase` at `waypoint`.
