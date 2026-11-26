@@ -1,6 +1,7 @@
 //! A world that steps itself in step with whatever answers it: it takes its next step when it is
 //! told the last has been answered, however long that takes, and as fast as that is. While
-//! something was lately changed on its runtime it goes no faster than the wall clock.
+//! something was lately changed on its runtime it goes no faster than the wall clock; nor while
+//! it is told that no one answers, when there is nothing to be in step with.
 #[path = "support/bench.rs"]
 mod bench;
 
@@ -8,7 +9,7 @@ use bench::*;
 use serde_json::json;
 use std::time::{Duration, Instant};
 use triq::prelude::*;
-use triq_physics_rapier::{WorldSettings, offer};
+use triq_physics_rapier::{Answer, WorldSettings, offer};
 
 #[test]
 fn in_step_the_world_takes_its_next_step_when_the_last_is_answered_and_not_before() -> triq::Result {
@@ -24,13 +25,13 @@ fn in_step_the_world_takes_its_next_step_when_the_last_is_answered_and_not_befor
         if asked % 3 != 0 {
             assert!(asked % 3 == 1 || waited >= last, "it had waited {waited:?} after {last:?}");
             last = waited;
-            return Ok(false);
+            return Ok(Answer::Wait);
         }
         steps += 1;
         if steps == 100 {
             runtime.shutdown();
         }
-        Ok(true)
+        Ok(Answer::Go)
     })?;
     assert_eq!((asked, steps), (300, 100));
     assert!((physics.time() - 100.0 * DT).abs() < 1e-12, "{}", physics.time());
@@ -38,7 +39,7 @@ fn in_step_the_world_takes_its_next_step_when_the_last_is_answered_and_not_befor
 }
 
 #[test]
-fn in_step_with_nothing_to_wait_for_the_world_goes_far_faster_than_the_wall_clock() -> triq::Result {
+fn in_step_answered_at_once_the_world_goes_far_faster_than_the_wall_clock() -> triq::Result {
     // Twenty thousand steps, fifty seconds of the world's time, answered at once: in a small part
     // of fifty seconds.
     let runtime = Runtime::new(&unique("free"))?;
@@ -49,7 +50,7 @@ fn in_step_with_nothing_to_wait_for_the_world_goes_far_faster_than_the_wall_cloc
         if steps == 20_000 {
             runtime.shutdown();
         }
-        Ok(true)
+        Ok(Answer::Go)
     })?;
     let wall = started.elapsed().as_secs_f64();
     assert!((physics.time() - 50.0).abs() < 1e-9, "{}", physics.time());
@@ -76,7 +77,7 @@ fn in_step_a_change_made_on_its_runtime_has_the_world_at_the_wall_clocks_pace_fo
     let mut seen: Vec<(f64, f64)> = Vec::new();
     physics.run_in_step(|time, _| {
         seen.push((started.elapsed().as_secs_f64(), time));
-        Ok(true)
+        Ok(Answer::Go)
     })?;
     other.join().expect("the other program ends")?;
     let before = seen.iter().rfind(|(wall, _)| *wall < 0.3).expect("it stepped before the change");
@@ -86,5 +87,25 @@ fn in_step_a_change_made_on_its_runtime_has_the_world_at_the_wall_clocks_pace_fo
     let (wall, world) = (to.0 - from.0, to.1 - from.1);
     assert!(wall > 0.3, "it ended {wall} s after half a second in");
     assert!(world <= wall + 2.0 * DT && world >= wall / 2.0, "in {wall} s the world went on {world} s");
+    Ok(())
+}
+
+#[test]
+fn in_step_with_no_one_to_answer_the_world_keeps_the_wall_clocks_pace() -> triq::Result {
+    // Told that no one answers, there is nothing to be in step with: half a second of the wall
+    // clock is half a second of the world's time, and no more.
+    let name = unique("noone");
+    let runtime = Runtime::new(&name)?;
+    let mut physics = offer(&runtime, WorldSettings::default())?;
+    let other = std::thread::spawn(move || -> triq::Result {
+        std::thread::sleep(Duration::from_millis(500));
+        triq::Remote::open(&name)?.shutdown()
+    });
+    let started = Instant::now();
+    physics.run_in_step(|_, _| Ok(Answer::NoOne))?;
+    let wall = started.elapsed().as_secs_f64();
+    other.join().expect("the other program ends")?;
+    let world = physics.time();
+    assert!(world <= wall + DT && world >= wall / 2.0, "the world is at {world} s after {wall} s");
     Ok(())
 }
