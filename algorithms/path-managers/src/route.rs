@@ -109,6 +109,12 @@ pub struct RouteSettings {
     /// flight. A new value is learned from the next estimate. Not given, the estimate's height
     /// is taken as it is.
     pub start_height: Option<f64>,
+    /// Seconds over which it lets go of what it learned where the vehicle started, if it does:
+    /// t seconds on it takes the estimate's height to be off by e^(−t/memory) of what it was off
+    /// by there. What an estimate's height is off by wanders, and what it was says less of it as
+    /// time goes on: whoever estimates it knows how long that takes. Not given, what was learned
+    /// is kept for good.
+    pub start_memory: Option<f64>,
 }
 
 impl Default for RouteSettings {
@@ -134,6 +140,7 @@ impl Default for RouteSettings {
             // under 1% of their thrust, as it would be lower too.
             min_height: 0.5,
             start_height: None,
+            start_memory: None,
         }
     }
 }
@@ -148,6 +155,9 @@ impl RouteSettings {
         }
         if let Some(height) = self.start_height.filter(|height| !(height.is_finite() && *height >= 0.0)) {
             return Err(format!("start_height is {height}: it must be 0 or more, or not given"));
+        }
+        if let Some(memory) = self.start_memory.filter(|memory| !(memory.is_finite() && *memory > 0.0)) {
+            return Err(format!("start_memory is {memory} s: it must be more than zero, or not given"));
         }
         let more = [
             ("takeoff_height", self.takeoff_height),
@@ -245,10 +255,11 @@ pub struct Route {
     land: bool,
     /// The takeoff it woke to, while that is the leg it flies.
     rise: Option<Rise>,
-    /// How far down of where the vehicle is its estimate has it, learned where it was told how
-    /// high the vehicle started: what it takes from every estimate's down, and adds to what it
-    /// sends. None until it has learned it, and while it is told nothing of where it starts.
-    reads_low: Option<f64>,
+    /// How far down of where the vehicle was its estimate had it where it was told how high the
+    /// vehicle started, and the estimate's time then: what it takes from every estimate's down,
+    /// and adds to what it sends, less what it has let go of since. None until it has learned it,
+    /// and while it is told nothing of where it starts.
+    reads_low: Option<(f64, f64)>,
 }
 
 /// A takeoff from where the vehicle stands when the route wakes.
@@ -491,9 +502,9 @@ impl Route {
     /// again, silent and with no mission.
     ///
     /// Told how high the vehicle starts, `start_height`, it takes the first estimate's height to be
-    /// that, and every estimate's height to be off by as much as that one's was: what it sends is
-    /// for the estimate as it reads, so that whoever follows it on that estimate is where the route
-    /// means.
+    /// that, and every estimate's height to be off by as much as that one's was, or by what is left
+    /// of that after its `start_memory`: what it sends is for the estimate as it reads, so that
+    /// whoever follows it on that estimate is where the route means.
     pub fn step(&mut self, estimate: &Motion) -> Result<Option<(Trajectory, Navigation)>, String> {
         check_estimate(estimate)?;
         match self.age(estimate.time) {
@@ -504,7 +515,12 @@ impl Route {
         self.last = Some(estimate.time);
         let [north, east, down] = estimate.position;
         let low = match self.settings.start_height {
-            Some(height) => *self.reads_low.get_or_insert(down - (self.settings.ground - height)),
+            Some(height) => {
+                let learned = (down - (self.settings.ground - height), estimate.time);
+                let (low, at) = *self.reads_low.get_or_insert(learned);
+                // What it learned says less of the estimate as time goes on.
+                self.settings.start_memory.map_or(low, |memory| low * (-(estimate.time - at) / memory).exp())
+            }
             None => 0.0,
         };
         let sent = self.answer(&Motion { position: [north, east, down - low], ..*estimate })?;
