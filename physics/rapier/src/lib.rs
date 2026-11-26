@@ -26,7 +26,7 @@ mod kinds;
 mod physics;
 pub mod world;
 
-pub use physics::{CATCH_UP, Physics, next_step};
+pub use physics::{ATTENTION, Attention, CATCH_UP, Physics, next_step, step_takes};
 
 use serde::{Deserialize, Serialize};
 use std::ops::RangeInclusive;
@@ -57,6 +57,12 @@ pub fn offer(runtime: &triq::Runtime, settings: WorldSettings) -> triq::Result<P
 pub struct WorldSettings {
     /// How many steps it takes a second: from 1 to 10,000.
     pub rate_hz: f64,
+    /// How many seconds of its time [`Physics::run`] steps through in a second of the wall
+    /// clock: 1 by default, the wall clock's own pace, and more than 0 to 1,000. Whatever drives
+    /// its bodies then has a step's time over this to answer each step in. While a person has
+    /// lately changed something on its runtime, a world faster than the wall clock keeps the wall
+    /// clock's pace ([`ATTENTION`]).
+    pub speed: f64,
 }
 
 /// The steps a second a world may take: slower is not a simulation, and faster is a step of
@@ -67,21 +73,27 @@ const RATES: RangeInclusive<f64> = 1.0..=10_000.0;
 /// thousand kilometres, where a number still holds a place to a ten-billionth of a metre.
 const FARTHEST: f64 = 1e6;
 
+/// The most seconds of its time a world may be asked to step through in a second of the wall
+/// clock.
+const FASTEST: f64 = 1000.0;
+
 impl Default for WorldSettings {
     fn default() -> Self {
-        Self { rate_hz: 400.0 }
+        Self { rate_hz: 400.0, speed: 1.0 }
     }
 }
 
 impl WorldSettings {
     /// Why these cannot be a world's settings, if they cannot.
     pub fn check(&self) -> Result<(), String> {
-        let rate_hz = self.rate_hz;
-        if RATES.contains(&rate_hz) {
-            Ok(())
-        } else {
-            Err(format!("rate_hz is {rate_hz}: it must be from {} to {}", RATES.start(), RATES.end()))
+        let (rate_hz, speed) = (self.rate_hz, self.speed);
+        if !RATES.contains(&rate_hz) {
+            return Err(format!("rate_hz is {rate_hz}: it must be from {} to {}", RATES.start(), RATES.end()));
         }
+        if !(speed > 0.0 && speed <= FASTEST) {
+            return Err(format!("speed is {speed}: it must be more than 0, and no more than {FASTEST}"));
+        }
+        Ok(())
     }
 }
 

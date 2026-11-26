@@ -17,6 +17,44 @@ use triq_message_types as wire;
 /// fall further behind with every step it races to catch up.
 pub const CATCH_UP: Duration = Duration::from_millis(100);
 
+/// How long a world faster than the wall clock keeps the wall clock's pace after something was
+/// changed on its runtime: a node made or removed, a connection, settings, or a node saying that
+/// something new is wrong. What a person does with a tool is then done, and seen, at a person's
+/// pace.
+pub const ATTENTION: Duration = Duration::from_secs(5);
+
+/// How often a world faster than the wall clock looks whether something was changed.
+const GLANCE: Duration = Duration::from_millis(100);
+
+/// How long a step of `dt` seconds of the world's time takes of the wall clock, for a world that
+/// goes `speed` times as fast as it.
+pub fn step_takes(dt: f64, speed: f64) -> Duration {
+    Duration::from_secs_f64(dt / speed)
+}
+
+/// Whether something was lately changed on a runtime, by its revision, which moves when
+/// something is.
+#[derive(Debug, Clone, Copy)]
+pub struct Attention {
+    revision: u64,
+    until: Option<Instant>,
+}
+
+impl Attention {
+    /// None yet, for a runtime at `revision`.
+    pub fn new(revision: u64) -> Self {
+        Self { revision, until: None }
+    }
+
+    /// The runtime is at `revision` at `now`: whether it moved within [`ATTENTION`] before.
+    pub fn given(&mut self, revision: u64, now: Instant) -> bool {
+        if revision != self.revision {
+            (self.revision, self.until) = (revision, Some(now + ATTENTION));
+        }
+        self.until.is_some_and(|until| now < until)
+    }
+}
+
 /// When the step after one due at `due`, and taken at `now`, is due: a step after `due`, so that a
 /// late wake is caught up, unless `now` is more than [`CATCH_UP`] late. Then a step after `now`,
 /// and the time it was late is let go.
@@ -24,9 +62,41 @@ pub fn next_step(due: Instant, step: Duration, now: Instant) -> Instant {
     if now.saturating_duration_since(due) > CATCH_UP { now + step } else { due + step }
 }
 
+/// The pace of a world that steps itself: its speed, or the wall clock's own while something was
+/// lately changed on its runtime.
+struct Pace {
+    speed: f64,
+    attention: Attention,
+    /// When it last looked at the runtime's revision, and what it made of it.
+    glanced: Instant,
+    attending: bool,
+}
+
+impl Pace {
+    fn new(runtime: &Runtime, speed: f64) -> Self {
+        let attention = Attention::new(runtime.inventory().revision);
+        Self { speed, attention, glanced: Instant::now(), attending: false }
+    }
+
+    /// How many times the wall clock's pace the world goes at `now`. A world no faster than the
+    /// wall clock is not held back for anyone, and does not look.
+    fn speed(&mut self, runtime: &Runtime, now: Instant) -> f64 {
+        if self.speed <= 1.0 {
+            return self.speed;
+        }
+        if now.saturating_duration_since(self.glanced) >= GLANCE {
+            self.glanced = now;
+            self.attending = self.attention.given(runtime.inventory().revision, now);
+        }
+        if self.attending { 1.0 } else { self.speed }
+    }
+}
+
 /// A world whose bodies are nodes of the program's runtime, which the program steps.
 pub struct Physics<'r> {
     runtime: &'r Runtime,
+    /// Seconds of its time it steps through in a second of the wall clock, when it steps itself.
+    speed: f64,
     world: World,
     /// The bodies of each kind.
     kinds: Vec<Box<dyn Bodies>>,
@@ -52,16 +122,19 @@ impl<'r> Physics<'r> {
             Box::new(BodiesOf::<FixedWing>::offer(runtime)?),
         ];
         let ports = runtime.attach(WORLD)?;
-        Ok(Self { runtime, world: World::new(1.0 / settings.rate_hz), kinds, ports })
+        Ok(Self { runtime, speed: settings.speed, world: World::new(1.0 / settings.rate_hz), kinds, ports })
     }
 
-    /// Step the world on the wall clock, at its rate, until the runtime is asked to stop. A step
-    /// is taken once the wall clock reaches the world's time after it. Woken late, it steps
-    /// without waiting until it has caught up, as long as it is no more than [`CATCH_UP`] behind;
-    /// further behind than that, the world's time slips behind the wall clock's.
+    /// Step the world on the wall clock, at its rate and its speed, until the runtime is asked to
+    /// stop. A step is taken once the wall clock reaches the world's time after it, over its
+    /// speed. Woken late, it steps without waiting until it has caught up, as long as it is no
+    /// more than [`CATCH_UP`] behind; further behind than that, the world's time slips behind.
+    ///
+    /// A world faster than the wall clock keeps the wall clock's pace for [`ATTENTION`] after
+    /// something was changed on its runtime, and then goes on at its speed.
     pub fn run(&mut self) -> triq::Result {
-        let step = Duration::from_secs_f64(self.world.dt());
-        let mut due = Instant::now() + step;
+        let mut pace = Pace::new(self.runtime, self.speed);
+        let mut due = Instant::now() + step_takes(self.world.dt(), self.speed);
         while !self.runtime.stopping() {
             let now = Instant::now();
             if now < due {
@@ -69,7 +142,7 @@ impl<'r> Physics<'r> {
                 continue;
             }
             self.step()?;
-            due = next_step(due, step, now);
+            due = next_step(due, step_takes(self.world.dt(), pace.speed(self.runtime, now)), now);
         }
         Ok(())
     }
