@@ -9,7 +9,19 @@
 //! told otherwise. No camera sends more pictures than that.
 use triq::Runtime;
 
+/// What this program takes: said, and nothing else done, when it is started with `--help`.
+const TAKES: &str = "\
+usage: triq-simulator-bevy [runtime name] [--headless] [--fps <frames>]
+  a Bevy scene that offers rig and camera nodes, and draws the bodies of a physics world
+  runtime name      what its runtime is called: bevy, unless another is given
+  --headless        without a window
+  --fps <frames>    how many frames a second, when it keeps time itself: 60, unless told otherwise";
+
 fn main() -> triq::Result {
+    if std::env::args().any(|told| told == "--help" || told == "-h") {
+        println!("{TAKES}");
+        return Ok(());
+    }
     let (mut name, mut headless, mut fps) = ("bevy".to_owned(), false, 60.0);
     let mut arguments = std::env::args().skip(1);
     while let Some(argument) = arguments.next() {

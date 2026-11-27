@@ -8,7 +8,17 @@ use triq_algorithm_controllers::{
     CASCADE, FLATNESS_FOLLOWER, QUATERNION, SIGNAL_GENERATOR, TRAJECTORY_FOLLOWER, VELOCITY_COMMANDER,
 };
 
+/// What this program takes: said, and nothing else done, when it is started with `--help`.
+const TAKES: &str = "\
+usage: triq-algorithm-controllers [runtime name]
+  a runtime that offers the controllers and the followers of a flight stack
+  runtime name      what its runtime is called: controllers, unless another is given";
+
 fn main() -> triq::Result {
+    if std::env::args().any(|told| told == "--help" || told == "-h") {
+        println!("{TAKES}");
+        return Ok(());
+    }
     let name = std::env::args().nth(1).unwrap_or_else(|| "controllers".into());
     let rt = Runtime::new(&name)?;
     triq_algorithm_controllers::offer(&rt)?;
