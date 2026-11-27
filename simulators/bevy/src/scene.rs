@@ -70,6 +70,20 @@ pub struct Drawn {
     pub shape: u32,
 }
 
+/// The window's own view: the camera on whose picture the name of each body is written.
+#[derive(Component, Debug, Clone, Copy, Default)]
+pub struct Overview;
+
+/// The name of a body, written over it on the window's own view: which body it is the name of.
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NameOf(pub Entity);
+
+/// How wide the room for a name is, in pixels: the name stands in the middle of it. A name is
+/// 32 letters at the longest.
+const NAME_WIDTH: f32 = 300.0;
+/// How far over the top of its body the foot of a name is, in metres.
+const NAME_OVER: f32 = 0.15;
+
 /// What the `bodies` node keeps from one frame to the next.
 #[derive(Default)]
 struct Drawer {
@@ -180,7 +194,7 @@ pub fn app(runtime: Runtime, headless: bool, fps: f64) -> triq::Result<App> {
         .add_systems(Startup, build_world)
         .add_systems(PreUpdate, serve_requests)
         .add_systems(FixedUpdate, move_rigs)
-        .add_systems(Update, (place_cameras, draw_bodies))
+        .add_systems(Update, (place_cameras, (draw_bodies, name_bodies).chain()))
         .add_systems(Last, (report_problems, stop_when_asked));
     Ok(app)
 }
@@ -487,6 +501,57 @@ fn draw_bodies(
     *said = listed.problems;
 }
 
+/// Write the name of each body over it on the window's own view, and take away the names of
+/// the bodies that are gone. A name's middle is over its body's, and its foot over the body's
+/// top. Without a window there is no such view and nothing is written: the pictures a camera
+/// node sends are what it sees.
+fn name_bodies(
+    mut commands: Commands,
+    view: Query<(Entity, &Camera, &Transform), With<Overview>>,
+    bodies: Query<(Entity, &Drawn, &Transform)>,
+    mut names: Query<(Entity, &NameOf, &mut Node, &mut Visibility)>,
+) {
+    let Ok((view, camera, from)) = view.single() else { return };
+    let (from, picture) = (GlobalTransform::from(*from), camera.logical_viewport_size());
+    let mut named = HashSet::new();
+    for (name, of, mut node, mut seen) in &mut names {
+        let Ok((_, _, at)) = bodies.get(of.0) else {
+            commands.entity(name).despawn();
+            continue;
+        };
+        named.insert(of.0);
+        let over = at.translation + Vec3::Y * (at.scale.y / 2.0 + NAME_OVER);
+        // What is behind the view, or further than it draws, has no place on its picture.
+        let place = picture.and_then(|picture| Some((camera.world_to_viewport(&from, over).ok()?, picture)));
+        *seen = match place {
+            Some((point, picture)) => {
+                (node.left, node.bottom) = (px(point.x - NAME_WIDTH / 2.0), px(picture.y - point.y));
+                Visibility::Inherited
+            }
+            None => Visibility::Hidden,
+        };
+    }
+    // A body with no name yet is given one, which is placed at the next frame.
+    for (body, drawn, _) in bodies.iter().filter(|(body, ..)| !named.contains(body)) {
+        let room = Node {
+            position_type: PositionType::Absolute,
+            width: px(NAME_WIDTH),
+            left: px(0),
+            bottom: px(0),
+            ..default()
+        };
+        commands.spawn((
+            NameOf(body),
+            Text::new(drawn.name.clone()),
+            TextFont { font_size: FontSize::Px(14.0), ..default() },
+            TextLayout::justify(Justify::Center),
+            room,
+            Visibility::Hidden,
+            UiTargetCamera(view),
+        ));
+    }
+}
+
 /// Where Bevy puts a body: placed and turned as it is listed, and as large.
 fn scaled(shown: Shown) -> Transform {
     placed(shown.position, shown.attitude).with_scale(Vec3::splat(shown.size))
@@ -597,6 +662,7 @@ fn build_world(
 /// lower it, and Shift makes it faster.
 pub fn overview() -> impl Bundle {
     (
+        Overview,
         Camera3d::default(),
         Transform::from_xyz(12.0, 10.0, 16.0).looking_at(Vec3::new(0.0, 0.5, -1.0), Vec3::Y),
         FreeCamera { mouse_key_cursor_grab: MouseButton::Left, ..default() },

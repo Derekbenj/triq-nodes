@@ -68,6 +68,13 @@ the view the way it looks and sideways, E and Q raise and lower it, Shift
 makes it faster. It is Bevy's free camera. What the cameras see is not in the
 window: that is for a view to show.
 
+The name of each body is written over it in the window, as its world lists
+it: `alpha.body` is the body of the quadcopter `alpha`. A name is over its
+body however far off that is, and is not hidden by what stands before the
+body, so that a body is found by it. The names are on the window's view
+alone: a camera node sends what it sees, with nothing written on it, and a
+program run without a window writes none.
+
 The second program is a window that offers two kinds of view: `frame_view`,
 which draws a camera's pictures, and `pose_view`, which says where a rig is.
 The workbench creates and wires them like any other node.
@@ -78,7 +85,7 @@ The workbench creates and wires them like any other node.
 | `rig.rs` | 104 | how a rig moves, and where its mounts are |
 | `bodies.rs` | 290 | what each shape is drawn as, and which bodies are drawn and where, as plain data |
 | `frames.rs` | 21 | north, east and down, as Bevy has them |
-| `scene.rs` | 604 | `app`: nodes inside an engine's own loop, and the bodies drawn; `runtime`, the runtime it keeps, on which a program offers a group of its kinds |
+| `scene.rs` | 670 | `app`: nodes inside an engine's own loop, the bodies drawn, and their names written over them; `runtime`, the runtime it keeps, on which a program offers a group of its kinds |
 
 The messages (`XboxState`, `Pose`, `Mounts`, `Frame`, `Body`, `World`) are in
 `triq-message-types`.

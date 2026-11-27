@@ -27,7 +27,7 @@ mod scene;
 
 pub use rig::RigState;
 #[cfg(feature = "engine")]
-pub use scene::{BODIES, CAMERA, Drawn, RIG, app, overview, runtime};
+pub use scene::{BODIES, CAMERA, Drawn, NameOf, Overview, RIG, app, overview, runtime};
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
