@@ -1,18 +1,22 @@
 //! How the bodies of a physics world are drawn: the parts of each shape and which lists are kept,
 //! with no engine; then the program itself, built as its `main` builds it without a window and
 //! stepped here, with pretend worlds in a runtime of the test's own wired to its `bodies` node.
+//! Last, the name of each body, written over it on the window's own view: here on a view of the
+//! test's own, a camera with a picture to draw on in place of a window.
 //!
 //! A body's size is the width of the smallest ball about its centre that holds all of it. The
 //! parts of a shape are those of a body one metre in size.
 use bevy::app::PluginsState;
+use bevy::camera::RenderTarget;
 use bevy::camera::primitives::Aabb;
 use bevy::color::Color;
 use bevy::math::Vec3A;
 use bevy::pbr::{MeshMaterial3d, StandardMaterial};
 use bevy::prelude::{
-    App, Assets, Changed, Children, Entity, GlobalTransform, Last, Mesh3d, Name, Query, ResMut, Resource, Transform,
-    Vec3, With,
+    App, Assets, Camera3d, Changed, Children, Entity, GlobalTransform, Image, Last, Mesh3d, Name, Node,
+    PerspectiveProjection, Projection, Query, ResMut, Resource, Text, Transform, Val, Vec2, Vec3, Visibility, With,
 };
+use bevy::render::render_resource::TextureFormat;
 use bevy::time::TimeUpdateStrategy;
 use std::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2};
 use std::time::{Duration, Instant};
@@ -20,7 +24,7 @@ use triq::prelude::*;
 use triq::{NodeInfo, Remote};
 use triq_message_types::{Body, World, shapes};
 use triq_simulator_bevy::bodies::{self, Part, Shown, Solid, Worlds};
-use triq_simulator_bevy::{BODIES, Drawn, frames};
+use triq_simulator_bevy::{BODIES, Drawn, NameOf, Overview, frames};
 
 const ALL: [u32; 5] = [shapes::BALL, shapes::BOX, shapes::UNICYCLE, shapes::MULTIROTOR, shapes::FIXED_WING];
 
@@ -779,5 +783,117 @@ fn two_bodies_of_one_name_in_a_list_are_drawn_as_one_that_is_not_made_anew_when_
     let node = scene.node()?;
     assert_eq!(node.errors, 1, "said once while it lasts: {node:?}");
     assert!(node.last_error.unwrap_or_default().contains("twin"));
+    Ok(())
+}
+
+/// A view for the names to be written on, in place of a window's: a camera whose picture is 800
+/// by 600, 2 m up over the world's origin, level and looking north, 60° from top to bottom.
+fn view(scene: &mut Scene) -> Entity {
+    let world = scene.app.world_mut();
+    let picture = Image::new_target_texture(800, 600, TextureFormat::Rgba8UnormSrgb, None);
+    let picture = world.resource_mut::<Assets<Image>>().add(picture);
+    let lens = PerspectiveProjection { fov: 60f32.to_radians(), aspect_ratio: 800.0 / 600.0, ..Default::default() };
+    let level = Transform::from_translation(Vec3::from_array(frames::position([0.0, 0.0, -2.0])));
+    world
+        .spawn((
+            Overview,
+            Camera3d::default(),
+            Projection::Perspective(lens),
+            RenderTarget::Image(picture.into()),
+            level,
+        ))
+        .id()
+}
+
+/// The names written on the view, in order: what each says, where on the picture the middle of
+/// its foot is, in pixels from the left and from the top, and whether it is to be seen.
+fn names(scene: &mut Scene) -> Vec<(String, Vec2, bool)> {
+    let px = |length: Val| match length {
+        Val::Px(length) => length,
+        other => panic!("a name is placed in pixels, not {other:?}"),
+    };
+    let world = scene.app.world_mut();
+    let mut names: Vec<(String, Vec2, bool)> = world
+        .query::<(&NameOf, &Text, &Node, &Visibility)>()
+        .iter(world)
+        .map(|(_, text, node, seen)| {
+            let foot = Vec2::new(px(node.left) + px(node.width) / 2.0, 600.0 - px(node.bottom));
+            (text.0.clone(), foot, *seen != Visibility::Hidden)
+        })
+        .collect();
+    names.sort_by(|a, b| a.0.cmp(&b.0));
+    names
+}
+
+/// How far from the middle of the view's picture, in pixels, something is drawn that is `across`
+/// metres to the side of where the view looks, or above it, `ahead` metres on: the picture is
+/// 600 high for the 60° it sees, so half of it is `ahead` times the tangent of 30°.
+fn pixels(across: f32, ahead: f32) -> f32 {
+    across / (ahead * 30f32.to_radians().tan()) * 300.0
+}
+
+#[test]
+fn the_name_of_each_body_is_written_over_it_on_the_windows_own_view() -> triq::Result {
+    let mut scene = Scene::new("named", 1, STEP)?;
+    view(&mut scene);
+    // A ball a metre wide 10 m north of the view and level with it; a multirotor as far on,
+    // 3 m to the east; and a ball as far behind the view.
+    let ahead = Body::new("alpha.body", shapes::BALL, 1.0, [10.0, 0.0, -2.0], LEVEL);
+    let right = Body::new("bravo.body", shapes::MULTIROTOR, 1.0, [10.0, 3.0, -2.0], LEVEL);
+    let behind = Body::new("charlie.body", shapes::BALL, 1.0, [-10.0, 0.0, -2.0], LEVEL);
+    let list = [ahead, right, behind];
+    scene.show(0, &list, |seen| seen.len() == 3);
+    // The view's picture has its size a frame after it is made, and a name its place a frame on.
+    let written = |scene: &mut Scene, list: &[Body], count: usize| {
+        for _ in 0..30 {
+            scene.show(0, list, |_| true);
+            let names = names(scene);
+            if names.len() == count && names.iter().filter(|name| name.2).count() >= count.min(2) {
+                return names;
+            }
+        }
+        panic!("the names were not written: {:?}", names(scene))
+    };
+    let named = written(&mut scene, &list, 3);
+    assert_eq!(
+        named.iter().map(|name| name.0.as_str()).collect::<Vec<_>>(),
+        ["alpha.body", "bravo.body", "charlie.body"]
+    );
+
+    // Each name is over its body: its middle where the body's is across the picture, and its
+    // foot above the top of the body, which is half a metre over its centre, and near it.
+    let top = 300.0 - pixels(0.5, 10.0);
+    let (alpha, bravo, charlie) = (&named[0], &named[1], &named[2]);
+    assert!(alpha.2 && (alpha.1.x - 400.0).abs() < 1.0, "{alpha:?}");
+    assert!(alpha.1.y < top && alpha.1.y > top - 20.0, "{alpha:?}, over {top}");
+    assert!(bravo.2 && (bravo.1.x - (400.0 + pixels(3.0, 10.0))).abs() < 1.0, "{bravo:?}");
+    assert!((bravo.1.y - alpha.1.y).abs() < 1.0, "as high over the picture as the other: {bravo:?}");
+    // What is behind the view has no place on its picture: its name is not to be seen.
+    assert!(!charlie.2, "{charlie:?}");
+
+    // A body that moves takes its name along: 2 m higher, and twice as large, its name is over
+    // its top there.
+    let higher = Body { size: 2.0, position: [10.0, 0.0, -4.0], ..ahead };
+    let named = written(&mut scene, &[higher, right, behind], 3);
+    let top = 300.0 - pixels(2.0 + 1.0, 10.0);
+    assert!(named[0].1.y < top && named[0].1.y > top - 20.0, "{:?}, over {top}", named[0]);
+    assert!((named[0].1.x - 400.0).abs() < 1.0, "{:?}", named[0]);
+
+    // A body that is listed no more takes its name with it.
+    let named = written(&mut scene, &[higher, behind], 2);
+    assert_eq!(named.iter().map(|name| name.0.as_str()).collect::<Vec<_>>(), ["alpha.body", "charlie.body"]);
+    Ok(())
+}
+
+#[test]
+fn no_names_are_written_where_there_is_no_view_to_write_them_on() -> triq::Result {
+    // Without a window the program has no view of its own: the pictures its cameras send are
+    // what they see, with nothing written on them.
+    let mut scene = Scene::new("unnamed", 1, STEP)?;
+    let list = [ball("a", 1.0), ball("b", 2.0)];
+    for _ in 0..10 {
+        scene.show(0, &list, |seen| seen.len() == 2);
+    }
+    assert_eq!(names(&mut scene), []);
     Ok(())
 }
