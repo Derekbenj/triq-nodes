@@ -765,6 +765,39 @@ What was found on its estimate, and how it stands:
   vehicle still (`algorithms/controllers`' README). What a silence costs a quadcopter here is not
   flown yet.
 
+## When two collide
+
+`tests/collisions.rs` flies two quadcopters at each other in rapier's world, over triq, each on
+its body's own state, and says what becomes of each. Each flies a straight leg through one
+place in the air, timed so that both are there at the leg's fastest; a quadcopter collides as
+its box, 0.74 by 0.74 by 0.2 m. They are watched for 25 s after they meet.
+
+```sh
+cargo test --release -p triq-stack-quadcopter --test collisions -- --ignored --nocapture
+```
+
+prints a line for each of 70 of them, in some three minutes. One run, of which another differs
+in the numbers but not in who flies on:
+
+| Where and how | How many | What became of them |
+| --- | --- | --- |
+| 10 m up; each at 1, 2, 3 and 5 m/s; head on, 90° and 30° apart, and one staying at the place; through the other's middle, 0.5 m to its side, and 0.15 m above it | 48 | every one of the 96 flies on to the end of its leg. Thrown over by 159° at the most, two of them past 90° and thirteen past 60°; the lowest any came was 4.0 m, head on at 5 m/s each |
+| 5, 3 and 1.5 m up; head on at 2, 3 and 5 m/s; through the middle and 0.15 m above | 18 | every one of the 36 flies on. Four came down onto the ground, all of them at 5 m/s each, thrown over by 121° to 160° on the way, and took off from it again |
+| two sent to hold at one place, 10 and 3 m up, a minute on | 2 | both hold beside each other at it, tilted 12° at the most as they came together |
+| four sent to hold at one place, the same | 2 | one or two hold at it and the others hover against them, further than half a metre from it; none comes down |
+
+None of the nodes of any of them said that anything was wrong. The one head on at 3 m/s each is
+held as a test, `two_quadcopters_that_meet_head_on_at_the_speed_of_a_mission_both_fly_on`.
+
+So a collision in the air is not what leaves a quadcopter on the ground: the cascade rights one
+thrown over by more than a right angle, given the height it loses meanwhile, and one that came
+down level takes off again. What was seen by hand and is not among these: of twelve flown on
+crossing missions for some minutes, four lay on the ground afterwards, two on their backs, one
+tipped 130° and one leaning 50° on another, their stacks running and asking their rotors for
+their least thrust or their most. A quadcopter on its back asks its least thrust, which presses
+it down, and nothing in the stack turns it over or says that it lies there. How one comes to
+lie so has not been flown here.
+
 ## What it costs
 
 A quadcopter is no threads of its own. The program has six however many quadcopters it has: its
@@ -982,6 +1015,7 @@ takes off for some 50 s; five minutes of the wall clock for any flight.
 | `tests/settings.rs` | the estimator's settings from its sensors', and the margin and the heights |
 | `tests/awaited.rs`, `tests/in_step.rs` | who a world in step waits for, with no runtime; and a quadcopter flown in step over triq |
 | `tests/offer.rs`, `tests/quadcopters.rs` | the kinds over triq; `tests/support/bench.rs` is the test's node and its waits |
+| `tests/collisions.rs` | two flown at each other, and what becomes of each: a report, and one of them held as a test |
 
 ## Left out
 
