@@ -19,9 +19,35 @@ fn the_program_says_what_it_takes_and_ends_without_starting_a_runtime() {
     let said = program.wait_with_output().expect("what it said");
     let text = String::from_utf8_lossy(&said.stdout);
     assert!(said.status.success(), "{text}");
-    assert!(text.starts_with("usage: triq-stack-quadcopter [runtime name] [--speed <times>] [--lock-step]"), "{text}");
-    for named in ["runtime name", "--speed <times>", "--lock-step", "--help", "quadcopter"] {
+    assert!(
+        text.starts_with("usage: triq-stack-quadcopter [--runtime <name>] [--speed <times>] [--lock-step]"),
+        "{text}"
+    );
+    for named in ["--runtime <name>", "--speed <times>", "--lock-step", "--help", "quadcopter"] {
         assert!(text.lines().skip(1).any(|line| line.contains(named)), "nothing about {named}: {text}");
+    }
+}
+
+/// Its runtime is called what follows `--runtime`, among whatever else it is told, or a name
+/// that stands alone.
+#[test]
+fn its_runtime_is_called_what_follows_runtime_or_a_name_that_stands_alone() {
+    let is_a_runtime = |name: &str| triq::discover().is_ok_and(|all| all.iter().any(|each| each.runtime == name));
+    for (tag, before) in [("said", &["--speed", "2", "--runtime"][..]), ("alone", &[][..])] {
+        let name = format!("t{}-quadcopter-{tag}", std::process::id());
+        let mut told = Command::new(env!("CARGO_BIN_EXE_triq-stack-quadcopter"));
+        let mut program =
+            told.args(before).arg(&name).stdout(Stdio::null()).stderr(Stdio::null()).spawn().expect("start it");
+        // A program takes a while to start on a machine that is busy with something else.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !is_a_runtime(&name) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let found = is_a_runtime(&name);
+        let asked = triq::Remote::open(&name).and_then(|remote| remote.shutdown());
+        _ = program.kill();
+        _ = program.wait();
+        assert!(found && asked.is_ok(), "told {before:?} and {name}, it is no runtime called that");
     }
 }
 

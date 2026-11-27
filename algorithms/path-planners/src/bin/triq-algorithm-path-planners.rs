@@ -1,13 +1,14 @@
-//! `triq-algorithm-path-planners [runtime name]`: a runtime that offers `path_planner` nodes.
+//! `triq-algorithm-path-planners [--runtime <name>]`: a runtime that offers `path_planner` nodes.
 //! Each sends the mission its settings are on `mission`, once a second.
 use triq::Runtime;
 use triq_algorithm_path_planners::PLANNER;
 
 /// What this program takes: said, and nothing else done, when it is started with `--help`.
 const TAKES: &str = "\
-usage: triq-algorithm-path-planners [runtime name]
+usage: triq-algorithm-path-planners [--runtime <name>]
   a runtime that offers path_planner nodes
-  runtime name      what its runtime is called: path-planners, unless another is given
+  --runtime <name>  what its runtime is called: path-planners, unless another is given
+                    a name alone says the same
   --help            say this, and do nothing else";
 
 fn main() -> triq::Result {
@@ -15,7 +16,8 @@ fn main() -> triq::Result {
         println!("{TAKES}");
         return Ok(());
     }
-    let name = std::env::args().nth(1).unwrap_or_else(|| "path-planners".into());
+    // Its runtime is called what follows `--runtime`, or a name that stands alone.
+    let name = std::env::args().skip(1).find(|told| told != "--runtime").unwrap_or_else(|| "path-planners".into());
     let rt = Runtime::new(&name)?;
     triq_algorithm_path_planners::offer(&rt)?;
     println!("runtime {name} offers {PLANNER}");

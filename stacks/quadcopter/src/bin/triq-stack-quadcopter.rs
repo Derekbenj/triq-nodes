@@ -1,4 +1,4 @@
-//! `triq-stack-quadcopter [runtime name] [--speed <times>] [--lock-step]`: a runtime with a
+//! `triq-stack-quadcopter [--runtime <name>] [--speed <times>] [--lock-step]`: a runtime with a
 //! physics world and every kind of node of a flight stack, which offers a quadcopter, its body and
 //! its stack, as one kind, on its body's state or on its own estimate, and steps the world at
 //! 400 Hz until it is asked to stop: on the wall clock; with `--speed`, at so many times the wall
@@ -10,9 +10,10 @@ use triq_stack_quadcopter::{QUADCOPTER, QUADCOPTER_TRUTH, Quadcopter, longest_na
 
 /// What this program takes: said, and nothing else done, when it is started with `--help`.
 const TAKES: &str = "\
-usage: triq-stack-quadcopter [runtime name] [--speed <times>] [--lock-step]
+usage: triq-stack-quadcopter [--runtime <name>] [--speed <times>] [--lock-step]
   a runtime with a physics world and a flight stack, which offers a quadcopter as one kind
-  runtime name      what its runtime is called: quadcopter, unless another is given
+  --runtime <name>  what its runtime is called: quadcopter, unless another is given
+                    a name alone says the same
   --speed <times>   the world at so many times the wall clock's pace: 1, unless told otherwise
   --lock-step       the world waits for every quadcopter's answer, and goes as fast as they do
   --help            say this, and do nothing else";
@@ -33,6 +34,8 @@ fn main() -> triq::Result {
                     Error::Mismatch("--speed takes a number: how many times the wall clock's pace".into())
                 })?;
             }
+            // The word says that the name follows: a name that stands alone is taken as well.
+            "--runtime" => {}
             _ => name = argument,
         }
     }

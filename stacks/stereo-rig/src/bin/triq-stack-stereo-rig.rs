@@ -1,4 +1,4 @@
-//! `triq-stack-stereo-rig [runtime name] [--headless] [--fps N]`: a rig flown with a game
+//! `triq-stack-stereo-rig [--runtime <name>] [--headless] [--fps N]`: a rig flown with a game
 //! controller, two cameras on it and the depth they see, in one program.
 //!
 //! It offers what triq-simulator-bevy offers, what triq-algorithm-stereo-depth offers, and
@@ -13,11 +13,12 @@ use triq_stack_stereo_rig::{FIRST, STEREO_RIG};
 
 /// What this program takes: said, and nothing else done, when it is started with `--help`.
 const TAKES: &str = "\
-usage: triq-stack-stereo-rig [runtime name] [--headless] [--fps <frames>]
+usage: triq-stack-stereo-rig [--runtime <name>] [--headless] [--fps <frames>]
   a rig flown with a game controller, two cameras on it and the depth they see, in one program
-  runtime name      what its runtime is called: stereo-rig, unless another is given
+  --runtime <name>  what its runtime is called: stereo-rig, unless another is given
+                    a name alone says the same
   --headless        without a window
-  --fps <frames>    how many frames a second, when it keeps time itself: 60, unless told otherwise
+  --fps <frames>    frames a second, when it keeps time itself: 60, unless told otherwise
   --help            say this, and do nothing else";
 
 fn main() -> triq::Result {
@@ -34,6 +35,8 @@ fn main() -> triq::Result {
                 let given = arguments.next().and_then(|number| number.parse().ok());
                 fps = given.ok_or_else(|| triq::Error::Other("--fps needs a number, such as --fps 120".into()))?;
             }
+            // The word says that the name follows: a name that stands alone is taken as well.
+            "--runtime" => {}
             other => name = other.to_owned(),
         }
     }
