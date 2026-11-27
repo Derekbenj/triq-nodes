@@ -6,7 +6,18 @@ use triq_physics_rapier::{
     DOUBLE_INTEGRATOR, FIXED_WING, MULTIROTOR, SINGLE_INTEGRATOR, UNICYCLE, WORLD, WorldSettings, offer,
 };
 
+/// What this program takes: said, and nothing else done, when it is started with `--help`.
+const TAKES: &str = "\
+usage: triq-physics-rapier [runtime name] [--speed <times>]
+  a runtime with a physics world, which offers a kind of body for each model
+  runtime name      what its runtime is called: physics, unless another is given
+  --speed <times>   the world at so many times the wall clock's pace: 1, unless told otherwise";
+
 fn main() -> triq::Result {
+    if std::env::args().any(|told| told == "--help" || told == "-h") {
+        println!("{TAKES}");
+        return Ok(());
+    }
     let (mut name, mut speed) = ("physics".to_owned(), 1.0);
     let mut arguments = std::env::args().skip(1);
     while let Some(argument) = arguments.next() {

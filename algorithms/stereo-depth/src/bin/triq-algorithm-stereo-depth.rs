@@ -4,7 +4,17 @@
 use triq::Runtime;
 use triq_algorithm_stereo_depth::KIND;
 
+/// What this program takes: said, and nothing else done, when it is started with `--help`.
+const TAKES: &str = "\
+usage: triq-algorithm-stereo-depth [runtime name]
+  a runtime that offers stereo_depth_cpu nodes
+  runtime name      what its runtime is called: depth-cpu, unless another is given";
+
 fn main() -> triq::Result {
+    if std::env::args().any(|told| told == "--help" || told == "-h") {
+        println!("{TAKES}");
+        return Ok(());
+    }
     let name = std::env::args().nth(1).unwrap_or_else(|| "depth-cpu".into());
     let rt = Runtime::new(&name)?;
     triq_algorithm_stereo_depth::offer(&rt)?;

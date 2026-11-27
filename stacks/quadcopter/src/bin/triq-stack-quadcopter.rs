@@ -8,7 +8,19 @@ use triq::Error;
 use triq_physics_rapier::{WORLD, WorldSettings};
 use triq_stack_quadcopter::{QUADCOPTER, QUADCOPTER_TRUTH, Quadcopter, longest_name, offer, run, runtime};
 
+/// What this program takes: said, and nothing else done, when it is started with `--help`.
+const TAKES: &str = "\
+usage: triq-stack-quadcopter [runtime name] [--speed <times>] [--lock-step]
+  a runtime with a physics world and a flight stack, which offers a quadcopter as one kind
+  runtime name      what its runtime is called: quadcopter, unless another is given
+  --speed <times>   the world at so many times the wall clock's pace: 1, unless told otherwise
+  --lock-step       the world waits for every quadcopter's answer, and goes as fast as they do";
+
 fn main() -> triq::Result {
+    if std::env::args().any(|told| told == "--help" || told == "-h") {
+        println!("{TAKES}");
+        return Ok(());
+    }
     let (mut name, mut speed, mut in_step) = ("quadcopter".to_owned(), 1.0, false);
     let mut arguments = std::env::args().skip(1);
     while let Some(argument) = arguments.next() {

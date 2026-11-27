@@ -4,7 +4,17 @@
 use triq::Runtime;
 use triq_algorithm_estimators::{GPS_HEIGHT, ROSCOPTER};
 
+/// What this program takes: said, and nothing else done, when it is started with `--help`.
+const TAKES: &str = "\
+usage: triq-algorithm-estimators [runtime name]
+  a runtime that offers estimator_gps_height and estimator_roscopter nodes
+  runtime name      what its runtime is called: estimators, unless another is given";
+
 fn main() -> triq::Result {
+    if std::env::args().any(|told| told == "--help" || told == "-h") {
+        println!("{TAKES}");
+        return Ok(());
+    }
     let name = std::env::args().nth(1).unwrap_or_else(|| "estimators".into());
     let rt = Runtime::new(&name)?;
     triq_algorithm_estimators::offer(&rt)?;

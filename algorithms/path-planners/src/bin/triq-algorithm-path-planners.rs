@@ -3,7 +3,17 @@
 use triq::Runtime;
 use triq_algorithm_path_planners::PLANNER;
 
+/// What this program takes: said, and nothing else done, when it is started with `--help`.
+const TAKES: &str = "\
+usage: triq-algorithm-path-planners [runtime name]
+  a runtime that offers path_planner nodes
+  runtime name      what its runtime is called: path-planners, unless another is given";
+
 fn main() -> triq::Result {
+    if std::env::args().any(|told| told == "--help" || told == "-h") {
+        println!("{TAKES}");
+        return Ok(());
+    }
     let name = std::env::args().nth(1).unwrap_or_else(|| "path-planners".into());
     let rt = Runtime::new(&name)?;
     triq_algorithm_path_planners::offer(&rt)?;
