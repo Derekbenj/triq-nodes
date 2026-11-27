@@ -7,7 +7,8 @@ use triq_algorithm_sensors::{BAROMETER, GNSS, IMU, MAGNETOMETER};
 const TAKES: &str = "\
 usage: triq-algorithm-sensors [runtime name]
   a runtime that offers imu, gnss, barometer and magnetometer nodes
-  runtime name      what its runtime is called: sensors, unless another is given";
+  runtime name      what its runtime is called: sensors, unless another is given
+  --help            say this, and do nothing else";
 
 fn main() -> triq::Result {
     if std::env::args().any(|told| told == "--help" || told == "-h") {

@@ -8,7 +8,8 @@ use triq_algorithm_stereo_depth::KIND;
 const TAKES: &str = "\
 usage: triq-algorithm-stereo-depth [runtime name]
   a runtime that offers stereo_depth_cpu nodes
-  runtime name      what its runtime is called: depth-cpu, unless another is given";
+  runtime name      what its runtime is called: depth-cpu, unless another is given
+  --help            say this, and do nothing else";
 
 fn main() -> triq::Result {
     if std::env::args().any(|told| told == "--help" || told == "-h") {

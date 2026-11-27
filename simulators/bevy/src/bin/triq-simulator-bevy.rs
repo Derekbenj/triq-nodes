@@ -15,7 +15,8 @@ usage: triq-simulator-bevy [runtime name] [--headless] [--fps <frames>]
   a Bevy scene that offers rig and camera nodes, and draws the bodies of a physics world
   runtime name      what its runtime is called: bevy, unless another is given
   --headless        without a window
-  --fps <frames>    how many frames a second, when it keeps time itself: 60, unless told otherwise";
+  --fps <frames>    how many frames a second, when it keeps time itself: 60, unless told otherwise
+  --help            say this, and do nothing else";
 
 fn main() -> triq::Result {
     if std::env::args().any(|told| told == "--help" || told == "-h") {

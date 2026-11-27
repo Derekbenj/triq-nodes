@@ -8,7 +8,8 @@ use triq::Runtime;
 const TAKES: &str = "\
 usage: triq-peripheral-xbox [runtime name]
   offers the game controllers plugged into this machine as xbox nodes
-  runtime name      what its runtime is called: xbox, unless another is given";
+  runtime name      what its runtime is called: xbox, unless another is given
+  --help            say this, and do nothing else";
 
 fn main() -> triq::Result {
     if std::env::args().any(|told| told == "--help" || told == "-h") {

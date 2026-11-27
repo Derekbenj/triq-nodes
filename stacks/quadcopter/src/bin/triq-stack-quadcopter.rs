@@ -14,7 +14,8 @@ usage: triq-stack-quadcopter [runtime name] [--speed <times>] [--lock-step]
   a runtime with a physics world and a flight stack, which offers a quadcopter as one kind
   runtime name      what its runtime is called: quadcopter, unless another is given
   --speed <times>   the world at so many times the wall clock's pace: 1, unless told otherwise
-  --lock-step       the world waits for every quadcopter's answer, and goes as fast as they do";
+  --lock-step       the world waits for every quadcopter's answer, and goes as fast as they do
+  --help            say this, and do nothing else";
 
 fn main() -> triq::Result {
     if std::env::args().any(|told| told == "--help" || told == "-h") {
