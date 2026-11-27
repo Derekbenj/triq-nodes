@@ -1,4 +1,4 @@
-//! `triq-physics-rapier [runtime name] [--speed <times>]`: a runtime with a physics world, which
+//! `triq-physics-rapier [--runtime <name>] [--speed <times>]`: a runtime with a physics world, which
 //! offers a kind of body for each model and steps them at 400 Hz until it is asked to stop, on the
 //! wall clock or at so many times its pace.
 use triq::Runtime;
@@ -8,9 +8,10 @@ use triq_physics_rapier::{
 
 /// What this program takes: said, and nothing else done, when it is started with `--help`.
 const TAKES: &str = "\
-usage: triq-physics-rapier [runtime name] [--speed <times>]
+usage: triq-physics-rapier [--runtime <name>] [--speed <times>]
   a runtime with a physics world, which offers a kind of body for each model
-  runtime name      what its runtime is called: physics, unless another is given
+  --runtime <name>  what its runtime is called: physics, unless another is given
+                    a name alone says the same
   --speed <times>   the world at so many times the wall clock's pace: 1, unless told otherwise
   --help            say this, and do nothing else";
 
@@ -29,6 +30,8 @@ fn main() -> triq::Result {
                     triq::Error::Mismatch("--speed takes a number: how many times the wall clock's pace".into())
                 })?;
             }
+            // The word says that the name follows: a name that stands alone is taken as well.
+            "--runtime" => {}
             _ => name = argument,
         }
     }

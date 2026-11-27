@@ -1,4 +1,4 @@
-//! `triq-algorithm-controllers [runtime name]`: a runtime that offers the controllers and the
+//! `triq-algorithm-controllers [--runtime <name>]`: a runtime that offers the controllers and the
 //! followers. A follower hears how a vehicle moves on `estimate` and where it should be on
 //! `trajectory`, and tells a controller what to hold; a controller hears `estimate` and that, and
 //! sends the `wrench` to hold it with. A velocity commander flies a cascade from a game controller, and
@@ -10,9 +10,10 @@ use triq_algorithm_controllers::{
 
 /// What this program takes: said, and nothing else done, when it is started with `--help`.
 const TAKES: &str = "\
-usage: triq-algorithm-controllers [runtime name]
+usage: triq-algorithm-controllers [--runtime <name>]
   a runtime that offers the controllers and the followers of a flight stack
-  runtime name      what its runtime is called: controllers, unless another is given
+  --runtime <name>  what its runtime is called: controllers, unless another is given
+                    a name alone says the same
   --help            say this, and do nothing else";
 
 fn main() -> triq::Result {
@@ -20,7 +21,8 @@ fn main() -> triq::Result {
         println!("{TAKES}");
         return Ok(());
     }
-    let name = std::env::args().nth(1).unwrap_or_else(|| "controllers".into());
+    // Its runtime is called what follows `--runtime`, or a name that stands alone.
+    let name = std::env::args().skip(1).find(|told| told != "--runtime").unwrap_or_else(|| "controllers".into());
     let rt = Runtime::new(&name)?;
     triq_algorithm_controllers::offer(&rt)?;
     println!(

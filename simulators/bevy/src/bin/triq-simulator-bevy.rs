@@ -1,4 +1,4 @@
-//! `triq-simulator-bevy [runtime name] [--headless] [--fps N]`: a Bevy scene that offers `rig` and `camera` nodes.
+//! `triq-simulator-bevy [--runtime <name>] [--headless] [--fps N]`: a Bevy scene that offers `rig` and `camera` nodes.
 //!
 //! Create a rig and wire a controller's `state` to its `controller` input, and
 //! the rig moves. Create cameras and wire the rig's `mounts` to each camera's
@@ -11,11 +11,12 @@ use triq::Runtime;
 
 /// What this program takes: said, and nothing else done, when it is started with `--help`.
 const TAKES: &str = "\
-usage: triq-simulator-bevy [runtime name] [--headless] [--fps <frames>]
+usage: triq-simulator-bevy [--runtime <name>] [--headless] [--fps <frames>]
   a Bevy scene that offers rig and camera nodes, and draws the bodies of a physics world
-  runtime name      what its runtime is called: bevy, unless another is given
+  --runtime <name>  what its runtime is called: bevy, unless another is given
+                    a name alone says the same
   --headless        without a window
-  --fps <frames>    how many frames a second, when it keeps time itself: 60, unless told otherwise
+  --fps <frames>    frames a second, when it keeps time itself: 60, unless told otherwise
   --help            say this, and do nothing else";
 
 fn main() -> triq::Result {
@@ -32,6 +33,8 @@ fn main() -> triq::Result {
                 let given = arguments.next().and_then(|number| number.parse().ok());
                 fps = given.ok_or_else(|| triq::Error::Other("--fps needs a number, such as --fps 120".into()))?;
             }
+            // The word says that the name follows: a name that stands alone is taken as well.
+            "--runtime" => {}
             other => name = other.to_owned(),
         }
     }
