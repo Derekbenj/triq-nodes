@@ -844,17 +844,18 @@ fn the_name_of_each_body_is_written_over_it_on_the_windows_own_view() -> triq::R
     let list = [ahead, right, behind];
     scene.show(0, &list, |seen| seen.len() == 3);
     // The view's picture has its size a frame after it is made, and a name its place a frame on.
-    let written = |scene: &mut Scene, list: &[Body], count: usize| {
+    // `seen` of the bodies listed are before the view.
+    let written = |scene: &mut Scene, list: &[Body], seen: usize| {
         for _ in 0..30 {
             scene.show(0, list, |_| true);
             let names = names(scene);
-            if names.len() == count && names.iter().filter(|name| name.2).count() >= count.min(2) {
+            if names.len() == list.len() && names.iter().filter(|name| name.2).count() == seen {
                 return names;
             }
         }
         panic!("the names were not written: {:?}", names(scene))
     };
-    let named = written(&mut scene, &list, 3);
+    let named = written(&mut scene, &list, 2);
     assert_eq!(
         named.iter().map(|name| name.0.as_str()).collect::<Vec<_>>(),
         ["alpha.body", "bravo.body", "charlie.body"]
@@ -874,13 +875,13 @@ fn the_name_of_each_body_is_written_over_it_on_the_windows_own_view() -> triq::R
     // A body that moves takes its name along: 2 m higher, and twice as large, its name is over
     // its top there.
     let higher = Body { size: 2.0, position: [10.0, 0.0, -4.0], ..ahead };
-    let named = written(&mut scene, &[higher, right, behind], 3);
+    let named = written(&mut scene, &[higher, right, behind], 2);
     let top = 300.0 - pixels(2.0 + 1.0, 10.0);
     assert!(named[0].1.y < top && named[0].1.y > top - 20.0, "{:?}, over {top}", named[0]);
     assert!((named[0].1.x - 400.0).abs() < 1.0, "{:?}", named[0]);
 
     // A body that is listed no more takes its name with it.
-    let named = written(&mut scene, &[higher, behind], 2);
+    let named = written(&mut scene, &[higher, behind], 1);
     assert_eq!(named.iter().map(|name| name.0.as_str()).collect::<Vec<_>>(), ["alpha.body", "charlie.body"]);
     Ok(())
 }
