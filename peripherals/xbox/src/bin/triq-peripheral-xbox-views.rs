@@ -8,7 +8,8 @@ use triq::Runtime;
 const TAKES: &str = "\
 usage: triq-peripheral-xbox-views [runtime name]
   a window that offers controller_view nodes
-  runtime name      what its runtime is called: xbox-views, unless another is given";
+  runtime name      what its runtime is called: xbox-views, unless another is given
+  --help            say this, and do nothing else";
 
 fn main() -> triq_views::eframe::Result {
     if std::env::args().any(|told| told == "--help" || told == "-h") {

@@ -8,7 +8,8 @@ use triq_algorithm_estimators::{GPS_HEIGHT, ROSCOPTER};
 const TAKES: &str = "\
 usage: triq-algorithm-estimators [runtime name]
   a runtime that offers estimator_gps_height and estimator_roscopter nodes
-  runtime name      what its runtime is called: estimators, unless another is given";
+  runtime name      what its runtime is called: estimators, unless another is given
+  --help            say this, and do nothing else";
 
 fn main() -> triq::Result {
     if std::env::args().any(|told| told == "--help" || told == "-h") {

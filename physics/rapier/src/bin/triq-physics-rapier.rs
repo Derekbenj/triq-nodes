@@ -11,7 +11,8 @@ const TAKES: &str = "\
 usage: triq-physics-rapier [runtime name] [--speed <times>]
   a runtime with a physics world, which offers a kind of body for each model
   runtime name      what its runtime is called: physics, unless another is given
-  --speed <times>   the world at so many times the wall clock's pace: 1, unless told otherwise";
+  --speed <times>   the world at so many times the wall clock's pace: 1, unless told otherwise
+  --help            say this, and do nothing else";
 
 fn main() -> triq::Result {
     if std::env::args().any(|told| told == "--help" || told == "-h") {

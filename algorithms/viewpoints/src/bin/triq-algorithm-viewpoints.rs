@@ -6,7 +6,8 @@ use triq_algorithm_viewpoints::{CHASE, SHOWN};
 const TAKES: &str = "\
 usage: triq-algorithm-viewpoints [runtime name]
   a runtime that offers chase and shown nodes
-  runtime name      what its runtime is called: viewpoints, unless another is given";
+  runtime name      what its runtime is called: viewpoints, unless another is given
+  --help            say this, and do nothing else";
 
 fn main() -> triq::Result {
     if std::env::args().any(|told| told == "--help" || told == "-h") {

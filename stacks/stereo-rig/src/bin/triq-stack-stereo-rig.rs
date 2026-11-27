@@ -17,7 +17,8 @@ usage: triq-stack-stereo-rig [runtime name] [--headless] [--fps <frames>]
   a rig flown with a game controller, two cameras on it and the depth they see, in one program
   runtime name      what its runtime is called: stereo-rig, unless another is given
   --headless        without a window
-  --fps <frames>    how many frames a second, when it keeps time itself: 60, unless told otherwise";
+  --fps <frames>    how many frames a second, when it keeps time itself: 60, unless told otherwise
+  --help            say this, and do nothing else";
 
 fn main() -> triq::Result {
     if std::env::args().any(|told| told == "--help" || told == "-h") {
