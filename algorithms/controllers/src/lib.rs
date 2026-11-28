@@ -13,6 +13,14 @@
 //!                signal_generator ────▶ command ─▶ controller_cascade ─▶ wrench
 //! ```
 //!
+//! And a game controller may fly over a mission: the follower's commands go through
+//! `pilot_override`, which passes them on until a stick is moved.
+//!
+//! ```text
+//! trajectory ─▶ trajectory_follower ─▶ command ─▶ pilot_override ─▶ command ─▶ controller_cascade
+//!                                    controller ─▶
+//! ```
+//!
 //! [`offer`] puts this crate's kinds of node on a program's runtime:
 //!
 //! - `controller_cascade`, [`CascadeNode`]: hears `estimate` and `command`, sends `wrench`.
@@ -22,19 +30,22 @@
 //!   `wrench`.
 //! - `velocity_commander`, [`PilotNode`]: hears `estimate` and a game `controller`, sends
 //!   `command`.
+//! - `pilot_override`, [`OverrideNode`]: hears `estimate`, a game `controller` and a `mission`'s
+//!   commands, sends `command`: the mission's, or its own while a stick is moved.
 //! - `signal_generator`, [`SignalNode`]: hears `estimate`, for its time, sends `command`.
 //!
 //! The arithmetic is in plain structs: [`Pid`] is one loop, [`Cascade`] ROScopter's chain of
 //! them, [`Follower`] ROScopter's trajectory follower, [`FlatnessFollower`] the attitude a
 //! trajectory asks for, [`QuaternionController`] an attitude held with no Euler angles,
-//! [`Pilot`] a quadcopter flown by hand, and [`SignalGenerator`] a known signal to tune a loop
-//! with. [`Following`] is what the two followers and the two controllers do with time and with what
+//! [`Pilot`] a quadcopter flown by hand, [`Override`] one flown by hand over a mission, and
+//! [`SignalGenerator`] a known signal to tune a loop with. [`Following`] is what the two followers and the two controllers do with time and with what
 //! they are told: it follows the newest, lets go when told goodbye once it sees for itself that the
 //! flying is over, and holds when it stops coming.
 mod cascade;
 mod flatness;
 mod follower;
 mod following;
+mod overriding;
 mod pid;
 mod pilot;
 mod position;
@@ -45,6 +56,7 @@ pub use cascade::{Cascade, CascadeNode, CascadePorts, CascadeSettings};
 pub use flatness::{FlatnessFollower, FlatnessNode, FlatnessPorts, FlatnessSettings, attitude_reference};
 pub use follower::{Follower, FollowerNode, FollowerPorts, FollowerSettings};
 pub use following::{Following, Follows, Told};
+pub use overriding::{Override, OverrideNode, OverridePorts, OverrideSettings};
 pub use pid::{Pid, PidGains};
 pub use pilot::{Pilot, PilotNode, PilotPorts, PilotSettings};
 pub use quaternion::{QuaternionController, QuaternionNode, QuaternionPorts, QuaternionSettings};
@@ -60,6 +72,8 @@ pub const FLATNESS_FOLLOWER: &str = "flatness_follower";
 pub const QUATERNION: &str = "controller_quaternion";
 /// The kind of node a [`Pilot`] is.
 pub const VELOCITY_COMMANDER: &str = "velocity_commander";
+/// The kind of node an [`Override`] is.
+pub const PILOT_OVERRIDE: &str = "pilot_override";
 /// The kind of node a [`SignalGenerator`] is.
 pub const SIGNAL_GENERATOR: &str = "signal_generator";
 
@@ -71,5 +85,6 @@ pub fn offer(runtime: &triq::Runtime) -> triq::Result {
     runtime.register::<FlatnessNode>(FLATNESS_FOLLOWER)?;
     runtime.register::<QuaternionNode>(QUATERNION)?;
     runtime.register::<PilotNode>(VELOCITY_COMMANDER)?;
+    runtime.register::<OverrideNode>(PILOT_OVERRIDE)?;
     runtime.register::<SignalNode>(SIGNAL_GENERATOR)
 }
