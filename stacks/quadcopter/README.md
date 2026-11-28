@@ -144,6 +144,28 @@ triq connect quadcopter/alpha.estimator/estimate quadcopter/ghost/motion
 triq connect quadcopter/ghost/bodies bevy/bodies/bodies             # where alpha takes itself to be, beside where it is
 ```
 
+**Flying one by hand over its mission.** The program offers `pilot_override`
+(`algorithms/controllers`' README): the commands of a quadcopter's follower go through it to
+its cascade, and it passes them on until a stick of a game controller is moved. While one is,
+and for two seconds after, the quadcopter is flown by hand: the left stick forward and to the
+right of where it faces, the right stick's left and right to turn, the right trigger up and
+the left down. Then it flies its mission again, from where it was left.
+
+```sh
+triq spawn quadcopter pilot_override pilot
+triq connect quadcopter/alpha.estimator/estimate quadcopter/pilot/estimate   # bravo.body/state for one on its body's state
+triq connect xbox/pad1/state quadcopter/pilot/controller
+triq connect quadcopter/alpha.follower/command quadcopter/pilot/mission
+triq connect quadcopter/pilot/command quadcopter/alpha.cascade/command
+triq disconnect quadcopter/alpha.follower/command quadcopter/alpha.cascade/command
+```
+
+A controller that the chase camera hears too turns the quadcopter and takes the camera round
+with the same stick, the right one: give the camera another, or take its wire off. Tried on
+this program with a stand-in for the controller, on a quadcopter that held a waypoint on its
+body's state: pushed 8.6 m away in four seconds and let go, it was its mission's again two
+seconds later and back on its waypoint six seconds after that.
+
 The chase follows whatever `Motion` it is wired to: the body's `state`, which is the truth, or
 the estimator's `estimate`, which is all there is of a real vehicle. Tried by hand against the
 program and a simulator with no window: the chase heard every state of a flying quadcopter and

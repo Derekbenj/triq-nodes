@@ -143,7 +143,7 @@ struct Height {
 }
 
 /// What a pilot asks for, each from −1 to 1 with the dead zone taken out.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 struct Sticks {
     forward: f64,
     right: f64,
@@ -210,6 +210,13 @@ impl Pilot {
         let [north, east] = self.level_velocity(&sticks, &body).to_array();
         let values = [north, east, down, sticks.turn * self.settings.max_yaw_rate];
         Ok(Some(ControlCommand { time, mode: modes::VELOCITY_ALTITUDE_YAW_RATE, values, valid: true }))
+    }
+
+    /// Whether a pilot asks for anything at `time`: a controller that is believed then has a
+    /// stick or a trigger out of its dead zone. What is read as nothing is not asking: the
+    /// right stick's up and down, and both triggers as far as each other.
+    pub fn asks(&mut self, time: f64) -> bool {
+        self.believed(time).is_some_and(|state| read(&state, self.settings.deadzone) != Sticks::default())
     }
 
     /// The controller's state at `time`, if it is believed: connected, and no more than `timeout`

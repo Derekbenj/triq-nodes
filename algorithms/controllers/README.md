@@ -11,6 +11,14 @@ controller ─▶ velocity_commander ──▶ command (ControlCommand) ──�
                signal_generator ────▶ command (ControlCommand) ──▶ controller_cascade ─▶ wrench
 ```
 
+A game controller also flies over a mission, with `pilot_override` between the first track's
+follower and its cascade: the follower's commands pass through it until a stick is moved.
+
+```
+trajectory ─▶ trajectory_follower ─▶ command ─▶ pilot_override ─▶ command ─▶ controller_cascade ─▶ wrench
+                                   controller ─▶
+```
+
 The first is ROScopter's: its trajectory follower and its cascade of PID loops, as flightstack
 ported and corrected them, with what this port found besides put right. Inside it the attitude is
 roll, pitch and yaw. The second has no Euler angles in it: the flatness follower builds the
@@ -401,7 +409,69 @@ after the sender it last took from. Which sender's is last changes from one run 
 when each arrived; the two are different modes, the follower's `ATTITUDE_YAW_RATE_THRUST` and this
 one's, and each change starts the history of every loop in the cascade again. In the review's run
 over triq the cascade took the follower's command for 706 of 965 wrenches and this node's for 259:
-it held its height and stayed upright, but went where neither asked. Wire one at a time.
+it held its height and stayed upright, but went where neither asked. Wire one at a time; or let
+`pilot_override`, below, choose between the two.
+
+## `pilot_override`
+
+```
+estimate:   Input<Motion>          how the vehicle moves
+controller: Input<XboxState>       a game controller: an xbox node's `state`
+mission:    Input<ControlCommand>  what flies the vehicle while the sticks are at rest: a follower's `command`
+command:    Output<ControlCommand> the mission's commands as they come, or, while the pilot has the vehicle, the commander's
+```
+
+A pilot over a mission: the vehicle flies its mission until a stick is moved, is flown by hand
+while one is, and flies its mission again once they are let go. It is the velocity commander
+with one input more. The sticks, the mode, the stop and every number are the commander's, above.
+
+**Whose the vehicle is.** While every stick and trigger is at rest, each command of the mission
+is passed on as it is, in whatever mode it is, and no estimate is answered. A stick or a trigger
+out of its dead zone takes the vehicle, at that estimate: from then on the commander's commands
+are sent, one for each estimate, and the mission's are not. What the commander reads as nothing
+takes nothing: the right stick's up and down, both triggers as far as each other, a controller
+that is not connected. Let go, the commander stops the vehicle where it is, as it does by
+itself, and `resume_after` seconds of the estimates' time after the last estimate at which
+something was moved, 2 unless told otherwise, the mission has the vehicle again. A stick touched
+before then counts the time anew. A controller that is lost, unplugged or not heard for
+`timeout`, is a stick let go.
+
+**A mission with nothing to hold is not given the vehicle back.** A mission that has landed says
+so with commands that are not valid, and a controller that is told so lets go: the rotors stop.
+While the pilot leaves the vehicle be, those are passed on like any other. But a pilot who takes
+a landed vehicle up with the right trigger and lets go would be handing it, in the air, to a
+mission that lets go of it. So the mission has the vehicle again only if its newest command is
+valid and no older than `timeout`; otherwise the vehicle stays the pilot's, held where it is,
+until the mission flies again (`"action": "fly"` to its path manager) or is heard again.
+
+**Why it is one node, and not a switch after a commander.** The commander holds a height, and a
+place to stop at, from where the vehicle is when it begins, for as long as its commands are heard.
+Behind a switch they would be heard all the while the mission flew: a stick touched an hour into
+a flight would send the vehicle to the height the commander took an hour before, and, with the
+left stick at rest, back to the place it stopped at then. Here the commander holds nothing while
+the mission flies, and takes both afresh at the estimate at which it takes the vehicle
+(`tests/overriding.rs` has the two side by side).
+
+**What the mission does meanwhile, and what coming back is like.** The follower and the path
+manager behind it go on as if they were flown: the manager's timetable runs on, and the follower
+answers every estimate with a command that goes nowhere. Given the vehicle back, the mission
+flies it from where the pilot left it to where the mission has got to, as fast as its loops do.
+Flown on the stack's program, with a mission that holds a place: taken 8.6 m away in 4 s and let
+go, the vehicle was the mission's again 2 s later, came back at up to 4 m/s, passed the place by
+0.84 m and was on it 6 s after it was given back, its height within 0.14 m all the while. A
+mission that has gone far on a leg meanwhile is chased the same way: "Resuming makes the vehicle
+lunge", below, has what the review measured of that, 7.6 m/s after a leg and 9.5 m/s after a
+climb. To have it wait instead, tell its manager `"action": "hold"` before taking the vehicle,
+and `"action": "fly"` after.
+
+```sh
+triq spawn quadcopter pilot_override pilot
+triq connect quadcopter/alpha.estimator/estimate quadcopter/pilot/estimate   # or alpha.body/state, for one that flies on the truth
+triq connect xbox/pad1/state quadcopter/pilot/controller
+triq connect quadcopter/alpha.follower/command quadcopter/pilot/mission
+triq connect quadcopter/pilot/command quadcopter/alpha.cascade/command        # the cascade hears the pilot's node,
+triq disconnect quadcopter/alpha.follower/command quadcopter/alpha.cascade/command   # and no longer the follower
+```
 
 ## `signal_generator`
 
@@ -590,6 +660,19 @@ so let go the vehicle goes on about v²/(2·3.8 m/s²) and its lag, 0.18 s of v:
 asked as it closes on it, to 11.9 m/s, and goes on 11.5 m when let go: a climb limit is worth what
 the vehicle can brake from.
 
+### `pilot_override`
+
+The velocity commander's settings, each as above, and one more:
+
+| Setting | Default | What it is |
+| --- | --- | --- |
+| `resume_after` | 2 s, 0 or more | from when the sticks and triggers are let go to when the mission has the vehicle again, in the estimates' time |
+| `timeout` | 0.25 s | as the commander's; and how old the mission's newest command may be for the mission to be given the vehicle back |
+
+Two seconds is most of the commander's stop: from 3 m/s it has the vehicle slower than 0.1 m/s
+some three seconds after the stick is let go. With 0 the mission has the vehicle at the first
+estimate with nothing moved, and brakes it itself.
+
 ### `signal_generator`
 
 | Setting | Default | What it is |
@@ -623,6 +706,8 @@ src/quaternion.rs        QuaternionController and QuaternionSettings
 src/quaternion/node.rs   its node
 src/pilot.rs             Pilot and PilotSettings: a game controller turned into what the cascade flies
 src/pilot/node.rs        its node, velocity_commander
+src/overriding.rs        Override and OverrideSettings: the commander over a mission, and whose the vehicle is
+src/overriding/node.rs   its node, pilot_override
 src/signal.rs            SignalGenerator, SignalSettings and Waveform: ROScopter's tuning signals
 src/signal/node.rs       its node, signal_generator
 src/bin/                 the program that offers the kinds
@@ -639,6 +724,8 @@ tests/following.rs       each follower and controller a step at a time: a goodby
 tests/offer_chain.rs     a follower and a cascade over triq: one paused and resumed, and the goodbye after a landing
 tests/pilot.rs           the velocity commander a step at a time, and flying the reference vehicle with the cascade
 tests/offer_pilot.rs     the velocity commander over triq
+tests/overriding.rs      the pilot over a mission a step at a time, and a mission flown, taken away from and given back to
+tests/offer_overriding.rs  the pilot over a mission over triq
 tests/signal.rs          each waveform at a quarter, a half and three quarters of its period and either side of its edges; a step of yaw rate flown
 tests/offer_signal.rs    the signal generator over triq
 ```
@@ -1132,6 +1219,24 @@ learned, less. So asked for nothing it comes to rest what was learned on: c·v/(
 left as it is, and the node holds a place instead (above). Nor can it make the cascade quicker to
 a speed: 0.70 of a velocity turning at 0.25 rad/s, so a circle flown with both sticks over is
 smaller than the stick's speed over its yaw rate.
+
+### The pilot over a mission
+
+It has no source: ROScopter and flightstack hand a vehicle between a pilot and a mission in
+their firmware, by a switch on the transmitter. This is the least that does it with a game
+controller: the sticks themselves are the switch.
+
+Tried a step at a time (`tests/overriding.rs`): each control that takes the vehicle and each
+that does not; the vehicle held where it is at the takeover, against a commander by itself that
+holds the height of when it began; the stop and the mission after `resume_after`; a stick moved
+again; a controller lost; a mission that has landed, and one gone quiet. With the line taken
+out that has the commander hold nothing while the mission flies, three of those fail. Flown
+(the same file): a place held by the cascade's position mode, the stick forward from 2 s to 5 s,
+3.78 m away when let go and 6.21 m when given back at 7 s, back over the place by 0.7 m at 15 s
+and 0.21 m off at 40 s, as that mode comes back from 6 m. Over triq (`tests/offer_overriding.rs`)
+and on the stack's program, with a stand-in for the controller that pushed its stick forward for
+four seconds: the numbers above. Not tried: a real controller in a hand; a mission on a leg, not
+at a hold; the quadcopter that flies on its estimate. Nobody but its author has read it.
 
 ### The signal generator
 
