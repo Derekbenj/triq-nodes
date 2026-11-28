@@ -52,6 +52,12 @@ pub struct ChaseSettings {
     pub zoom_speed: f64,
     /// How far a stick or a trigger may be from rest and count as at rest: 0 or more, less than 1.
     pub deadzone: f64,
+    /// Whether the stick takes it round the body the other way. As it is, the stick held right
+    /// takes it clockwise seen from above: from behind the body toward the body's left, so that
+    /// the picture turns to the right. Reversed, the camera goes the way the stick does.
+    pub reverse_round: bool,
+    /// Whether the stick takes it up the other way. As it is, the stick held up takes it higher.
+    pub reverse_up: bool,
 }
 
 impl Default for ChaseSettings {
@@ -65,6 +71,8 @@ impl Default for ChaseSettings {
             orbit_speed: 1.5,
             zoom_speed: 3.0,
             deadzone: 0.1,
+            reverse_round: false,
+            reverse_up: false,
         }
     }
 }
@@ -169,14 +177,15 @@ impl Chase {
     }
 
     /// Move it round the body as `controller` says, for `dt` seconds: the right stick round and
-    /// up, the right trigger nearer, the left further.
+    /// up, each the other way if its settings say so, the right trigger nearer, the left further.
     fn steer(&mut self, controller: &XboxState, dt: f64) {
-        let ChaseSettings { orbit_speed, zoom_speed, deadzone, .. } = self.settings;
+        let ChaseSettings { orbit_speed, zoom_speed, deadzone, reverse_round, reverse_up, .. } = self.settings;
         let [right, down] = stick(controller.right_x, controller.right_y, deadzone);
         let nearer = trigger(controller.right_trigger, deadzone) - trigger(controller.left_trigger, deadzone);
-        self.bearing += right * orbit_speed * dt;
+        let way = |reversed: bool| if reversed { -1.0 } else { 1.0 };
+        self.bearing += way(reverse_round) * right * orbit_speed * dt;
         // Up on a stick is a negative value.
-        self.elevation = (self.elevation - down * orbit_speed * dt).clamp(-HIGHEST, HIGHEST);
+        self.elevation = (self.elevation - way(reverse_up) * down * orbit_speed * dt).clamp(-HIGHEST, HIGHEST);
         self.distance = (self.distance - nearer * zoom_speed * dt).max(NEAREST.min(self.distance));
     }
 }

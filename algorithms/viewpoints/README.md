@@ -30,6 +30,7 @@ triq spawn bevy camera view --params '{"mount": 0}'                 # a camera o
 triq connect quadcopter/eye/mounts bevy/view/mounts                 # rides the chase's one mount
 triq connect xbox/pad1/state quadcopter/eye/controller              # and a controller takes it round, if wanted
 triq change quadcopter/eye '{"distance": 8, "follows_heading": false}'   # one setting or two, as it flies
+triq change quadcopter/eye '{"reverse_round": true}'                # the stick takes it round the other way
 ```
 
 The camera's pictures are the Bevy camera's `image`, for a `frame_view` to show, or anything else
@@ -51,6 +52,8 @@ an estimate that is noisy, does not shake the picture.
 | `orbit_speed` | 1.5 | radians a second a controller's right stick takes it round the body and above it |
 | `zoom_speed` | 3 | metres a second a controller's triggers bring it nearer (right) and take it further (left), no nearer than 0.5 m |
 | `deadzone` | 0.1 | how far a stick or trigger may be from rest and count as at rest |
+| `reverse_round` | false | whether the stick takes it round the body the other way. As it is, the stick held right takes it clockwise seen from above: from behind the body toward the body's left, so the picture turns to the right. Reversed, the camera goes the way the stick does |
+| `reverse_up` | false | whether the stick takes it up the other way. As it is, the stick held up takes it higher |
 
 `triq change` changes the settings it names and leaves the rest; new settings put the camera
 round the body where they say, whatever a controller did before. A setting that puts it nowhere

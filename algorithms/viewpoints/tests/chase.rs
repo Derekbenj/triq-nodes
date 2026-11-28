@@ -168,6 +168,41 @@ fn a_controllers_right_stick_takes_it_round_the_body_and_its_triggers_nearer_and
 }
 
 #[test]
+fn the_stick_takes_it_the_other_way_round_the_body_or_the_other_way_up_if_it_is_told_to() {
+    let here = |time: f64| body(time, [0.0, 0.0, -10.0], 0.0);
+    // Where it is after the stick was held right for a second and then up for half a second,
+    // at 1 rad/s, from straight behind the body and level with it.
+    let after = |settings: ChaseSettings| {
+        let mut chase = Chase::new(ChaseSettings { orbit_speed: 1.0, elevation: 0.0, ..settings }).unwrap();
+        chase.step(&here(0.0), None).unwrap();
+        let mut places = [DVec3::ZERO; 2];
+        for n in 1..=150 {
+            let held = if n <= 100 { stick(1.0, 0.0, 0.0, 0.0) } else { stick(0.0, -1.0, 0.0, 0.0) };
+            let (place, ..) = seen(&chase.step(&here(f64::from(n) / 100.0), Some(&held)).unwrap());
+            places[usize::from(n > 100)] = place;
+        }
+        places
+    };
+    let (behind, level) = (std::f64::consts::PI, -10.0);
+    let round = |by: f64| [4.0 * (behind + by).cos(), 4.0 * (behind + by).sin(), level];
+    // As it is unless told otherwise: clockwise seen from above, toward the west, and then higher.
+    let [turned, lifted] = after(rigid());
+    near(turned, round(1.0), "a radian round");
+    assert!((lifted.z - (level - 4.0 * 0.5f64.sin())).abs() < 1e-9, "half a radian up: {lifted}");
+    // Told to go round the other way, the same stick takes it toward the east. Up is as it was.
+    let [turned, lifted] = after(ChaseSettings { reverse_round: true, ..rigid() });
+    near(turned, round(-1.0), "a radian round the other way");
+    assert!((lifted.z - (level - 4.0 * 0.5f64.sin())).abs() < 1e-9, "half a radian up: {lifted}");
+    // Told to go up the other way, the stick held up takes it lower. Round is as it was.
+    let [turned, lifted] = after(ChaseSettings { reverse_up: true, ..rigid() });
+    near(turned, round(1.0), "a radian round");
+    assert!((lifted.z - (level + 4.0 * 0.5f64.sin())).abs() < 1e-9, "half a radian down: {lifted}");
+    // They are settings like the others: `triq change` names the one to change.
+    let told: ChaseSettings = serde_json::from_str(r#"{"reverse_round": true}"#).expect("settings");
+    assert!(told.reverse_round && !told.reverse_up && told.distance == 4.0);
+}
+
+#[test]
 fn it_goes_no_higher_than_it_can_look_down_from_with_a_level_horizon() {
     // Held up for ten seconds, it stops 85° above the body, and its right is still level.
     let mut chase = Chase::new(ChaseSettings { orbit_speed: 1.0, ..rigid() }).unwrap();
