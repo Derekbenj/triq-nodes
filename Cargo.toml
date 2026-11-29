@@ -27,11 +27,9 @@ license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
 # triq is fetched from GitHub, and with it the iceoryx2 fork it pins. Nothing needs patching.
-# It is on triq's branch `change-params` until that is in a release: the triq that can change some
-# of a node's settings and leave the rest (`triq change`, `Runtime::change_params`).
-triq = { git = "ssh://git@github-derekbenj/Derekbenj/triq.git", branch = "change-params" }
+triq = { git = "ssh://git@github-derekbenj/Derekbenj/triq.git" }
 # What a kind of view is made with. A crate whose program is a window asks for `window` as well.
-triq-views = { git = "ssh://git@github-derekbenj/Derekbenj/triq.git", branch = "change-params", default-features = false }
+triq-views = { git = "ssh://git@github-derekbenj/Derekbenj/triq.git", default-features = false }
 # The messages, and how each is looked at. Every crate here has them; whoever is at the other end does too.
 triq-message-types = { path = "message-types" }
 # How vehicles move, as plain arithmetic, and the nodes made of it.

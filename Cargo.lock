@@ -5635,7 +5635,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7d8fae84b431384b68627d0f9b3b1245fcf9f46f6c0e3dc902e9dce64edd1967"
 dependencies = [
  "libc",
- "windows-sys 0.45.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -6248,6 +6248,12 @@ dependencies = [
  "memchr",
  "regex-syntax",
 ]
+
+[[package]]
+name = "regex-lite"
+version = "0.1.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cab834c73d247e67f4fae452806d17d3c7501756d98c8808d7c9c7aa7d18f973"
 
 [[package]]
 name = "regex-syntax"
@@ -7240,9 +7246,10 @@ dependencies = [
 [[package]]
 name = "triq"
 version = "0.2.0"
-source = "git+ssh://git@github-derekbenj/Derekbenj/triq.git?branch=change-params#a903badd13383adf0b7ccb238c12509b82708643"
+source = "git+ssh://git@github-derekbenj/Derekbenj/triq.git#93807a49b9ff536c75ae2b40f1cc400a91af96ec"
 dependencies = [
  "iceoryx2",
+ "regex-lite",
  "serde",
  "serde_json",
  "triq-macros",
@@ -7338,7 +7345,7 @@ dependencies = [
 [[package]]
 name = "triq-macros"
 version = "0.2.0"
-source = "git+ssh://git@github-derekbenj/Derekbenj/triq.git?branch=change-params#a903badd13383adf0b7ccb238c12509b82708643"
+source = "git+ssh://git@github-derekbenj/Derekbenj/triq.git#93807a49b9ff536c75ae2b40f1cc400a91af96ec"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -7441,7 +7448,7 @@ dependencies = [
 [[package]]
 name = "triq-views"
 version = "0.2.0"
-source = "git+ssh://git@github-derekbenj/Derekbenj/triq.git?branch=change-params#a903badd13383adf0b7ccb238c12509b82708643"
+source = "git+ssh://git@github-derekbenj/Derekbenj/triq.git#93807a49b9ff536c75ae2b40f1cc400a91af96ec"
 dependencies = [
  "eframe",
  "egui",

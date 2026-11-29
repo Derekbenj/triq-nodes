@@ -36,7 +36,7 @@ fn the_kind_and_the_pool_are_called_what_a_person_types_and_the_pool_has_four_th
     // that a quadcopter's planner, manager, follower and cascade answer its body together. The
     // flights here do not hang on it, as they wait for every answer: what the answers take on
     // one, two and four threads is in the README, from `--example cost`.
-    let stack = PoolInfo { name: STACK.into(), threads: 4, shared: false };
+    let stack = PoolInfo { name: STACK.into(), threads: 4, shared: false, polling: false };
     assert!(runtime.inventory().pools.contains(&stack), "{:?}", runtime.inventory().pools);
     Ok(())
 }
